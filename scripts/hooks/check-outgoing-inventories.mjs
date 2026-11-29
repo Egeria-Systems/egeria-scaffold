@@ -29,14 +29,25 @@ const inventories = [
   },
 ];
 
-function outgoingBranchCommits() {
+function outgoingBranchCommits(repositoryRoot) {
   const revisions = new Set();
   for (const line of readFileSync(0, "utf8").trim().split("\n")) {
     if (line === "") continue;
-    const [, revision, remoteRef] = line.split(" ");
+    const [, revision, remoteRef, remoteRevision] = line.split(" ");
     if (!remoteRef?.startsWith("refs/heads/") || /^0+$/.test(revision)) continue;
-    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision)) throw new Error("Invalid pre-push revision");
-    revisions.add(revision);
+    const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+    if (!objectId.test(revision) || !objectId.test(remoteRevision)) throw new Error("Invalid pre-push revision");
+
+    const range = /^0+$/.test(remoteRevision) ? revision : remoteRevision + ".." + revision;
+    try {
+      const commits = readInventoryGit(repositoryRoot, ["rev-list", range, "--"]).toString("utf8").trim();
+      for (const commit of commits.split("\n")) {
+        if (commit !== "") revisions.add(commit);
+      }
+    } catch {
+      console.error("pre-push: outgoing range unavailable at " + revision + ". CI will check.");
+      revisions.add(revision);
+    }
   }
   return revisions;
 }
@@ -51,7 +62,7 @@ function removeScratch(path) {
 
 async function checkOutgoingInventories(scratch) {
   const repositoryRoot = realpathSync(process.cwd());
-  const revisions = outgoingBranchCommits();
+  const revisions = outgoingBranchCommits(repositoryRoot);
   for (const { namespace, sources, paths } of inventories) {
     for (const revision of revisions) {
       const snapshot = mkdtempSync(join(scratch, "source-"));
