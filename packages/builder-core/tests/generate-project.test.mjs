@@ -2464,6 +2464,7 @@ test("public generation accepts only a contact selection and refuses credentials
 
 
 test("security lock selection requires complete exact recipe manifests", async () => {
+  const selectedVersions = new Set();
   for (const [profile, options, expected] of [
     ["portfolio", {}, "portfolio-0.12.0-next-16.4.5"],
     ["site", {}, "site-0.13.0-next-16.4.5"],
@@ -2481,7 +2482,9 @@ test("security lock selection requires complete exact recipe manifests", async (
     assert.equal(manifest.devDependencies["eslint-config-next"], profile === "portfolio" ? "16.3.0" : "16.3.3");
     assert.equal(manifest.devDependencies.vitest, "5.0.3");
     assert.equal(manifest.dependencies.effect, profile === "app" || options.transactionalEmailResend ? "4.0.0-rc.112" : undefined);
-    assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(rendered.project, manifest), expected);
+    const selected = recipeLockfiles.resolveRecipeLockfileVersion(rendered.project, manifest);
+    assert.equal(selected, expected);
+    selectedVersions.add(selected);
     const expectedPath = resolve(packageRoot, "lockfiles/web-recipe-" + expected + "/pnpm-lock.yaml");
     assert.equal(fileURLToPath(recipeLockfiles.createRecipeLockfileUrl(expected)), expectedPath);
     const bytes = await readFile(expectedPath);
@@ -2501,6 +2504,11 @@ test("security lock selection requires complete exact recipe manifests", async (
       assert.deepEqual(await readFile(join(root, "pnpm-lock.yaml")), bytes);
     });
   }
+  assert.deepEqual(
+    [...selectedVersions].sort(),
+    [...recipeLockfiles.supportedRecipeLockfileVersions].sort(),
+    "rendered recipe cases cover every supported lockfile version",
+  );
 });
 
 

@@ -1,0 +1,15 @@
+#!/bin/sh
+if ! command -v node >/dev/null 2>&1; then
+  printf '%s\n' 'pre-push: Node.js unavailable. CI will check source inventories.' >&2
+  exit 0
+fi
+
+node "$(dirname "$0")/check-outgoing-inventories.mjs"
+status=$?
+case "$status" in
+  0|130|143) exit "$status" ;;
+  3) exit 1 ;;
+  *)
+    printf '%s\n' 'pre-push: source inventory checks unavailable. CI will check.' >&2
+    exit 0 ;;
+esac

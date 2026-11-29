@@ -3,14 +3,9 @@ import type { InstalledState } from "../contracts/state.js";
 import { fingerprintJsonValue } from "../ownership/fingerprint.js";
 import { applicationEnvironmentRecipeVersions } from "../contracts/profile.js";
 
-export const currentNextVersion = "16.4.5";
+import { currentNextVersion, type EnvironmentLockfileKey, type RecipeLockfileVersion } from "./recipe-lockfile-versions.js";
 
-const environmentLockfileKeys = [
-  "portfolio-0.11.7-foundation", "app-0.2.7", "app-0.2.7-persistence",
-  "portfolio-0.12.0", "site-0.13.0", "app-0.3.0",
-] as const;
-type EnvironmentLockfileKey = typeof environmentLockfileKeys[number];
-type RecipeLockfileVersion = `${EnvironmentLockfileKey}-next-${typeof currentNextVersion}`;
+export { createRecipeLockfileUrl, currentNextVersion, supportedRecipeLockfileVersions } from "./recipe-lockfile-versions.js";
 
 export type RecipeLockfileIdentity = Readonly<{ originProfile: string; recipeVersion: string }>;
 
@@ -76,12 +71,4 @@ export function resolveRecipeLockfileVersion(
     key = profile === "portfolio" ? "portfolio-0.12.0" : "site-0.13.0";
   }
   return `${key}-next-${currentNextVersion}`;
-}
-
-export function createRecipeLockfileUrl(version: string): URL {
-  const knownEnvironmentLock = environmentLockfileKeys.some(key => version === `${key}-next-${currentNextVersion}`);
-  if (!knownEnvironmentLock) {
-    throw new TypeError("recipe-lockfile-version-unsupported");
-  }
-  return new URL(`../../lockfiles/web-recipe-${version}/pnpm-lock.yaml`, import.meta.url);
 }
