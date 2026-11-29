@@ -3,11 +3,59 @@ if ! command -v node >/dev/null 2>&1; then
   printf '%s\n' 'pre-push: Node.js unavailable. CI will check source inventories.' >&2
   exit 0
 fi
+if [ ! -x /usr/bin/perl ]; then
+  printf '%s\n' 'pre-push: system Perl unavailable. CI will check source inventories.' >&2
+  exit 0
+fi
 
-node "$(dirname "$0")/check-outgoing-inventories.mjs"
+# The system interpreter supervises the Node launcher as well as its checks.
+PERL5OPT= PERL5LIB= PERLLIB= /usr/bin/perl -e '
+use strict;
+use warnings;
+use Cwd qw(realpath);
+use File::Temp qw(tempdir);
+use POSIX qw(setsid WNOHANG WIFEXITED WEXITSTATUS);
+
+my $worker;
+sub stop_worker {
+    return unless $worker;
+    my $finished = waitpid($worker, WNOHANG);
+    return $? if $finished == $worker;
+    if ($finished == 0 && (kill("KILL", -$worker) || kill("KILL", $worker))) {
+        waitpid($worker, 0);
+    }
+    return;
+}
+
+$SIG{HUP} = sub { stop_worker(); exit 129 };
+$SIG{INT} = sub { stop_worker(); exit 130 };
+$SIG{TERM} = sub { stop_worker(); exit 143 };
+$SIG{ALRM} = sub {
+    my $status = stop_worker();
+    exit 3 if defined($status) && WIFEXITED($status) && WEXITSTATUS($status) == 3;
+    print STDERR "pre-push: source inventory time limit reached. CI will check.\n";
+    exit 0;
+};
+
+alarm 178;
+my $scratch = realpath(tempdir("egeria-pre-push-XXXXXXXX", TMPDIR => 1, CLEANUP => 1));
+exit 2 unless defined $scratch;
+$worker = fork();
+exit 2 unless defined $worker;
+if (!$worker) {
+    exit 2 unless defined setsid();
+    exec("node", $ARGV[0], $scratch) or exit 2;
+}
+my $finished = waitpid($worker, 0);
+my $status = $?;
+alarm 0;
+exit 2 unless $finished == $worker && WIFEXITED($status);
+exit WEXITSTATUS($status);
+' "$(dirname "$0")/check-outgoing-inventories.mjs"
+
 status=$?
 case "$status" in
-  0|130|143) exit "$status" ;;
+  0|129|130|143) exit "$status" ;;
   3) exit 1 ;;
   *)
     printf '%s\n' 'pre-push: source inventory checks unavailable. CI will check.' >&2
