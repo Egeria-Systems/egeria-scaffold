@@ -44,6 +44,8 @@ No incomplete profile, temporary selectable identity combination, inferred certi
 
 Write an exact-file, test-driven plan under the Git-ignored private local `docs/superpowers/plans/` directory. It must define interfaces, RED/GREEN checks, focused commit boundaries, the frozen comparison, bounded `@ponytail-review` scope and rerun condition, reviewers, final verification, review-packet contents, deferred work, and recovery.
 
+When a successor displaces a fixture tree, checked-in fixture reconstruction layer, recipe seed or template, list the displaced paths or link their exact manifest in the private plan and record each disposition. For retention, name the installed support commitment or direct, dynamic or documentary reader and the event that triggers review. For retirement, name the replacement, check affected readers and installed support, and verify recovery at the exact Git revision, path, file mode and bytes before proposing removal. An unknown consumer or unverified recovery source leaves the input pending. Follow the applicable retirement ADR.
+
 Stop for explicit approval. Plan approval authorizes only the bounded local implementation and commits described by the approved plan. It does not authorize a different increment, push, pull request, merge, deployment, publication, provider mutation, production action, permission change, or external message.
 
 ## Capability-certification planning
@@ -166,6 +168,8 @@ After all relevant inputs settle:
 6. Check the assembled packet before Gate 3. Rerun the check after adding evidence to that packet.
 
 Run verification in an owned temporary workspace outside the packet tree. Keep dependencies, package stores, downloaded browsers, and build output in that workspace. Export the individual receipts, reports, logs, screenshots, and other files needed to support the review. Clean up the workspace when the run closes. Record the owner and cleanup condition for any paused run that needs its workspace.
+
+When the run created an install, store or build workspace, record its actual disposition in `packet.md`. Confirm removal of owned disposable scratch after required evidence export, or record the retained workspace's owner, reason and release condition, including any pending deletion approval. Link an existing receipt when available.
 
 Use one directory per new packet. Put the review record in `packet.md` and list it and each retained attachment in `packet-files.txt`, using one exact packet-relative file path per line with forward slashes. Use regular files and real directories. When an exact archive is needed, preserve it in its approved private location and record its revision, digest, retention reason, and reference in the packet.
 

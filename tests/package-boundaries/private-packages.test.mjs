@@ -286,6 +286,7 @@ process.exitCode = await runCli(process.argv.slice(2), {
       "diagnostics/doctor.ts",
       "diagnostics/project-inspection.ts",
       "generation/builder-state-surfaces.ts",
+      "generation/recipe-lockfile-versions.ts",
       "generation/recipe-lockfiles.ts",
       "generation/render-skeleton.ts",
       "generation/render-template.ts",
