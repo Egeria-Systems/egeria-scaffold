@@ -20,6 +20,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       generated-projects: ${{ steps.classify.outputs.generated-projects }}
+      generated-jobs-required: ${{ steps.classify.outputs.generated-jobs-required }}
+      generated-jobs-matrix: ${{ steps.classify.outputs.generated-jobs-matrix }}
       compatibility-proof: ${{ steps.classify.outputs.compatibility-proof }}
       documentation-only: ${{ steps.classify.outputs.documentation-only }}
     steps:
@@ -34,6 +36,7 @@ jobs:
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          PULL_REQUEST_DRAFT: ${{ github.event.pull_request.draft }}
           PULL_REQUEST_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PULL_REQUEST_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PUSH_BASE_SHA: ${{ github.event.before }}
@@ -82,6 +85,7 @@ jobs:
             "packages/standards/**"
             "fixtures/generated/**"
             "scripts/verify-generated-skeletons.mjs"
+            "scripts/select-generated-jobs.mjs"
             "scripts/verify-app-transition-visuals.mjs"
             "scripts/lib/isolated-process.mjs"
             "scripts/lib/dependency-audit.mjs"
@@ -168,6 +172,14 @@ jobs:
           printf 'generated-projects=%s\n' "$generated_projects" >> "$GITHUB_OUTPUT"
           printf 'compatibility-proof=%s\n' "$compatibility_proof" >> "$GITHUB_OUTPUT"
           printf 'documentation-only=%s\n' "$documentation_only" >> "$GITHUB_OUTPUT"
+
+          if [[ "$generated_projects" == "false" || ( "$EVENT_NAME" == "pull_request" && "$PULL_REQUEST_DRAFT" == "true" ) ]]; then
+            printf '%s\n' 'generated-jobs-required=false' 'generated-jobs-matrix={"include":[]}' >> "$GITHUB_OUTPUT"
+          elif [[ "$scope_error" == "true" || "$EVENT_NAME" == "push" ]]; then
+            node scripts/select-generated-jobs.mjs --all
+          else
+            node scripts/select-generated-jobs.mjs "$BASE_SHA" "$HEAD_SHA" "${generated_paths[@]}"
+          fi
 
   builder-and-packages:
     needs: [scope]
@@ -584,7 +596,7 @@ jobs:
     needs: [scope]
     if: >-
       (github.event_name == 'push' || (github.event_name == 'pull_request' && !github.event.pull_request.draft))
-      && needs.scope.outputs.generated-projects == 'true'
+      && needs.scope.outputs.generated-jobs-required == 'true'
     runs-on: ubuntu-24.04
     container:
       image: mcr.microsoft.com/playwright:v1.62.1-noble@sha256:dcc5531e97840b9b5e794f2814476b21571c5124a3fca2267d73041f56e7580e
@@ -592,24 +604,8 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      max-parallel: 3
-      matrix:
-        include:
-          - group: portfolio
-            profile: portfolio
-            test-pattern: '^portfolio (?:jobs generation verifies its actual runtime before persisting confirmed state|environment jobs prepare all targets with independent selected services \{\})$'
-          - group: site
-            profile: site
-            test-pattern: '^site (?:jobs generation verifies its actual runtime before persisting confirmed state|environment jobs prepare all targets with independent selected services \{"transactionalEmailResend":true,"multilingual":true\})$'
-          - group: app-runtime
-            profile: app
-            test-pattern: '^app jobs generation verifies its actual runtime before persisting confirmed state$'
-          - group: app-environment-persistence
-            profile: app
-            test-pattern: '^app environment jobs prepare all targets with independent selected services \{"applicationPersistence":true\}$'
-          - group: app-environment-persistence-email
-            profile: app
-            test-pattern: '^app environment jobs prepare all targets with independent selected services \{"applicationPersistence":true,"transactionalEmailResend":true\}$'
+      max-parallel: 5
+      matrix: ${{ fromJSON(needs.scope.outputs.generated-jobs-matrix) }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -660,7 +656,7 @@ jobs:
         shell: bash
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
-          GENERATED_REQUIRED: ${{ needs.scope.outputs.generated-projects }}
+          GENERATED_REQUIRED: ${{ needs.scope.outputs.generated-jobs-required }}
           PROFILE_RESULT: ${{ needs.generated-jobs-profiles.result }}
         run: |
           case "$SCOPE_RESULT:$GENERATED_REQUIRED:$PROFILE_RESULT" in

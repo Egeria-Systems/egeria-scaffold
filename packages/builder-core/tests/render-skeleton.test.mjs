@@ -5106,7 +5106,9 @@ test("a text-only variant reaches the generated component and compiled content c
   }
   await mkdir(join(scratch, "scripts"));
   const compiler = "scripts/compile-content-validation.mjs";
-  await cp(new URL(`../${compiler}`, import.meta.url), join(scratch, compiler));
+  for (const script of [compiler, "scripts/content-validation-modules.mjs"]) {
+    await cp(new URL(`../${script}`, import.meta.url), join(scratch, script));
+  }
   await symlink(fileURLToPath(new URL("../node_modules", import.meta.url)), join(scratch, "node_modules"), "dir");
 
   const temporaryBuilder = path => import(pathToFileURL(join(scratch, "dist", path)).href);

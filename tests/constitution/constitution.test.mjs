@@ -3,9 +3,11 @@ import { execFile } from "node:child_process";
 import {
   access,
   chmod,
+  copyFile,
   mkdir,
   mkdtemp,
   readFile,
+  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -49,6 +51,44 @@ test("credential-bearing workflow steps forbid package and direct OpenNext build
   }
 });
 
+const expectedJobTitles = {
+  portfolio: [
+    "portfolio jobs generation verifies its actual runtime before persisting confirmed state",
+    "portfolio environment jobs prepare all targets with independent selected services {}",
+  ],
+  site: [
+    "site jobs generation verifies its actual runtime before persisting confirmed state",
+    'site environment jobs prepare all targets with independent selected services {"transactionalEmailResend":true,"multilingual":true}',
+  ],
+  "app-runtime": ["app jobs generation verifies its actual runtime before persisting confirmed state"],
+  "app-environment-persistence": ['app environment jobs prepare all targets with independent selected services {"applicationPersistence":true}'],
+  "app-environment-persistence-email": ['app environment jobs prepare all targets with independent selected services {"applicationPersistence":true,"transactionalEmailResend":true}'],
+};
+const allJobGroups = Object.keys(expectedJobTitles);
+
+function assertGeneratedJobsOutputs(required, encodedMatrix, expectedGroups) {
+  assert.equal(required, String(expectedGroups.length > 0));
+  const matrix = JSON.parse(encodedMatrix);
+  assert.deepEqual(Object.keys(matrix), ["include"]);
+  assert.deepEqual(matrix.include.map(({ group }) => group), expectedGroups);
+  const hostedTitles = Object.values(expectedJobTitles).flat();
+  const excludedTitles = [
+    ...hostedTitles.flatMap(title => [`prefix ${title}`, `${title} extra`]),
+    "independent email-only site verifies its actual HTTP sender without jobs or persistence",
+    "unknown jobs generation verifies its actual runtime before persisting confirmed state",
+    "app environment jobs prepare all targets with independent selected services {}",
+    'app environment jobs prepare all targets with independent selected services {"applicationPersistence":false}',
+    'site environment jobs prepare all targets with independent selected services {"transactionalEmailResend":true}',
+  ];
+  for (const row of matrix.include) {
+    assert.deepEqual(Object.keys(row).sort(), ["group", "profile", "test-pattern"]);
+    assert.equal(row.profile, row.group.startsWith("app-") ? "app" : row.group);
+    const selector = new RegExp(row["test-pattern"], "u");
+    assert.deepEqual(hostedTitles.filter(title => selector.test(title)), expectedJobTitles[row.group]);
+    assert.deepEqual(excludedTitles.filter(title => selector.test(title)), []);
+  }
+}
+
 async function runRepositoryQualityScopeClassifier(input) {
   const executionRoot = await mkdtemp(
     join(tmpdir(), "egeria-quality-scope-execution-"),
@@ -57,18 +97,27 @@ async function runRepositoryQualityScopeClassifier(input) {
 
   try {
     let executablePath = process.env.PATH ?? "";
-    if (input.forceDiffFailure) {
-      const gitPath = (
-        await execFileAsync("which", ["git"], { encoding: "utf8" })
-      ).stdout.trim();
+    const listingProbe = join(executionRoot, "listed-paths");
+    if (input.diffFault) {
+      const gitPath = (await execFileAsync("which", ["git"], { encoding: "utf8" })).stdout.trim();
       const wrapperRoot = join(executionRoot, "bin");
       const wrapperPath = join(wrapperRoot, "git");
-      await mkdir(wrapperRoot, { recursive: true });
-      await writeFile(
-        wrapperPath,
-        `#!/bin/bash\nif [[ "$1" == "diff" ]]; then\n  exit 2\nfi\nexec ${JSON.stringify(gitPath)} "$@"\n`,
-        "utf8",
-      );
+      await mkdir(wrapperRoot);
+      await writeFile(wrapperPath, `#!/bin/bash
+if [[ "$1" == diff && "$2" == --quiet && "$DIFF_FAULT" == quiet ]]; then exit 2; fi
+if [[ "$1" == diff && "$2" == --name-only ]]; then
+  touch "$LISTING_PROBE"
+  case "$DIFF_FAULT" in
+    listing) exit 2 ;;
+    empty) exit 0 ;;
+    truncated) printf 'apps/cli/src/unclosed'; exit 0 ;;
+    invalid-path) printf 'apps/cli/src/../file\\0'; exit 0 ;;
+    empty-record) printf 'apps/cli/src/file\\0\\0'; exit 0 ;;
+    invalid-utf8) printf 'apps/cli/src/\\377\\0'; exit 0 ;;
+  esac
+fi
+exec "${gitPath}" "$@"
+`);
       await chmod(wrapperPath, 0o755);
       executablePath = `${wrapperRoot}:${executablePath}`;
     }
@@ -80,6 +129,9 @@ async function runRepositoryQualityScopeClassifier(input) {
         ...process.env,
         PATH: executablePath,
         EVENT_NAME: input.eventName,
+        PULL_REQUEST_DRAFT: String(input.draft ?? false),
+        DIFF_FAULT: input.diffFault ?? "",
+        LISTING_PROBE: listingProbe,
         PULL_REQUEST_BASE_SHA: input.pullRequestBaseSha,
         PULL_REQUEST_HEAD_SHA: input.pullRequestHeadSha,
         PUSH_BASE_SHA: input.pushBaseSha,
@@ -98,9 +150,13 @@ async function runRepositoryQualityScopeClassifier(input) {
       });
     assert.deepEqual(
       entries.map(([name]) => name).toSorted(),
-      ["compatibility-proof", "documentation-only", "generated-projects"],
+      ["compatibility-proof", "documentation-only", "generated-jobs-matrix", "generated-jobs-required", "generated-projects"],
     );
-    return Object.fromEntries(entries);
+    if (input.diffFault === "quiet") await assert.rejects(access(listingProbe), { code: "ENOENT" });
+    else if (input.diffFault) await access(listingProbe);
+    const { "generated-jobs-required": required, "generated-jobs-matrix": matrix, ...scope } = Object.fromEntries(entries);
+    assertGeneratedJobsOutputs(required, matrix, input.expectedGroups ?? (scope["generated-projects"] === "true" ? allJobGroups : []));
+    return scope;
   } finally {
     await rm(executionRoot, { recursive: true, force: true });
   }
@@ -503,6 +559,7 @@ function assertConsolidatedRepositoryQualityWorkflow(source, workflow) {
     "packages/standards/**",
     "fixtures/generated/**",
     "scripts/verify-generated-skeletons.mjs",
+    "scripts/select-generated-jobs.mjs",
     "scripts/verify-app-transition-visuals.mjs",
     "scripts/lib/isolated-process.mjs",
     "scripts/lib/dependency-audit.mjs",
@@ -546,7 +603,10 @@ function assertConsolidatedRepositoryQualityWorkflow(source, workflow) {
     "generated-projects": { condition: summaryCondition, needs: ["scope", "generated-project-fixtures"] },
     "generated-determinism-fixtures": { condition: generatedQualityEvent, needs: ["scope"] },
     "generated-fixtures": { condition: summaryCondition, needs: ["scope", "generated-determinism-fixtures"] },
-    "generated-jobs-profiles": { condition: generatedQualityEvent, needs: ["scope"] },
+    "generated-jobs-profiles": {
+      condition: "(" + ordinaryQualityEvent + ") && needs.scope.outputs.generated-jobs-required == 'true'",
+      needs: ["scope"],
+    },
     "generated-jobs": {
       condition: "${{ always() && (" + ordinaryQualityEvent + ") }}",
       needs: ["scope", "generated-jobs-profiles"],
@@ -588,11 +648,14 @@ function assertConsolidatedRepositoryQualityWorkflow(source, workflow) {
   const scopeRun = scopeStep?.run ?? "";
   assert.deepEqual(scopeJob.outputs, {
     "generated-projects": "${{ steps.classify.outputs.generated-projects }}",
+    "generated-jobs-required": "${{ steps.classify.outputs.generated-jobs-required }}",
+    "generated-jobs-matrix": "${{ steps.classify.outputs.generated-jobs-matrix }}",
     "compatibility-proof": "${{ steps.classify.outputs.compatibility-proof }}",
     "documentation-only": "${{ steps.classify.outputs.documentation-only }}",
   });
   assert.deepEqual(scopeStep?.env, {
     EVENT_NAME: "${{ github.event_name }}",
+    PULL_REQUEST_DRAFT: "${{ github.event.pull_request.draft }}",
     PULL_REQUEST_BASE_SHA: "${{ github.event.pull_request.base.sha }}",
     PULL_REQUEST_HEAD_SHA: "${{ github.event.pull_request.head.sha }}",
     PUSH_BASE_SHA: "${{ github.event.before }}",
@@ -725,37 +788,9 @@ function assertConsolidatedRepositoryQualityWorkflow(source, workflow) {
   assert.equal(generatedJobs.name, "Generated jobs (${{ matrix.group }})");
   assert.deepEqual(generatedJobs.strategy, {
     "fail-fast": false,
-    "max-parallel": 3,
-    matrix: { include: [
-      { group: "portfolio", profile: "portfolio", "test-pattern": String.raw`^portfolio (?:jobs generation verifies its actual runtime before persisting confirmed state|environment jobs prepare all targets with independent selected services \{\})$` },
-      { group: "site", profile: "site", "test-pattern": String.raw`^site (?:jobs generation verifies its actual runtime before persisting confirmed state|environment jobs prepare all targets with independent selected services \{"transactionalEmailResend":true,"multilingual":true\})$` },
-      { group: "app-runtime", profile: "app", "test-pattern": "^app jobs generation verifies its actual runtime before persisting confirmed state$" },
-      { group: "app-environment-persistence", profile: "app", "test-pattern": String.raw`^app environment jobs prepare all targets with independent selected services \{"applicationPersistence":true\}$` },
-      { group: "app-environment-persistence-email", profile: "app", "test-pattern": String.raw`^app environment jobs prepare all targets with independent selected services \{"applicationPersistence":true,"transactionalEmailResend":true\}$` },
-    ] },
+    "max-parallel": 5,
+    matrix: "${{ fromJSON(needs.scope.outputs.generated-jobs-matrix) }}",
   });
-  const generatedJobNames = [
-    "portfolio jobs generation verifies its actual runtime before persisting confirmed state",
-    "site jobs generation verifies its actual runtime before persisting confirmed state",
-    "app jobs generation verifies its actual runtime before persisting confirmed state",
-    "portfolio environment jobs prepare all targets with independent selected services {}",
-    'site environment jobs prepare all targets with independent selected services {"transactionalEmailResend":true,"multilingual":true}',
-    'app environment jobs prepare all targets with independent selected services {"applicationPersistence":true}',
-    'app environment jobs prepare all targets with independent selected services {"applicationPersistence":true,"transactionalEmailResend":true}',
-  ];
-  const generatedJobSelectors = generatedJobs.strategy.matrix.include.map(row => new RegExp(row["test-pattern"], "u"));
-  assert.deepEqual(generatedJobSelectors.map(selector => generatedJobNames.filter(name => selector.test(name)).length), [2, 2, 1, 1, 1]);
-  for (const name of generatedJobNames) {
-    assert.equal(generatedJobSelectors.filter(selector => selector.test(name)).length, 1, name);
-    assert.equal(generatedJobSelectors.some(selector => selector.test(`${name} extra`)), false, name);
-    assert.equal(generatedJobSelectors.some(selector => selector.test(`prefix ${name}`)), false, name);
-  }
-  for (const name of [
-    "unknown jobs generation verifies its actual runtime before persisting confirmed state",
-    "app environment jobs prepare all targets with independent selected services {}",
-    'app environment jobs prepare all targets with independent selected services {"applicationPersistence":false}',
-    'site environment jobs prepare all targets with independent selected services {"transactionalEmailResend":true}',
-  ]) assert.equal(generatedJobSelectors.some(selector => selector.test(name)), false, name);
   assert.deepEqual(generatedJobs.steps.find(({ run }) => run === generatedJobsCommand)?.env, {
     GENERATED_JOBS_TEST_PATTERN: "${{ matrix.test-pattern }}",
   });
@@ -781,7 +816,7 @@ function assertConsolidatedRepositoryQualityWorkflow(source, workflow) {
   assert.equal(typeof aggregate.steps[0].run, "string");
   assert.deepEqual(aggregate.steps[0].env, {
     SCOPE_RESULT: "${{ needs.scope.result }}",
-    GENERATED_REQUIRED: "${{ needs.scope.outputs.generated-projects }}",
+    GENERATED_REQUIRED: "${{ needs.scope.outputs.generated-jobs-required }}",
     PROFILE_RESULT: "${{ needs.generated-jobs-profiles.result }}",
   });
   const retainedFixtureCommand = withVerificationGit('node scripts/verify-generated-skeletons.mjs --visual --shard="$EGERIA_GENERATED_FIXTURE_SHARD"');
@@ -1343,12 +1378,9 @@ test("ordinary repository CI exposes stable fail-safe quality jobs", async () =>
   }
   const findJobsUpload = candidate => candidate.jobs["generated-jobs-profiles"].steps.find(({ name }) => name === "Upload generated jobs failure reports");
   for (const [name, mutate] of [
-    ["missing profile", job => job.strategy.matrix.include.pop()],
-    ["overlapping profiles", job => { job.strategy.matrix.include[1]["test-pattern"] = job.strategy.matrix.include[0]["test-pattern"]; }],
-    ["overlapping app selections", job => { job.strategy.matrix.include[4]["test-pattern"] = job.strategy.matrix.include[3]["test-pattern"]; }],
-    ["duplicate app group", job => { job.strategy.matrix.include[4].group = job.strategy.matrix.include[3].group; }],
-    ["broadened profile", job => { job.strategy.matrix.include[0]["test-pattern"] = ".*"; }],
-    ["empty profile selection", job => { job.strategy.matrix.include[0]["test-pattern"] = "^$"; }],
+    ["static matrix", job => { job.strategy.matrix = { include: [] }; }],
+    ["wrong matrix output", job => { job.strategy.matrix = "${{ fromJSON(needs.scope.outputs.generated-projects) }}"; }],
+    ["broad gate", job => { job.if = job.if.replace("generated-jobs-required", "generated-projects"); }],
     ["cancelled siblings", job => { job.strategy["fail-fast"] = true; }],
     ["unbounded parallelism", job => { delete job.strategy["max-parallel"]; }],
     ["unfiltered command", job => { job.steps.find(({ name }) => name === "Verify fresh jobs runtime generation").run = "pnpm run test:generated-jobs"; }],
@@ -1642,12 +1674,15 @@ test("repository quality scope classification executes fail-safe Git behavior", 
       name: "Git diff error",
       pushBaseSha: baseRevision,
       pushHeadSha: documentationRevision,
-      forceDiffFailure: true,
+      diffFault: "quiet",
       expected: bothEnabled,
     },
   ];
 
 
+  const appGroups = allJobGroups.slice(2);
+  const emailGroups = ["site", "app-environment-persistence-email"];
+  const templates = "packages/builder-core/templates";
   const fileScenarios = [
     ["UNRELATED.md", "true", "false", "false"],
     ["docs/architecture/enforcement-map.md", "false", "false", "false"],
@@ -1656,17 +1691,39 @@ test("repository quality scope classification executes fail-safe Git behavior", 
     ["packages/builder-core/tests/verification.test.mjs", "false", "false", "false"],
     ["packages/builder-core/tests/verification.integration.mjs", "false", "true", "false"],
     ["packages/builder-core/tests/fixtures/runtime.test.mjs", "false", "true", "false"],
-    ["apps/cli/tests/cli.test.mjs", "false", "true", "false"],
-    ["tests/helpers/installed-fixture-ancestor.mjs", "false", "true", "false"],
-    ["tests/helpers/synthetic-app-transition-admission.mjs", "false", "true", "false"],
-    ["fixtures/generated/portfolio/README.md", "false", "true", "false"],
+    ["apps/cli/tests/cli.test.mjs", "false", "true", "false", []],
+    ["apps/cli/src/commands/example.mjs", "false", "true", "false", []],
+    ["tests/helpers/installed-fixture-ancestor.mjs", "false", "true", "false", []],
+    ["tests/helpers/synthetic-app-transition-admission.mjs", "false", "true", "false", []],
+    ["tests/generated-fixtures/example.mjs", "false", "true", "false", []],
+    ["fixtures/generated/portfolio/README.md", "false", "true", "false", []],
     ["pnpm-lock.yaml", "false", "true", "true"],
+    ["scripts/select-generated-jobs.mjs", "false", "true", "false"],
+    ["scripts/verify-app-transition-visuals.mjs", "false", "true", "false"],
+    ["packages/builder-core/lockfiles/example.yaml", "false", "true", "false"],
+    ...[
+      ["portfolio/example.ts", ["portfolio"]],
+      ["site/example.ts", ["site", ...appGroups]],
+      ["multilingual/nested/unusual\\nfile name.ts", ["site"]],
+      ["transactional-email-resend/example.ts", emailGroups],
+      ["application-persistence/example.ts", appGroups],
+      ["analytics/example.ts", []],
+      ["booking-calendly/example.ts", []],
+      ["contact-form-web3forms/example.ts", []],
+      ["common/example.ts", allJobGroups],
+      ["app-foundation/example.ts", allJobGroups],
+      ["background-job-delivery/example.ts", allJobGroups],
+      ["new-family/example.ts", allJobGroups],
+      ["analytics/application-environments/apps/web/src/integrations/analytics/analytics-content.ts", allJobGroups],
+      ["multilingual/apps/web/src/i18n/locale.ts", allJobGroups],
+    ].map(([source, groups]) => [`${templates}/${source}`, "false", "true", "false", groups]),
   ];
   let previousRevision = repositoryQualityWorkflowRevision;
-  for (const [path, documentationOnly, generatedProjects, compatibilityProof] of fileScenarios) {
+  for (const [path, documentationOnly, generatedProjects, compatibilityProof, expectedGroups] of fileScenarios) {
     const revision = await commitFile(path, "fixture\n", path);
     scenarios.push({
       name: path,
+      expectedGroups,
       pushBaseSha: previousRevision,
       pushHeadSha: revision,
       expected: {
@@ -1706,39 +1763,69 @@ test("repository quality scope classification executes fail-safe Git behavior", 
     previousRevision = revision;
   }
 
+  const portfolioFile = `${templates}/portfolio/moved.ts`;
+  const emailFile = `${templates}/transactional-email-resend/moved.ts`;
+  const mixedBase = previousRevision;
+  const portfolioHead = await commitFile(portfolioFile, "move this file", "add portfolio template");
+  const mixedHead = await commitFile(`${templates}/transactional-email-resend/second.ts`, "email", "add email template");
+  const generatedOnly = { "generated-projects": "true", "compatibility-proof": "false" };
+  scenarios.push({
+    name: "union of portfolio and email changes", pushBaseSha: mixedBase, pushHeadSha: mixedHead,
+    expectedGroups: ["portfolio", ...emailGroups], expected: generatedOnly,
+  });
+  await git("mv", portfolioFile, emailFile);
+  await git("commit", "--quiet", "-m", "move template between jobs families");
+  const moveHead = (await git("rev-parse", "HEAD")).stdout.trim();
+  scenarios.push({
+    name: "both sides of a template move", pushBaseSha: mixedHead, pushHeadSha: moveHead,
+    expectedGroups: ["portfolio", ...emailGroups], expected: generatedOnly,
+  });
+  await git("rm", "--", emailFile);
+  await git("commit", "--quiet", "-m", "delete email template");
+  scenarios.push({
+    name: "deleted template", pushBaseSha: moveHead, pushHeadSha: (await git("rev-parse", "HEAD")).stdout.trim(),
+    expectedGroups: emailGroups, expected: generatedOnly,
+  });
+
+  // Install the actual classifier at execution time, outside the compared commits.
+  const selector = "scripts/select-generated-jobs.mjs";
+  for (const path of [selector, "packages/builder-core/tests/helpers/generated-jobs-cases.mjs",
+    "packages/builder-core/scripts/content-validation-modules.mjs"]) {
+    await mkdir(dirname(join(fixtureRoot, path)), { recursive: true });
+    await copyFile(join(repositoryRoot, path), join(fixtureRoot, path));
+  }
+  const classify = (eventName, base, head, options = {}) => runRepositoryQualityScopeClassifier({
+    scopeRun, repositoryRoot: fixtureRoot, eventName,
+    pullRequestBaseSha: eventName === "pull_request" ? base : "not-used",
+    pullRequestHeadSha: eventName === "pull_request" ? head : "not-used",
+    pushBaseSha: eventName === "push" ? base : "not-used",
+    pushHeadSha: eventName === "push" ? head : "not-used",
+    ...options,
+  });
   for (const scenario of scenarios) {
-    const actual = await runRepositoryQualityScopeClassifier({
-      scopeRun,
-      repositoryRoot: fixtureRoot,
-      eventName: scenario.eventName ?? "push",
-      pullRequestBaseSha: "",
-      pullRequestHeadSha: "",
-      pushBaseSha: scenario.pushBaseSha,
-      pushHeadSha: scenario.pushHeadSha,
-      forceDiffFailure: scenario.forceDiffFailure ?? false,
-    });
-    const documentationOnly = ["unchanged revision", "unrelated documentation"].includes(scenario.name) ? "true" : "false";
-    assert.deepEqual(actual, { "documentation-only": documentationOnly, ...scenario.expected }, scenario.name);
+    const events = scenario.eventName ? [scenario.eventName] : ["pull_request", "push"];
+    for (const event of events) {
+      const actual = await classify(event, scenario.pushBaseSha, scenario.pushHeadSha, {
+        diffFault: scenario.diffFault,
+        expectedGroups: event === "pull_request" ? scenario.expectedGroups : undefined,
+      });
+      const documentationOnly = ["unchanged revision", "unrelated documentation"].includes(scenario.name) ? "true" : "false";
+      assert.deepEqual(actual, { "documentation-only": documentationOnly, ...scenario.expected }, scenario.name);
+    }
   }
 
-  assert.deepEqual(
-    await runRepositoryQualityScopeClassifier({
-      scopeRun,
-      repositoryRoot: fixtureRoot,
-      eventName: "pull_request",
-      pullRequestBaseSha: documentationRevision,
-      pullRequestHeadSha: generatedRevision,
-      pushBaseSha: "not-used",
-      pushHeadSha: "not-used",
-      forceDiffFailure: false,
-    }),
-    {
-      "generated-projects": "true",
-      "compatibility-proof": "false",
-      "documentation-only": "false",
-    },
-    "pull-request revisions",
-  );
+  const activeGeneratedScope = { "documentation-only": "false", ...generatedOnly };
+  for (const diffFault of ["listing", "empty", "truncated", "invalid-path", "empty-record", "invalid-utf8"]) {
+    assert.deepEqual(await classify("pull_request", mixedBase, portfolioHead, { diffFault, expectedGroups: allJobGroups }),
+      activeGeneratedScope, diffFault);
+  }
+  await rename(join(fixtureRoot, selector), join(fixtureRoot, "disabled-selector.mjs"));
+  assert.deepEqual(await classify("pull_request", mixedBase, portfolioHead, { draft: true, expectedGroups: [] }),
+    activeGeneratedScope, "draft retains app-transition scope without loading the jobs selector");
+  assert.deepEqual(await classify("pull_request", baseRevision, documentationRevision, { expectedGroups: [] }),
+    { "documentation-only": "true", "generated-projects": "false", "compatibility-proof": "false" });
+  await assert.rejects(classify("pull_request", mixedBase, portfolioHead),
+    error => error.code === 1 && error.stderr.includes("select-generated-jobs.mjs"));
 });
 
 test("the workspace declares the approved proof root and install policy", async () => {

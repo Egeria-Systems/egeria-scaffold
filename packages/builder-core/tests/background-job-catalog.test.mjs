@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parseDocument } from "yaml";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import fileSystem, { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { selectGeneratedJobs } from "../../../scripts/select-generated-jobs.mjs";
+import { generatedJobGroups } from "./helpers/generated-jobs-cases.mjs";
 import { renderSkeleton } from "../dist/generation/render-skeleton.js";
 import { resolveRecipeLockfileVersion } from "../dist/generation/recipe-lockfiles.js";
 import { createGenerationRenderingContext, verifiedCapabilityPackageVersions } from "../dist/catalog/verified-package-versions.js";
@@ -16,6 +19,39 @@ import { createApplicationEnvironmentRenderingContext, isApplicationEnvironmentR
 const request = (profile, extra = {}) => ({ profile, projectName: "jobs-example", displayName: "Jobs example", packageVersions: verifiedCapabilityPackageVersions, ...extra });
 
 const excludedOperatorFiles = ["apps/web/scripts/job-operator.mjs", "apps/web/src/infrastructure/cloudflare/job-operations.ts", "apps/web/tests/unit/job-operations.test.ts"];
+
+test("each fresh jobs scenario runs for every template its renderer reads", async (context) => {
+  const templateRoot = new URL("../templates/", import.meta.url);
+  const sources = new Set();
+  const readFile = fileSystem.readFile;
+  const observer = context.mock.method(fileSystem, "readFile", (file, ...options) => {
+    if (file instanceof URL && file.href.startsWith(templateRoot.href)) {
+      sources.add(decodeURIComponent(file.href.slice(templateRoot.href.length)));
+    }
+    return readFile(file, ...options);
+  });
+  syncBuiltinESMExports();
+  try {
+    for (const { group, cases } of generatedJobGroups) {
+      for (const { kind, name, request } of cases) {
+        sources.clear();
+        const renderingContext = kind === "environment"
+          ? createApplicationEnvironmentRenderingContext(request.applicationPersistence === true, false, true)
+          : undefined;
+        const result = await renderSkeleton({ ...request, packageVersions: verifiedCapabilityPackageVersions }, renderingContext);
+        assert.equal(result.ok, true, JSON.stringify(result.issues));
+        assert.ok(sources.size > 0, name);
+        for (const source of sources) {
+          const rows = selectGeneratedJobs([`packages/builder-core/templates/${source}`]);
+          assert.ok(rows.some(row => row.group === group), `${name} consumes ${source}`);
+        }
+      }
+    }
+  } finally {
+    observer.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
 
 test("application environment catalog admits exactly the retained, public-build, and fresh deployment compositions", () => {
   for (const [persistence, jobs, standards, predecessor, successor, publicBuild] of [
