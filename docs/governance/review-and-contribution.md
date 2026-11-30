@@ -1,7 +1,7 @@
 # Review and Contribution Protocol
 
 This document is the canonical owner of the implementation lifecycle. Root and nested instructions link here instead of maintaining competing copies.
-The [lean application environments exception](#lean-application-environments-delivery-exception) is the only approval/predecessor variation for that explicitly authorized stream; the general gates below continue to apply elsewhere.
+The user delegated approval and predecessor decisions separately for [lean application environments](#lean-application-environments-delivery-exception) and the [existing capability maintenance stack](#existing-capability-maintenance-stack-exception). Each exception applies only to its named stream.
 
 
 ## Increment request routing
@@ -196,3 +196,13 @@ Bind each approval to frozen sources, actual worktree/branch, exact predecessor/
 Pending external review or a throttle need not block an otherwise eligible publication checkpoint; a known material failure affecting the dependent card does. “Published,” “eligible as this stack's predecessor” and “finally review-ready” remain distinct. This exception does not transfer to the Queue proof, authenticated-app composition or any other stream.
 
 The same direct authorization permits scoped commits, pushes, PRs, non-deploying CI and relevant CodeRabbit exchange under separately granted controller windows. It does not permit merge, deployment, package publication, provider provisioning, application sends/submissions, remote data mutation, permission/secret/protection changes, resource deletion or spending. Host permission controls remain applicable. Final source activation, exact-subject certification, phase closure and external release remain separate boundaries; no missing historical approval or certificate is manufactured.
+
+## Existing capability maintenance stack exception
+
+The user's 2026-11-30 grant covers only the three PRs in the [ordered maintenance stack](../roadmaps/program-roadmap.md#existing-capability-maintenance-stack), starting at `34ca87c66065cb47d26bb5d35d26130f93deec00`. The sole orchestrator assigns one owner and isolated worktree per increment through late review and keeps one implementation writer active. Use GPT-6.2 Astra at maximum reasoning for the orchestrator, owners and independent reviewers.
+
+At Gate 2 the orchestrator approves the exact-file plan after three fresh [independent reviews](#independent-review), a bounded Ponytail pass and resolution of validated material findings. After focused GREEN, run the prescribed Ponytail pass on the frozen code, three fresh independent code reviews and a final bounded Ponytail pass. Use fresh contexts for each pass. Before the owner applies a validated material Ponytail repair, the orchestrator records the finding, exact candidate, authorized change and required rechecks. Refreeze changed candidates and renew affected checks and reviews.
+
+Validate the private packet and its authored/generated inventory before opening each ready PR or soliciting hosted review. At Gate 3 the orchestrator accepts the exact published head only after applicable green CI, substantive hosted CodeRabbit coverage, resolution of material findings and revalidation of the packet with those outcomes. Only omitted mechanical fixture copies may use review of their authored sources plus independent final path, mode and byte correspondence. Record each gate decision privately as **“orchestrator approval under delegated user authority”** with the increment owner, base/head, plan digest or verified diff, evidence, dispositions and direct user grant.
+
+The grant covers frozen installs of pinned dependencies, local and non-deploying CI checks, focused commits, task-branch pushes, the three ready PRs, native stack linking and relevant CodeRabbit requests, replies and thread resolutions. Target `main` first, then each immediate predecessor's branch. Verify native membership, acceptance and ancestry before a child uses a published, unmerged head. Check actual certification prerequisites separately. The orchestrator coordinates necessary restacks of branches created and exclusively owned by this run. Pause affected writers, verify remote heads, preserve recovery refs and use an exact expected-head lease for any rewrite. The user retains material design, scope and compatibility decisions, final review of all three open PRs and merge. Existing certification, release, deployment, provider, production and permission gates continue to apply.

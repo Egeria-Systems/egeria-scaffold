@@ -6,6 +6,16 @@ The [current environment generation](../architecture/capability-model.md#current
 
 This is the concise execution sequence. It does not supersede the [full approved source plan](2026-08-04-nextjs-boilerplate-builder-best-reconciled-plan.md) or an accepted ADR.
 
+## Existing capability maintenance stack
+
+On 2026-11-30 the user selected `origin/main` at `34ca87c66065cb47d26bb5d35d26130f93deec00` as the starting point for three open PRs in this order.
+
+1. Preserve installed choices during capability changes.
+2. Complete analytics consent withdrawal.
+3. Inject one lazy health operation.
+
+Each child starts at the exact published head of its immediate predecessor after Gate 3 acceptance and ancestry verification. Check actual capability prerequisites separately and keep pending certification subjects with their respective owners. Once all three heads are accepted, return the complete open stack to the user for final review and merge decision. The [stack governance exception](../governance/review-and-contribution.md#existing-capability-maintenance-stack-exception) owns the delegated decisions and delivery conditions.
+
 ## Contact and portability work deferred
 
 **User decision — 2026-09-24:** Defer durable contact submissions (P5F-1–4 and contact certification tasks P5F-C0, P5F-CP and P5F-C) and the alternate-adapter/package-support experiment (P10-4) until separately reactivated. Their original requirements and identifiers remain available in the [delivery plan](2026-09-16-remaining-program-delivery-plan.md). They are outside the active delivery sequence and its completion obligations, not implemented, certified, cancelled or deleted.

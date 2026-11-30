@@ -1240,7 +1240,7 @@ Every implementation increment requires:
 9. independent non-overlapping reviewers;
 10. remediation and renewed verification;
 11. a private local review packet under `docs/review-packets/`;
-12. a mandatory pause for user approval.
+12. a mandatory pause for user approval unless the user has explicitly delegated that gate in a recorded exception for the named stream.
 
 Reviewer scopes:
 
@@ -1253,6 +1253,8 @@ Reviewer scopes:
 - conditional migration/data safety.
 
 Authority follows the [review and contribution protocol](../governance/review-and-contribution.md). An approved local implementation plan may authorize branches, focused commits, and private reports within its exact scope. Pull-request creation requires a separate explicit request; merge and deployment remain separate gates. Agents may not approve their own work.
+
+On 2026-11-30 the user approved the [existing capability maintenance stack](program-roadmap.md#existing-capability-maintenance-stack) under its [scoped approval and predecessor rules](../governance/review-and-contribution.md#existing-capability-maintenance-stack-exception).
 
 ## 21. Gradual implementation roadmap
 Apply the [application environment acceptance clauses](2026-09-16-remaining-program-delivery-plan.md#application-environment-acceptance) and their owning delivery/certification cards to this section. [ADR-0020](../adr/0020-application-environments.md) owns shared rules; service-specific target, guide/example, negative-case and recovery obligations arrive with first executable delivery, not final hardening.
