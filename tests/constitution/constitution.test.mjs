@@ -725,7 +725,7 @@ function assertConsolidatedRepositoryQualityWorkflow(source, workflow) {
   assert.equal(generatedJobs.name, "Generated jobs (${{ matrix.group }})");
   assert.deepEqual(generatedJobs.strategy, {
     "fail-fast": false,
-    "max-parallel": 3,
+    "max-parallel": 5,
     matrix: { include: [
       { group: "portfolio", profile: "portfolio", "test-pattern": String.raw`^portfolio (?:jobs generation verifies its actual runtime before persisting confirmed state|environment jobs prepare all targets with independent selected services \{\})$` },
       { group: "site", profile: "site", "test-pattern": String.raw`^site (?:jobs generation verifies its actual runtime before persisting confirmed state|environment jobs prepare all targets with independent selected services \{"transactionalEmailResend":true,"multilingual":true\})$` },
