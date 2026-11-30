@@ -7,6 +7,7 @@ import test from "node:test";
 import { promisify } from "node:util";
 import { derivePnpmToolEnvironment } from "../dist/generation/verify-generated-project.js";
 import { createApplicationEnvironmentRenderingContext, createFileSystemRepositoryReader, createPnpmGeneratedProjectVerifier, generateProject, inferRepository, readVerifiedProjectSnapshot } from "../dist/index.js";
+import { generatedJobGroups } from "./helpers/generated-jobs-cases.mjs";
 import { assertCompositionSourcePreserved, createJobCompositionFixture, createEmailOnlyFixture, verifyEmailOnlyFixture } from "./helpers/job-composition-fixture.mjs";
 
 const runFile = promisify(execFile);
@@ -62,17 +63,15 @@ async function verifyLocalQueuePreparation(source, owner) {
   assert.equal(await readFile(join(web, ".next/BUILD_ID"), "utf8"), `egeria-development-${explicitRevision}`);
 }
 
-for (const [profile, selection] of [
-  ["portfolio", {}],
-  ["site", { transactionalEmailResend: true }],
-  ["app", { applicationPersistence: true }],
-]) {
-  test(`${profile} jobs generation verifies its actual runtime before persisting confirmed state`, async context => {
+const jobsCases = generatedJobGroups.flatMap(({ cases }) => cases);
+for (const { name, request } of jobsCases.filter(({ kind }) => kind === "runtime")) {
+  const { profile } = request;
+  test(name, async context => {
     const owner = await mkdtemp(join(tmpdir(), "egeria-jobs-generation-"));
     let verified = false;
     try {
       const result = await generateProject({
-        request: { profile, projectName: `jobs-${profile}`, displayName: `Jobs ${profile}`, backgroundJobDelivery: true, ...selection },
+        request,
         destination: join(owner, "project"),
         verifier: createPnpmGeneratedProjectVerifier({ pnpmExecutable: "pnpm" }),
       });
@@ -96,18 +95,13 @@ for (const [profile, selection] of [
 }
 
 
-for (const [profile, selection] of [
-  ["portfolio", {}],
-  ["site", { transactionalEmailResend: true, multilingual: true }],
-  ["app", { applicationPersistence: true }],
-  ["app", { applicationPersistence: true, transactionalEmailResend: true }],
-]) {
-  test(`${profile} environment jobs prepare all targets with independent selected services ${JSON.stringify(selection)}`, { timeout: 90 * 60 * 1000 }, async context => {
+for (const { name, request, selection } of jobsCases.filter(({ kind }) => kind === "environment")) {
+  test(name, { timeout: 90 * 60 * 1000 }, async context => {
     const owner = await mkdtemp(join(tmpdir(), "egeria-environment-jobs-generation-"));
     context.diagnostic(`Retained environment jobs owner: ${owner}`);
     const renderingContext = createApplicationEnvironmentRenderingContext(selection.applicationPersistence === true, false, true);
     const result = await generateProject({
-      request: { profile, projectName: `jobs-${profile}`, displayName: `Jobs ${profile}`, backgroundJobDelivery: true, ...selection },
+      request,
       destination: join(owner, "project"), renderingContext,
       verifier: createPnpmGeneratedProjectVerifier({ pnpmExecutable: "pnpm" }),
     });
