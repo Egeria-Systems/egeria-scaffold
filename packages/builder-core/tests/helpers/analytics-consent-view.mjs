@@ -1,0 +1,158 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { cp, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import * as core from "../../dist/index.js";
+import { createFileSystemCapabilityAdditionWriter } from "../../dist/lifecycle/capability-addition-writer.js";
+import { createFileSystemCapabilityRemovalWriter } from "../../dist/lifecycle/capability-removal-writer.js";
+import { generatedFixtureContracts } from "../../../../scripts/verify-generated-skeletons.mjs";
+
+const repository = new URL("../../../../", import.meta.url);
+const templates = new URL("../../templates/analytics/application-environments/", import.meta.url);
+const statePath = ".egeria/state.json";
+const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+
+// Independent fingerprints of the two previously emitted five-file views.
+export const consentWitnesses = [
+  { id: "analytics-runtime", path: "apps/web/src/integrations/analytics/analytics-runtime.ts",
+    preSession: "sha256:3dd7170ac3d7e58bc8d6d1cee9fa91c1e7bd4fbbd89b656958f0f750a940f2d2",
+    session: "sha256:34877e6b0fe8a5b9f3c54ef1cf3f60f2edc38e49ccdf081282a09bc2bf068ebb" },
+  { id: "analytics-consent-control", path: "apps/web/src/integrations/analytics/analytics-consent.tsx",
+    preSession: "sha256:118bd3ff9e957d61606be15d9d26b11ccc85978aeaf21ee789f5f3dcdf153d44",
+    session: "sha256:9bfe634222501f80462e95397f5bbc6bb9f4f3a0d95f9f3da0a487a92ab0f5e0" },
+  { id: "analytics-runtime-specification", path: "apps/web/tests/unit/analytics-runtime.test.ts",
+    preSession: "sha256:2d8111516009ed376a5b92d76ea27c49af5df81a437d40fac9eb318494145935",
+    session: "sha256:a7e01363fbda316107ec335d9d91f1ee6034d405feccdc35bf3b75788403bb6b" },
+  { id: "analytics-consent-component-specification", path: "apps/web/tests/component/analytics-consent.test.tsx",
+    preSession: "sha256:40eee3323e4fca5ff60675b1a1d6abd661e594e040ff54703fc1b92936d3dbe1",
+    session: "sha256:d0eac47052d66732dac31d8405793d66d82d9b4e695c670237034d910f019cdc" },
+  { id: "analytics-browser-specification", path: "apps/web/tests/e2e/analytics-consent.spec.ts",
+    preSession: "sha256:ad6c1bfe450fe2c12d06ce1650495381e108eec0c1c61d996ef9594393811035",
+    session: "sha256:95865e541192d280b6de84cf4c0f71791331d8b564368f96d64a7b6179a527d5" },
+];
+
+export async function readConsentView(view) {
+  const files = new Map();
+  for (const witness of consentWitnesses) {
+    const changed = witness.id === "analytics-runtime" || witness.id === "analytics-runtime-specification";
+    const directory = view === "preSession" ? "" : view === "corrected" && changed ? "consent-withdrawal/" : "consent-session/";
+    const bytes = await readFile(new URL(directory + witness.path, templates));
+    if (view !== "corrected" || !changed) {
+      assert.equal("sha256:" + digest(bytes), view === "preSession" ? witness.preSession : witness.session);
+    }
+    files.set(witness.path, bytes);
+  }
+  return files;
+}
+
+export function assertInstalledConsent(files, expected) {
+  const state = JSON.parse(Buffer.from(files.get(statePath)).toString());
+  for (const { id, path } of consentWitnesses) {
+    const declarations = state.managedSurfaces.filter(s => s.identifier === id || s.path === path);
+    if (expected === undefined) {
+      assert.equal(files.has(path), false, path);
+      assert.deepEqual(declarations, [], path);
+      continue;
+    }
+    const source = expected.get(path);
+    assert.deepEqual(Buffer.from(files.get(path)), source, path);
+    assert.deepEqual(declarations, [{
+      identifier: id, path, ownership: "managed", owner: { kind: "capability", identifier: "analytics" },
+      fingerprintTarget: { kind: "file" }, mergeStrategy: "replace-file", fingerprint: "sha256:" + digest(source),
+    }], path);
+  }
+}
+
+// Install the exact old sources and declarations on otherwise unchanged fixture inputs.
+export async function withPriorConsentSession(files) {
+  const restored = new Map(files);
+  const state = JSON.parse(Buffer.from(files.get(statePath)).toString());
+  const text = typeof files.get(statePath) === "string";
+  for (const [path, bytes] of await readConsentView("session")) {
+    assert.ok(files.has(path), path);
+    restored.set(path, text ? bytes.toString() : new Uint8Array(bytes));
+    state.managedSurfaces.find(surface => surface.path === path).fingerprint = "sha256:" + digest(bytes);
+  }
+  const stateSource = JSON.stringify(state, null, 2) + "\n";
+  restored.set(statePath, text ? stateSource : new TextEncoder().encode(stateSource));
+  return restored;
+}
+
+async function priorConsentFixture(testContext, identifier) {
+  const fixed = generatedFixtureContracts.find(contract => contract.identifier === identifier);
+  const original = fileURLToPath(new URL(fixed.relativeRoot + "/", repository));
+  const root = await mkdtemp(join(tmpdir(), "egeria-installed-consent-"));
+  testContext.after(() => rm(root, { recursive: true, force: true }));
+  await cp(original, root, { recursive: true });
+  const dirents = await readdir(root, { recursive: true, withFileTypes: true });
+  const paths = dirents.filter(entry => entry.isFile()).map(entry => relative(root, join(entry.parentPath, entry.name)).split(sep).join("/")).sort();
+  const files = new Map(await Promise.all(paths.map(async path => [path, await readFile(join(root, path))])));
+  const restored = await withPriorConsentSession(files);
+  const inventory = paths.map(path => ({ path, fingerprint: digest(restored.get(path)) }));
+  const fixtureDigests = {
+    "app-all-optional-integrations": "779c690fe48863485623e9bca14dab7f795d4cf1bdda857818443186db7602d6",
+    "site-public-integrations": "5e18a44417ebd5a433998894e60bb4c0b6356ff8ba1630205864dc6e44b2d68e",
+  };
+  assert.equal(digest(JSON.stringify(inventory)), fixtureDigests[identifier]);
+  for (const path of [statePath, ...consentWitnesses.map(w => w.path)]) await writeFile(join(root, path), restored.get(path));
+  return { root, paths };
+}
+
+export async function assertPriorContactApproval(testContext, operation, git) {
+  const add = operation === "add";
+  const fixture = await priorConsentFixture(testContext, add ? "app-all-optional-integrations" : "site-public-integrations");
+  const initial = add
+    ? { approval: "sha256:438a496b3b443dd22d5272d52133bbc04bab2b275a9f193627661eebc4904c9e", body: "9ddc01bb428c2af36c70425d107a56c88f70b8cf950d5232c180a45c8388274b",
+      changedPath: statePath, edit: "\n" }
+    : { approval: "sha256:a4767336c424b16ec8d08ddea3740c945a87f964a3bfa8492cb23f9f3bc77325", body: "23fbae04daf05ca96f20cec74ec21f7419fafbed38d5b7a4be0a23bf9cefaa5e",
+      changedPath: "docs/contact-form-web3forms.md", edit: "\nLocal operator note.\n" };
+  const plan = add ? core.planCapabilityAddition : core.planCapabilityRemoval;
+  const apply = add ? core.applyCapabilityAddition : core.applyCapabilityRemoval;
+  const reader = core.createFileSystemRepositoryReader(fixture.root);
+  const common = { reader, git, capability: "contact-form-web3forms", inspectRepositoryInventory: async () => ({
+    ok: true, value: { entries: fixture.paths.map(path => ({ path, kind: "file", source: "tracked" })), truncated: false },
+  }) };
+  const approved = await plan(common);
+  assert.equal(approved.ok, true, JSON.stringify(approved.issues));
+  const { planFingerprint, ...body } = approved.value;
+  assert.equal(digest(JSON.stringify(body)), initial.body);
+  assert.equal(planFingerprint, initial.approval);
+  const writer = add ? createFileSystemCapabilityAdditionWriter(fixture.root) : createFileSystemCapabilityRemovalWriter(fixture.root);
+  const batches = [];
+  let verifications = 0;
+  const execution = { ...common, root: fixture.root, approvedPlanFingerprint: initial.approval,
+    inspectWorktree: async () => git, inspectCreateTargets: async () => ({ ok: true }), inspectExpectedChanges: async () => ({ ok: true }),
+    writer: { async write(changes) { batches.push(changes.map(c => c.path)); return writer.write(changes); } },
+    verifier: { async verifyInIsolatedCopy() {
+      verifications++;
+      assert.equal(await readFile(join(fixture.root, ".egeria/migrations.jsonl"), "utf8"), "");
+      return { ok: true, value: { checks: add ? core.appGenerationVerificationChecks : core.ordinaryGenerationVerificationChecks } };
+    } },
+  };
+  const changedPath = join(fixture.root, initial.changedPath);
+  const previous = await readFile(changedPath, "utf8");
+  await writeFile(changedPath, previous + initial.edit);
+  const changed = await plan(common);
+  assert.equal(changed.ok, true, JSON.stringify(changed.issues));
+  assert.notEqual(changed.value.planFingerprint, initial.approval);
+  const refused = await apply(execution);
+  assert.deepEqual(refused, { ok: false, code: "CAPABILITY_PLAN_APPROVAL_INVALID", phase: "precondition", recovery: "not-required" });
+  assert.deepEqual(batches, []);
+  assert.equal(verifications, 0);
+
+  await writeFile(changedPath, previous);
+  const applied = await apply(execution);
+  assert.equal(applied.ok, true, JSON.stringify(applied));
+  assert.equal(verifications, 1);
+  assert.deepEqual(batches.slice(-2), [[".egeria/migrations.jsonl"], [statePath]]);
+  const files = new Map(await Promise.all([statePath, ...consentWitnesses.map(w => w.path)].map(async path => [path, await readFile(join(fixture.root, path))])));
+  assertInstalledConsent(files, await readConsentView("session"));
+  const state = JSON.parse(files.get(statePath));
+  assert.deepEqual(state.appliedMigrations, [operation + "-contact-form-web3forms-0-2-0"]);
+  const snapshot = await core.readVerifiedProjectSnapshot(reader);
+  assert.equal(snapshot.ok, true);
+  const inferred = await core.inferRepository({ reader, catalog: snapshot.value.catalog });
+  assert.ok(inferred.capabilities.every(c => c.category === "confirmed"));
+}

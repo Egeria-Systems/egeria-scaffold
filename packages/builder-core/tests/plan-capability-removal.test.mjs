@@ -3,6 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
+import { assertInstalledConsent, readConsentView, withPriorConsentSession } from "./helpers/analytics-consent-view.mjs";
 import { createGenerationRenderingContext } from "../dist/catalog/verified-package-versions.js";
 import { createApplicationEnvironmentProfileRecipes } from "../dist/profiles/profile-recipes.js";
 import { createRecipeLockfileUrl, resolveRecipeLockfileVersion } from "../dist/generation/recipe-lockfiles.js";
@@ -1466,24 +1467,16 @@ test("analytics removal planning refuses drift and binds private authority", asy
   });
   const state = core.parseStateJson(base.get(".egeria/state.json"));
   assert.equal(state.ok, true);
-  const analyticsSurface = state.value.managedSurfaces.find(
-    ({ owner }) => owner.identifier === "analytics",
-  );
-  assert.notEqual(analyticsSurface, undefined);
-  const incomplete = new Map(base);
-  incomplete.set(
-    ".egeria/state.json",
-    core.serializeStateJson({
-      ...state.value,
-      managedSurfaces: state.value.managedSurfaces.filter(
-        ({ identifier }) => identifier !== analyticsSurface.identifier,
-      ),
-    }),
-  );
-  assertFailure(
-    await planFromEntries(incomplete, { capability: "analytics" }),
-    "PROJECT_DRIFT_DETECTED",
-  );
+  for (const [missing, expected] of [
+    ["analytics-browser-specification", "PROJECT_INSPECTION_INVALID"],
+    ["analytics-settings", "PROJECT_DRIFT_DETECTED"],
+  ]) {
+    const managedSurfaces = state.value.managedSurfaces.filter(({ identifier }) => identifier !== missing);
+    assert.equal(managedSurfaces.length, state.value.managedSurfaces.length - 1);
+    const incomplete = new Map(base);
+    incomplete.set(".egeria/state.json", core.serializeStateJson({ ...state.value, managedSurfaces }));
+    assertFailure(await planFromEntries(incomplete, { capability: "analytics" }), expected);
+  }
 
   const inconsistentEjection = updateEjections(base, [
     "apps/web/content/en-CA/analytics.yaml",
@@ -1703,11 +1696,13 @@ const consentRuntimePath = "apps/web/src/integrations/analytics/analytics-runtim
 
 test("intact retained and current consent are removable while actual managed drift still refuses", async () => {
   for (const retainDeployment of [false, true]) {
-    for (const retainConsent of [undefined, true]) {
-      const entries = await environmentContactEntries("site", { analytics: environmentAnalyticsSelection, multilingual: true, retainConsent, retainDeployment });
+    for (const view of ["preSession", "session", "corrected"]) {
+      const generated = await environmentContactEntries("site", { analytics: environmentAnalyticsSelection, multilingual: true, retainConsent: view === "preSession" ? true : undefined, retainDeployment });
+      const entries = view === "session" ? await withPriorConsentSession(generated) : generated;
+      assertInstalledConsent(entries, await readConsentView(view));
       const fingerprint = JSON.parse(entries.get(".egeria/state.json")).managedSurfaces.find(({ path }) => path === consentRuntimePath).fingerprint;
       const archive = await readFile(resolve(packageRoot, "templates/analytics/application-environments", consentRuntimePath));
-      assert.equal(fingerprint === core.fingerprintFileContent(archive), retainConsent === true);
+      assert.equal(fingerprint === core.fingerprintFileContent(archive), view === "preSession");
       const plan = await planFromEntries(entries, { capability: "analytics" });
       assert.equal(plan.ok, true, JSON.stringify(plan));
       assert.ok(plan.value.actions.some(action => action.path === consentRuntimePath && action.kind === "delete-file"));

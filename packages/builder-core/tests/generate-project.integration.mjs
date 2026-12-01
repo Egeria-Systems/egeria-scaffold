@@ -1283,7 +1283,7 @@ for (const [name, profile, contact, booking, multilingual, searchOnly] of [
       const storedDenialCaseCount = active && analytics.providers.googleAnalytics4 !== undefined && analytics.providers.cloudflareWebAnalytics !== undefined
         ? analytics.providers.microsoftClarity === undefined ? 1 : 2
         : 0;
-      const expected = searchOnly ? 1 : 14 + (multilingual ? 2 : 1) * (active ? 2 : 1) + (active ? 1 : 0) + (contact || booking !== undefined ? 1 : 0) + storedDenialCaseCount;
+      const expected = searchOnly ? 1 : 15 + (multilingual ? 2 : 1) * (active ? 2 : 1) + (active ? 1 : 0) + (contact || booking !== undefined ? 1 : 0) + storedDenialCaseCount;
       const composed = name === "composed-site" ? (build.NEXT_PUBLIC_WEB3FORMS_ACCESS_KEY === "" ? 2 : 4) : 0;
       assert.equal(report.stats.expected, screenshotsOff ? 1 : expected + composed, label);
       assert.equal(report.stats.skipped, 0, label);

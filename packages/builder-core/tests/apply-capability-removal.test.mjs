@@ -3,6 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
+import { assertInstalledConsent, assertPriorContactApproval, readConsentView, withPriorConsentSession } from "./helpers/analytics-consent-view.mjs";
 import { createGenerationRenderingContext } from "../dist/catalog/verified-package-versions.js";
 const currentRenderingContext = createGenerationRenderingContext();
 const currentCohorts = [
@@ -2689,16 +2690,19 @@ test("environment analytics lifecycle preserves all provider installation orders
   }
 });
 
+test("an unchanged contact removal accepts the prior session approval", t => assertPriorContactApproval(t, "remove", git));
+
 const consentRuntimePath = "apps/web/src/integrations/analytics/analytics-runtime.ts";
 
 test("removing a neighbor preserves installed consent and re-add chooses the successor", async () => {
   const retainedFile = await readFile(resolve(packageRoot, "templates/analytics/application-environments", consentRuntimePath), "utf8");
   for (const retainDeployment of [false, true]) {
-    for (const retainConsent of [undefined, true]) {
-      const entries = await environmentContactEntries("site", { analytics: environmentAnalyticsSelection, booking: "popup", retainConsent, retainDeployment });
+    for (const view of ["preSession", "session", "corrected"]) {
+      const generated = await environmentContactEntries("site", { analytics: environmentAnalyticsSelection, booking: "popup", retainConsent: view === "preSession" ? true : undefined, retainDeployment });
+      const entries = view === "session" ? await withPriorConsentSession(generated) : generated;
       const repository = createRepository(entries);
       const priorSource = repository.files.get(consentRuntimePath);
-      assert.equal(priorSource === retainedFile, retainConsent === true);
+      assert.equal(priorSource === retainedFile, view === "preSession");
       for (const capability of ["booking-calendly", "analytics", "analytics"]) {
         const add = !repository.files.has(consentRuntimePath);
         const common = { reader: repository.reader, git, capability,
@@ -2721,6 +2725,9 @@ test("removing a neighbor preserves installed consent and re-add chooses the suc
         assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version, retainDeployment ? "0.9.0" : "0.13.0");
         assert.equal(repository.files.has("apps/web/src/configuration/public-build.ts"), !retainDeployment);
         const runtime = repository.files.get(consentRuntimePath);
+        const expected = capability === "booking-calendly" ? await readConsentView(view) : add ? await readConsentView("corrected") : undefined;
+        assertInstalledConsent(repository.files, expected);
+        if (add) assert.deepEqual(state.appliedMigrations, ["remove-booking-calendly-0-2-0", "remove-analytics-0-2-0", "add-analytics-0-2-0"]);
         if (capability === "booking-calendly") assert.equal(runtime, priorSource);
         else if (add) assert.notEqual(runtime, retainedFile);
         else assert.equal(runtime, undefined);

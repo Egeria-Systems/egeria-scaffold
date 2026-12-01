@@ -39,6 +39,7 @@ import {
 import { stringifyCanonicalJson } from "../serialization/canonical-json.js";
 import {
   createTemplateCatalog,
+  type AnalyticsConsentView,
   type TemplateCatalogEntry,
 } from "./template-catalog.js";
 import {
@@ -80,6 +81,7 @@ export type SkeletonRenderingContext = Readonly<{
   projectSchemaVersion: "2.0.0";
   retainAppFoundation?: true;
   retainAnalyticsConsent?: true;
+  retainAnalyticsConsentSession?: true;
   retainSections?: true;
   retainPublicContentRouting?: true;
   retainPersistenceTarget?: true;
@@ -514,10 +516,15 @@ const publicBuildProviderFragments = {
   },
 } as const;
 
+export function analyticsConsentViewFor(context: ApplicationEnvironmentRenderingContext): AnalyticsConsentView {
+  if (context.retainAnalyticsConsent) return "preSession";
+  return context.retainAnalyticsConsentSession ? "session" : "withdrawal";
+}
+
 export async function renderProjectTemplates(
   project: ProjectConfiguration,
   destinations?: ReadonlySet<string>,
-  retainAnalyticsConsent?: true,
+  consentView: AnalyticsConsentView = "withdrawal",
   retainDeployment = false,
   checkedJobAttempts = false,
   retainSections?: true,
@@ -541,7 +548,7 @@ export async function renderProjectTemplates(
     selected.includes("transactional-email-resend"),
     contactForm,
     jobsSelected,
-    retainAnalyticsConsent,
+    consentView,
     retainDeployment,
     checkedJobAttempts,
     retainSections,
@@ -712,7 +719,7 @@ export async function renderSkeleton(
     return projectResult;
   }
 
-  const templates = await renderProjectTemplates(projectResult.value, undefined, renderingContext.retainAnalyticsConsent,
+  const templates = await renderProjectTemplates(projectResult.value, undefined, analyticsConsentViewFor(renderingContext),
     retainsDeploymentConfiguration(renderingContext.catalogSnapshot),
     renderingContext.catalogSnapshot.backgroundJobDelivery === backgroundJobDeliveryVersions.current,
     renderingContext.retainSections, renderingContext.retainPublicContentRouting, renderingContext.retainPersistenceTarget);

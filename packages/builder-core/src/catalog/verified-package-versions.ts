@@ -5,7 +5,7 @@ import type { ValidationResult } from "../contracts/result.js";
 import { installedStateSchema, type InstalledState } from "../contracts/state.js";
 import type { ApplicationEnvironmentRenderingContext } from "../generation/render-skeleton.js";
 import { declaresCurrentNext, hasCurrentNextFingerprint, parsePackageManifest } from "../generation/recipe-lockfiles.js";
-import { retainedAnalyticsConsentTemplates, retainedSectionTemplates } from "../generation/template-catalog.js";
+import { analyticsConsentTemplates, retainedSectionTemplates, type AnalyticsConsentView } from "../generation/template-catalog.js";
 import { createApplicationEnvironmentProfileRecipes } from "../profiles/profile-recipes.js";
 import { createCachingRepositoryReader } from "../repository/cache-reader.js";
 import type { RepositoryReader } from "../repository/repository-reader.js";
@@ -42,24 +42,50 @@ export function createGenerationRenderingContext(
   return createApplicationEnvironmentRenderingContext(applicationPersistence, retainAppFoundation, backgroundJobs, retainAnalyticsConsent, retainDeployment, retainSections, retainPublicContentRouting, retainPersistenceTarget);
 }
 
+function withPriorConsentSession(context: ApplicationEnvironmentRenderingContext, prior: boolean): ApplicationEnvironmentRenderingContext {
+  return prior ? { ...context, retainAnalyticsConsentSession: true } : context;
+}
+
+function installedAnalyticsConsentView(project: ProjectConfiguration, state: InstalledState): AnalyticsConsentView | undefined {
+  if (!project.selectedCapabilities.includes("analytics")) return "withdrawal";
+  let views: AnalyticsConsentView[] = ["preSession", "session", "withdrawal"];
+  for (const { identifier, path, fingerprints } of analyticsConsentTemplates) {
+    const declarations = state.managedSurfaces.filter(surface => surface.identifier === identifier || surface.path === path);
+    const [surface] = declarations;
+    if (declarations.length !== 1 || surface?.identifier !== identifier || surface.path !== path ||
+      surface.owner.kind !== "capability" || surface.owner.identifier !== "analytics" ||
+      surface.ownership !== "managed" || surface.fingerprintTarget.kind !== "file" || surface.mergeStrategy !== "replace-file" ||
+      state.ejections.includes(path) || project.ejectedAreas.includes(path)) return undefined;
+    views = views.filter(view => fingerprints[view] === surface.fingerprint);
+  }
+  return views.length === 1 ? views[0] : undefined;
+}
+
+// The installed source bytes already bind the reconstructed session in approval fingerprints.
+export function renderingContextForApproval(context: ApplicationEnvironmentRenderingContext) {
+  const { retainAnalyticsConsentSession: _derivedSession, ...approvalContext } = context;
+  return approvalContext;
+}
+
 export function createCapabilityChangeRenderingContext(
   installed: ApplicationEnvironmentRenderingContext,
   target: Readonly<{
     applicationPersistence: boolean;
     retainAppFoundation: boolean;
-    retainAnalyticsConsent: true | undefined;
+    preserveInstalledAnalyticsConsent: boolean;
   }>,
 ): ApplicationEnvironmentRenderingContext {
-  return createGenerationRenderingContext(
+  const context = createGenerationRenderingContext(
     target.applicationPersistence,
     target.retainAppFoundation,
     false,
-    target.retainAnalyticsConsent,
+    target.preserveInstalledAnalyticsConsent ? installed.retainAnalyticsConsent : undefined,
     retainsDeploymentConfiguration(installed.catalogSnapshot),
     installed.retainSections,
     installed.retainPublicContentRouting,
     installed.retainPersistenceTarget,
   );
+  return withPriorConsentSession(context, target.preserveInstalledAnalyticsConsent && installed.retainAnalyticsConsentSession === true);
 }
 
 type VerifiedProjectSnapshot = Readonly<{
@@ -142,15 +168,8 @@ export function createVerifiedProjectSnapshot(
   const stateValue = stateResult.data;
   if (projectValue.originProfile !== stateValue.origin.profile || projectValue.recipeVersion !== stateValue.origin.recipeVersion) return invalidProjectSnapshot();
   if (!hasCurrentNextFingerprint(stateValue)) return invalidProjectSnapshot();
-  const analyticsSelected = projectValue.selectedCapabilities.includes("analytics");
-  const retainedConsentCount = analyticsSelected ? retainedAnalyticsConsentTemplates.filter(([identifier, path, fingerprint]) =>
-    stateValue.managedSurfaces.some(surface => surface.identifier === identifier && surface.path === path &&
-      surface.owner.kind === "capability" && surface.owner.identifier === "analytics" &&
-      surface.fingerprintTarget.kind === "file" && surface.fingerprint === fingerprint),
-  ).length : 0;
-  if (retainedConsentCount !== 0 && retainedConsentCount !== retainedAnalyticsConsentTemplates.length) {
-    return invalidProjectSnapshot();
-  }
+  const consentView = installedAnalyticsConsentView(projectValue, stateValue);
+  if (consentView === undefined) return invalidProjectSnapshot();
   const persistence = projectValue.selectedCapabilities.includes("application-persistence");
   const jobs = projectValue.selectedCapabilities.includes("background-job-delivery");
   const deploymentVersion = stateValue.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare")?.version;
@@ -176,16 +195,17 @@ export function createVerifiedProjectSnapshot(
   if (publicContentRouting === undefined) return invalidProjectSnapshot();
   const persistenceTarget = persistence ? installedPersistenceTarget(projectValue, stateValue) : "current";
   if (persistenceTarget === undefined) return invalidProjectSnapshot();
-  const renderingContext = createGenerationRenderingContext(
+  const context = createGenerationRenderingContext(
     persistence,
     projectValue.selectedCapabilities.includes("app-foundation"),
     jobs,
-    retainedConsentCount === retainedAnalyticsConsentTemplates.length ? true : undefined,
+    consentView === "preSession" ? true : undefined,
     deploymentView,
     retainsSectionTemplates ? true : undefined,
     publicContentRouting === "retained" ? true : undefined,
     persistenceTarget === "retained" ? true : undefined,
   );
+  const renderingContext = withPriorConsentSession(context, consentView === "session");
   const catalog = createCapabilityCatalogSnapshot(verifiedCapabilityPackageVersions, renderingContext.catalogSnapshot);
   if (!catalog.ok) return catalog;
   const resolved = resolveCapabilities({ profile: projectValue.originProfile, requestedCapabilities: projectValue.selectedCapabilities }, catalog.value, renderingContext.profiles);
@@ -251,6 +271,9 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
   try {
     const retainAnalyticsConsent = typeof value === "object" && value !== null &&
       "retainAnalyticsConsent" in value && value.retainAnalyticsConsent === true ? true : undefined;
+    const priorSession = typeof value === "object" && value !== null &&
+      "retainAnalyticsConsentSession" in value && value.retainAnalyticsConsentSession === true;
+    if (priorSession && retainAnalyticsConsent) return false;
     const retainSections = typeof value === "object" && value !== null &&
       "retainSections" in value && value.retainSections === true ? true : undefined;
     const retainPublicContentRouting = typeof value === "object" && value !== null &&
@@ -261,7 +284,7 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
     return [false, true].some((persistence) =>
       [false, true].some((retainFoundation) =>
         [false, true].some((jobs) => supportedDeploymentViews(jobs).some(retainDeployment =>
-          serialized === stringifyCanonicalJson(createApplicationEnvironmentRenderingContext(persistence, retainFoundation, jobs, retainAnalyticsConsent, retainDeployment, retainSections, retainPublicContentRouting, retainPersistenceTarget))))),
+          serialized === stringifyCanonicalJson(withPriorConsentSession(createApplicationEnvironmentRenderingContext(persistence, retainFoundation, jobs, retainAnalyticsConsent, retainDeployment, retainSections, retainPublicContentRouting, retainPersistenceTarget), priorSession))))),
     );
   } catch {
     return false;

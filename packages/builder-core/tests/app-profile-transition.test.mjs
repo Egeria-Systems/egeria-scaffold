@@ -700,10 +700,11 @@ test("current preparation fingerprints and canonical admission protect exact bas
   const { loadAppTransitionContentValidators } = await import("../dist/lifecycle/app-transition-content-validation.js");
   const { createApplicationEnvironmentProfileRecipes } = await import("../dist/profiles/profile-recipes.js");
   const context = { ...createGenerationRenderingContext(), profiles: createApplicationEnvironmentProfileRecipes() };
-  const sectionContext = { ...context, retainPublicContentRouting: true };
-  const preSectionContext = createGenerationRenderingContext(false, false, false, undefined, false, true, true);
-  const predecessorContext = createGenerationRenderingContext(false, false, false, undefined, true, true, true);
-  const retainedContext = { ...predecessorContext, retainAnalyticsConsent: true };
+  const priorSessionContext = { ...context, retainAnalyticsConsentSession: true };
+  const sectionContext = { ...priorSessionContext, retainPublicContentRouting: true };
+  const preSectionContext = { ...createGenerationRenderingContext(false, false, false, undefined, false, true, true), retainAnalyticsConsentSession: true };
+  const predecessorContext = { ...createGenerationRenderingContext(false, false, false, undefined, true, true, true), retainAnalyticsConsentSession: true };
+  const retainedContext = createGenerationRenderingContext(false, false, false, true, true, true, true);
   const subsets = {};
   const consentFiles = [
     "apps/web/src/integrations/analytics/analytics-consent.tsx",
@@ -744,6 +745,7 @@ test("current preparation fingerprints and canonical admission protect exact bas
     const predecessor = await prepare(request, predecessorContext);
     const preSection = await prepare(request, preSectionContext);
     const section = await prepare(request, sectionContext);
+    const priorSession = await prepare(request, priorSessionContext);
     const current = await prepare(request, context);
     const optionalCapabilities = current.source.project.selectedCapabilities.filter(identifier => ["analytics", "booking-calendly", "multilingual"].includes(identifier));
     const priorFingerprints = retained.prepared.influencingFingerprints;
@@ -761,14 +763,19 @@ test("current preparation fingerprints and canonical admission protect exact bas
     assert.deepEqual(preSectionFingerprints.filter(({ path, fingerprint }) => predecessorByPath.get(path) !== fingerprint).map(({ path }) => path), buildFiles);
     assert.deepEqual(sectionFingerprints.map(({ path }) => path), preSectionFingerprints.map(({ path }) => path));
     assert.deepEqual(sectionFingerprints.filter(({ path, fingerprint }) => preSectionByPath.get(path) !== fingerprint).map(({ path }) => path), sectionFiles);
-    assert.deepEqual(currentFingerprints.map(({ path }) => path), sectionFingerprints.map(({ path }) => path));
-    assert.notDeepEqual(currentFingerprints, sectionFingerprints);
+    const sessionFingerprints = priorSession.prepared.influencingFingerprints;
+    assert.deepEqual(sessionFingerprints.map(({ path }) => path), sectionFingerprints.map(({ path }) => path));
+    assert.notDeepEqual(sessionFingerprints, sectionFingerprints);
+    assert.deepEqual(currentFingerprints.map(({ path }) => path), sessionFingerprints.map(({ path }) => path));
+    assert.deepEqual(currentFingerprints.filter((entry, i) => entry.fingerprint !== sessionFingerprints[i].fingerprint).map(entry => entry.path),
+      subset & 4 ? ["apps/web/src/integrations/analytics/analytics-runtime.ts"] : []);
     const identity = { optionalCapabilities, influencingFingerprints: currentFingerprints, targetLockfileFingerprint };
     const retainedIdentity = { ...identity, influencingFingerprints: priorFingerprints };
     assert.equal(policy.verifyAppTransitionVisualInputRecord(identity).ok, false, "current preparation remains unadmitted");
     assert.equal(policy.verifyAppTransitionVisualInputRecord(retainedIdentity).ok, false, "retained preparation remains unadmitted");
     assert.equal(policy.verifyAppTransitionVisualInputRecord({ ...identity, influencingFingerprints: sectionFingerprints }).ok, false);
     assert.equal(policy.verifyAppTransitionVisualInputRecord({ ...identity, influencingFingerprints: predecessorFingerprints }).ok, false);
+    assert.equal(policy.verifyAppTransitionVisualInputRecord({ ...identity, influencingFingerprints: sessionFingerprints }).ok, false);
     assert.equal(syntheticPolicy.verifyAppTransitionVisualInputRecord(identity).ok, true);
     const baselines = await Promise.all(policy.appTransitionBaselinePaths.map(async (path, index) => ({
       path, content: await readFile(new URL(`../templates/portfolio/apps/web/tests/visual/home-visual.spec.ts-snapshots/app-transition-${subset & 2 ? "multilingual-" : ""}home-${index === 0 ? "desktop" : "mobile"}-chromium-linux.png`, import.meta.url)),

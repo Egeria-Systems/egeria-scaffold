@@ -17,6 +17,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import test from "node:test";
+import { assertInstalledConsent, consentWitnesses, readConsentView, withPriorConsentSession } from "./helpers/analytics-consent-view.mjs";
 import { createGenerationRenderingContext } from "../dist/catalog/verified-package-versions.js";
 const currentTransitionCohorts = [
   { label: "Current", generation: "current", portfolio: "0.12.0", site: "0.13.0", app: "0.3.0" },
@@ -797,16 +798,20 @@ const consentRuntimePath = "apps/web/src/integrations/analytics/analytics-runtim
 
 test("site-to-app preserves its installed deployment, consent bytes and Next graph", async () => {
   for (const retainDeployment of [false, true]) {
-    for (const retainConsent of [undefined, true]) {
-      const context = createGenerationRenderingContext(false, false, false, retainConsent, retainDeployment);
-      const source = await appTransitionSource("site", 4, "current", context);
+    for (const view of ["preSession", "session", "corrected"]) {
+      const context = createGenerationRenderingContext(false, false, false, view === "preSession" ? true : undefined, retainDeployment);
+      const generated = await appTransitionSource("site", 4, "current", context);
+      const source = view === "session" ? await withPriorConsentSession(generated) : generated;
+      const uiPath = "apps/web/src/presentation/content-page.tsx";
+      source.set(uiPath, bytes(decode(source.get(uiPath)) + "\n// Application customization.\n"));
       const oldState = JSON.parse(decode(source.get(".egeria/state.json")));
       const repository = createRepository(source);
       const plan = await approvedAppPlan(repository.reader);
-      assert.ok(plan.dispositions.some(({ path, kind }) => path === consentRuntimePath && kind === "preserve-file"));
+      for (const witness of consentWitnesses) assert.ok(plan.dispositions.some(({ path, kind }) => path === witness.path && kind === "preserve-file"), witness.path);
       const execution = await runAppTransition(repository);
       assert.equal(execution.result.ok, true, JSON.stringify(execution.result));
-      assert.deepEqual(repository.files.get(consentRuntimePath), source.get(consentRuntimePath));
+      assertInstalledConsent(repository.files, await readConsentView(view));
+      assert.deepEqual(repository.files.get(uiPath), source.get(uiPath));
       const next = JSON.parse(decode(repository.files.get("apps/web/package.json"))).dependencies.next;
       assert.equal(next, "16.4.5");
       assert.deepEqual(repository.files.get("pnpm-lock.yaml"), bytes(await readFile(resolve(packageRoot,
@@ -826,6 +831,8 @@ test("portfolio execution refuses unadmitted retained and fresh visual inputs be
   const sources = [
     await readArchivedGeneratedFixture("portfolio"),
     await appTransitionSource("portfolio"),
+    await withPriorConsentSession(await appTransitionSource("portfolio", 4)),
+    await appTransitionSource("portfolio", 4),
   ];
   for (const source of sources) {
     const repository = createRepository(source);

@@ -183,14 +183,31 @@ const web3FormsTemplateSources = textTemplateSources([
   "contact-form-web3forms/docs/contact-form-web3forms.md",
 ]);
 
-// Managed fingerprints from the installed template view before the consent
-// session. Use the same finite inventory for selection and reconstruction.
-export const retainedAnalyticsConsentTemplates = [
-  ["analytics-runtime", "apps/web/src/integrations/analytics/analytics-runtime.ts", "sha256:3dd7170ac3d7e58bc8d6d1cee9fa91c1e7bd4fbbd89b656958f0f750a940f2d2"],
-  ["analytics-consent-control", "apps/web/src/integrations/analytics/analytics-consent.tsx", "sha256:118bd3ff9e957d61606be15d9d26b11ccc85978aeaf21ee789f5f3dcdf153d44"],
-  ["analytics-runtime-specification", "apps/web/tests/unit/analytics-runtime.test.ts", "sha256:2d8111516009ed376a5b92d76ea27c49af5df81a437d40fac9eb318494145935"],
-  ["analytics-consent-component-specification", "apps/web/tests/component/analytics-consent.test.tsx", "sha256:40eee3323e4fca5ff60675b1a1d6abd661e594e040ff54703fc1b92936d3dbe1"],
-  ["analytics-browser-specification", "apps/web/tests/e2e/analytics-consent.spec.ts", "sha256:ad6c1bfe450fe2c12d06ce1650495381e108eec0c1c61d996ef9594393811035"],
+export type AnalyticsConsentView = "preSession" | "session" | "withdrawal";
+
+function consentTemplate(identifier: string, path: string, preSession: string, session: string, withdrawal = session) {
+  return { identifier, path, fingerprints: { preSession, session, withdrawal } };
+}
+
+// The five managed declarations together identify an installed source view.
+export const analyticsConsentTemplates = [
+  consentTemplate("analytics-runtime", "apps/web/src/integrations/analytics/analytics-runtime.ts",
+    "sha256:3dd7170ac3d7e58bc8d6d1cee9fa91c1e7bd4fbbd89b656958f0f750a940f2d2",
+    "sha256:34877e6b0fe8a5b9f3c54ef1cf3f60f2edc38e49ccdf081282a09bc2bf068ebb",
+    "sha256:d9fc9ad58ec0656642ab8f7c92777361001d73e61094af68ad4e16ba96d9e675"),
+  consentTemplate("analytics-consent-control", "apps/web/src/integrations/analytics/analytics-consent.tsx",
+    "sha256:118bd3ff9e957d61606be15d9d26b11ccc85978aeaf21ee789f5f3dcdf153d44",
+    "sha256:9bfe634222501f80462e95397f5bbc6bb9f4f3a0d95f9f3da0a487a92ab0f5e0"),
+  consentTemplate("analytics-runtime-specification", "apps/web/tests/unit/analytics-runtime.test.ts",
+    "sha256:2d8111516009ed376a5b92d76ea27c49af5df81a437d40fac9eb318494145935",
+    "sha256:a7e01363fbda316107ec335d9d91f1ee6034d405feccdc35bf3b75788403bb6b",
+    "sha256:c5be85d791ae88c671642717710c4f531af7a32abd28caa7f7fe066d5dfa1314"),
+  consentTemplate("analytics-consent-component-specification", "apps/web/tests/component/analytics-consent.test.tsx",
+    "sha256:40eee3323e4fca5ff60675b1a1d6abd661e594e040ff54703fc1b92936d3dbe1",
+    "sha256:d0eac47052d66732dac31d8405793d66d82d9b4e695c670237034d910f019cdc"),
+  consentTemplate("analytics-browser-specification", "apps/web/tests/e2e/analytics-consent.spec.ts",
+    "sha256:ad6c1bfe450fe2c12d06ce1650495381e108eec0c1c61d996ef9594393811035",
+    "sha256:95865e541192d280b6de84cf4c0f71791331d8b564368f96d64a7b6179a527d5"),
 ] as const;
 
 export const retainedSectionTemplates = [
@@ -239,8 +256,8 @@ function publicContentRoutingSource(source: string, multilingual: boolean): stri
   return publicContentRoutingSources.get(source) ?? source;
 }
 
-const successorAnalyticsConsentSources = new Set<string>(
-  retainedAnalyticsConsentTemplates.map(([, path]) => `analytics/${path}`),
+const analyticsConsentSources = new Map(
+  analyticsConsentTemplates.map(template => [`analytics/${template.path}`, template]),
 );
 
 const analyticsTemplateSources = textTemplateSources([
@@ -410,7 +427,7 @@ export function createTemplateCatalog(
   includeTransactionalEmail = false,
   includeWeb3Forms = false,
   includeBackgroundJobs = false,
-  retainAnalyticsConsent?: true,
+  consentView: AnalyticsConsentView = "withdrawal",
   retainDeployment = true,
   checkedJobAttempts = false,
   retainSections?: true,
@@ -638,8 +655,11 @@ export function createTemplateCatalog(
       if (entry.source === "common/apps/web/scripts/check-application-environment.mjs") {
         return { ...entry, source: `analytics/application-environments/apps/web/scripts/check-application-environment${composition === undefined ? "" : `.${composition}`}.mjs`, destinationSource: entry.source };
       }
-      if (!retainAnalyticsConsent && successorAnalyticsConsentSources.has(entry.source)) {
-        return { ...entry, source: entry.source.replace("analytics/", "analytics/application-environments/consent-session/"), destinationSource: entry.source };
+      const consentTemplate = analyticsConsentSources.get(entry.source);
+      if (consentTemplate && consentView !== "preSession") {
+        const updated = consentView === "withdrawal" && consentTemplate.fingerprints.withdrawal !== consentTemplate.fingerprints.session;
+        const directory = updated ? "consent-withdrawal" : "consent-session";
+        return { ...entry, source: `analytics/application-environments/${directory}/${consentTemplate.path}`, destinationSource: entry.source };
       }
       if ((entry.source.startsWith("analytics/") && !entry.source.startsWith("analytics/application-environments/") && !entry.source.endsWith("analytics-content-source.d.ts")) ||
         ["contact-form-web3forms/apps/web/app/layout.analytics.tsx", "contact-form-web3forms/apps/web/app/layout.multilingual-analytics.tsx"].includes(entry.source)) {

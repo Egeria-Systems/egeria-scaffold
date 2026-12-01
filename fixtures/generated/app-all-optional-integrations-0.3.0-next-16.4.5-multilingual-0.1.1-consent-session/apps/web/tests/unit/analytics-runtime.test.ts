@@ -247,6 +247,120 @@ describe("analytics consent runtime", () => {
     browser.addEventListener.mock.calls.filter(([event]) => event === "storage").length -
     browser.removeEventListener.mock.calls.filter(([event]) => event === "storage").length;
 
+  it.each([false, true])("withdraws only Cloudflare without cookie access (retain GA4: %s)", retainGoogle => {
+    const retained = retainGoogle ? [google] as const : [];
+    const browser = createTestBrowser({ [key]: record(cloudflare, ...retained) });
+    const session = getBrowserAnalyticsConsentSession(analyticsSettings);
+    const observed = vi.fn(() => session.getSnapshot().decisions);
+    const unsubscribe = session.subscribe(observed);
+    expect(present(browser)).toContain("analytics-cloudflare-web-analytics");
+    observed.mockClear();
+
+    const get = vi.fn(() => { throw new Error("cookie access denied"); });
+    const set = vi.fn();
+    Object.defineProperty(document, "cookie", { configurable: true, get, set });
+    const decisions = decide(...retained);
+    expect(session.save(decisions)).toEqual({ persistence: "persisted", reloading: true });
+    expect(get).not.toHaveBeenCalled();
+    expect(set).not.toHaveBeenCalled();
+    expect(present(browser)).toEqual(retainGoogle ? ["analytics-google-analytics-4"] : []);
+    expect(observed).toHaveBeenCalledOnce();
+    expect(observed).toHaveReturnedWith(decisions);
+    expect(browser.reload).toHaveBeenCalledOnce();
+    unsubscribe();
+  });
+
+  describe.each(["local save", "remote event"] as const)("%s", route => {
+    it.each(["read", "first expiration", "every expiration"] as const)(
+      "completes a partial withdrawal when the cookie %s fails", failure => {
+        const browser = createTestBrowser({ [key]: record(cloudflare, google, clarity) });
+        const session = getBrowserAnalyticsConsentSession(analyticsSettings);
+        const observed = vi.fn(() => ({ decisions: session.getSnapshot().decisions, scripts: present(browser) }));
+        const unsubscribe = session.subscribe(observed);
+        expect(present(browser)).toEqual(["analytics-cloudflare-web-analytics", "analytics-google-analytics-4", "analytics-microsoft-clarity"]);
+        observed.mockClear();
+        const googleCommand = vi.fn();
+        Reflect.set(browser.window, "gtag", googleCommand);
+        browser.clarity.mockClear();
+        const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
+        const marker = "synthetic-private-cookie-marker";
+        const get = vi.fn(() => {
+          if (failure === "read") throw new Error(marker);
+          return "_clck=" + marker + "; egeria_nonproduction_ga=a; egeria_nonproduction_ga_TEST123456=b; _clsk=c; _ga=other; egeria_production_ga=other; egeria_nonproduction_ga_OTHER123=other; session=other";
+        });
+        const attempted: string[] = [];
+        function expire(value: string) {
+          attempted.push(value);
+          if (failure === "every expiration" || attempted.length === 1) throw new Error(marker);
+        }
+        Object.defineProperty(document, "cookie", { configurable: true, get, set: expire });
+
+        const kept = decide(cloudflare);
+        if (route === "local save") {
+          expect(session.save(kept)).toEqual({ persistence: "persisted", reloading: true });
+        } else {
+          const value = record(cloudflare);
+          browser.storedValues.set(key, value);
+          browser.dispatchStorage(value);
+        }
+        const expiry = (name: string, domain = "") =>
+          name + "=; Max-Age=0; Path=/;" + (domain ? " Domain=" + domain + ";" : "") + " SameSite=Lax";
+        expect(get).toHaveBeenCalledOnce();
+        expect(attempted).toEqual(failure === "read" ? [] : [
+          expiry("_clck"), expiry("_clck", "qa.analytics-test.invalid"), expiry("_clck", "analytics-test.invalid"),
+          expiry("egeria_nonproduction_ga"), expiry("egeria_nonproduction_ga_TEST123456"),
+          expiry("_clsk"), expiry("_clsk", "qa.analytics-test.invalid"), expiry("_clsk", "analytics-test.invalid"),
+        ]);
+        expect(diagnostic.mock.calls).toEqual([["ANALYTICS_CONSENT_PROVIDER_FAILED"]]);
+        expect(googleCommand).toHaveBeenCalledWith("consent", "update", expect.objectContaining({ analytics_storage: "denied" }));
+        expect(browser.clarity.mock.calls).toEqual([["consentv2", { analytics_Storage: "denied", ad_Storage: "denied" }], ["consent", false]]);
+        expect(session.getSnapshot()).toMatchObject({ decisions: kept, persistence: "persisted" });
+        expect(observed).toHaveBeenCalledOnce();
+        expect(observed).toHaveReturnedWith({ decisions: kept, scripts: ["analytics-cloudflare-web-analytics"] });
+        expect(browser.reload).toHaveBeenCalledOnce();
+        unsubscribe();
+      },
+    );
+  });
+
+  it("holds a disputed GA4 withdrawal through a stale event and retry, then reloads once on verified regrant", () => {
+    const staleGrant = record(google);
+    const browser = createTestBrowser({ [key]: staleGrant });
+    const session = getBrowserAnalyticsConsentSession(analyticsSettings);
+    const observed = vi.fn(() => session.getSnapshot().decisions);
+    const unsubscribe = session.subscribe(observed);
+    expect(present(browser)).toEqual(["analytics-google-analytics-4"]);
+    observed.mockClear();
+    const get = vi.fn(() => { throw new Error("synthetic cookie access denied"); });
+    const set = vi.fn();
+    Object.defineProperty(document, "cookie", { configurable: true, get, set });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    browser.localStorage.setItem.mockImplementationOnce(failStorage).mockImplementationOnce(failStorage);
+    browser.localStorage.removeItem.mockImplementationOnce(failStorage).mockImplementationOnce(failStorage);
+
+    const disputed = { persistence: "stale-grant-retained", reloading: false };
+    expect(session.save(denied)).toEqual(disputed);
+    expect(get).toHaveBeenCalledOnce();
+    expect(set).not.toHaveBeenCalled();
+    expect(observed).toHaveBeenCalledOnce();
+    expect(observed).toHaveReturnedWith(denied);
+    expect(present(browser)).toEqual([]);
+    browser.dispatchStorage(staleGrant);
+    expect(session.getSnapshot()).toMatchObject({ decisions: denied, retry: denied, persistence: "stale-grant-retained" });
+    expect(getBrowserAnalyticsConsentSession(analyticsSettings).save(denied)).toEqual(disputed);
+    expect(browser.storedValues.get(key)).toBe(staleGrant);
+    expect(present(browser)).toEqual([]);
+    expect(browser.reload).not.toHaveBeenCalled();
+
+    expect(session.save(decide(google))).toEqual({ persistence: "persisted", reloading: true });
+    expect(session.getSnapshot()).toMatchObject({ decisions: decide(google), persistence: "persisted" });
+    expect(session.getSnapshot().retry).toBeUndefined();
+    expect(browser.reload).toHaveBeenCalledOnce();
+    expect(browser.effects.filter(effect => effect === "append:analytics-google-analytics-4")).toHaveLength(1);
+    expect(present(browser)).toEqual([]);
+    unsubscribe();
+  });
+
   it("revokes active providers from a verified remote choice while no controls are subscribed", () => {
     const browser = createTestBrowser({ [key]: record(google) });
     const session = getBrowserAnalyticsConsentSession(analyticsSettings);

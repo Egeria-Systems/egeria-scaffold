@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { parseDocument } from "yaml";
+import { assertInstalledConsent, consentWitnesses, readConsentView } from "./helpers/analytics-consent-view.mjs";
 
 import { createTemplateCatalog } from "../dist/generation/template-catalog.js";
 import {
@@ -6424,46 +6425,76 @@ test("rendering context factories preserve positional choices and refuse the ret
   }
 });
 
-test("current Next projects preserve exact installed and fresh consent bytes", async () => {
+test("current Next projects reconstruct each complete installed consent view", async () => {
   const core = await import("../dist/index.js");
-  const { createVerifiedProjectSnapshot } = await import("../dist/catalog/verified-package-versions.js");
-  const paths = [
-    "apps/web/src/integrations/analytics/analytics-runtime.ts",
-    "apps/web/src/integrations/analytics/analytics-consent.tsx",
-    "apps/web/tests/unit/analytics-runtime.test.ts",
-    "apps/web/tests/component/analytics-consent.test.tsx",
-    "apps/web/tests/e2e/analytics-consent.spec.ts",
-  ];
-  const templateRoot = new URL("../templates/analytics/application-environments/", import.meta.url);
-  const baseline = await Promise.all(paths.map(path => readFile(new URL(path, templateRoot))));
+  const { createVerifiedProjectSnapshot, isApplicationEnvironmentRenderingContext } = await import("../dist/catalog/verified-package-versions.js");
+  const freshContext = core.createApplicationEnvironmentRenderingContext();
+  const contexts = {
+    preSession: core.createApplicationEnvironmentRenderingContext(false, false, false, true),
+    session: { ...freshContext, retainAnalyticsConsentSession: true },
+    corrected: freshContext,
+  };
+  assert.equal(isApplicationEnvironmentRenderingContext({ ...contexts.preSession, retainAnalyticsConsentSession: true }), false);
+  assert.equal(isApplicationEnvironmentRenderingContext({ ...freshContext, retainAnalyticsConsentSession: "unknown" }), false);
   for (const profile of ["portfolio", "site", "app"]) {
     for (const multilingual of [false, true]) {
       const request = { profile, projectName: "consent-rendering", displayName: "Consent rendering",
-        packageVersions: core.verifiedCapabilityPackageVersions, analytics: analyticsSettings, ...(multilingual ? { multilingual: true } : {}) };
-      const currentContext = core.createApplicationEnvironmentRenderingContext();
-      const priorContext = core.createApplicationEnvironmentRenderingContext(false, false, false, true);
-      const current = assertSuccess(await core.renderSkeleton(request, currentContext));
-      const prior = assertSuccess(await core.renderSkeleton(request, priorContext));
-      assert.deepEqual(prior.files.map(({ path }) => path), current.files.map(({ path }) => path));
-      assert.deepEqual(prior.surfaces, current.surfaces);
-      const next = parseGeneratedJson(current.files, "apps/web/package.json").dependencies.next;
-      assert.equal(next, "16.4.5");
-      const currentFiles = new Map(current.files.map(({ path, content }) => [path, Buffer.from(content)]));
-      const priorFiles = new Map(prior.files.map(({ path, content }) => [path, Buffer.from(content)]));
-      assert.deepEqual([...currentFiles.keys()].filter(path => !currentFiles.get(path).equals(priorFiles.get(path))).sort(), [...paths].sort());
-      for (const [index, path] of paths.entries()) assert.deepEqual(priorFiles.get(path), baseline[index]);
-      const priorState = renderingState(core, prior);
-      const currentState = renderingState(core, current);
-      assert.equal(assertSuccess(createVerifiedProjectSnapshot(prior.project, priorState)).renderingContext.retainAnalyticsConsent, true);
-      assert.equal(assertSuccess(createVerifiedProjectSnapshot(current.project, currentState)).renderingContext.retainAnalyticsConsent, undefined);
-      const updated = currentState.managedSurfaces.find(({ path }) => path === paths[0]);
-      const mixed = { ...priorState, managedSurfaces: priorState.managedSurfaces.map(surface => surface.path === paths[0] ? updated : surface) };
-      assert.equal(createVerifiedProjectSnapshot(prior.project, mixed).ok, false);
-      const { analytics, ...omittedRequest } = request;
-      const omitted = assertSuccess(await core.renderSkeleton(omittedRequest, currentContext));
-      assert.deepEqual(assertSuccess(await core.renderSkeleton(omittedRequest, priorContext)).files, omitted.files);
-      assert.ok(paths.every(path => !omitted.files.some(file => file.path === path)));
+        packageVersions: core.verifiedCapabilityPackageVersions, ...(multilingual ? { multilingual: true } : {}) };
+      const fresh = assertSuccess(await core.renderSkeleton({ ...request, analytics: analyticsSettings }, freshContext));
+      const omitted = assertSuccess(await core.renderSkeleton(request, freshContext));
+      const freshFiles = new Map(fresh.files.map(({ path, content }) => [path, Buffer.from(content)]));
+      assert.equal(parseGeneratedJson(fresh.files, "apps/web/package.json").dependencies.next, "16.4.5");
+      for (const [view, context] of Object.entries(contexts)) {
+        const expected = await readConsentView(view);
+        const result = assertSuccess(await core.renderSkeleton({ ...request, analytics: analyticsSettings }, context));
+        const state = renderingState(core, result);
+        const snapshot = assertSuccess(createVerifiedProjectSnapshot(result.project, state));
+        assert.equal(snapshot.renderingContext.retainAnalyticsConsent, context.retainAnalyticsConsent);
+        assert.equal(snapshot.renderingContext.retainAnalyticsConsentSession, context.retainAnalyticsConsentSession);
+        assert.deepEqual(result.surfaces, fresh.surfaces);
+        assert.deepEqual(result.files.map(f => f.path), [...freshFiles.keys()]);
+        const files = new Map(result.files.map(({ path, content }) => [path, Buffer.from(content)]));
+        for (const [path, bytes] of files) assert.deepEqual(bytes, expected.get(path) ?? freshFiles.get(path), path);
+        files.set(".egeria/state.json", Buffer.from(JSON.stringify(state)));
+        assertInstalledConsent(files, expected);
+        assert.deepEqual(assertSuccess(await core.renderSkeleton(request, context)).files, omitted.files);
+      }
+      assert.ok(consentWitnesses.every(w => omitted.files.every(f => f.path !== w.path)));
     }
+  }
+});
+
+test("installed consent refuses unknown, incoherent and misowned declarations", async t => {
+  const core = await import("../dist/index.js");
+  const { createVerifiedProjectSnapshot } = await import("../dist/catalog/verified-package-versions.js");
+  const rendered = assertSuccess(await core.renderSkeleton({ profile: "site", projectName: "consent-rendering",
+    displayName: "Consent rendering", packageVersions: core.verifiedCapabilityPackageVersions, analytics: analyticsSettings }));
+  const state = renderingState(core, rendered);
+  const prior = state.managedSurfaces.map(surface => {
+    const witness = consentWitnesses.find(w => w.id === surface.identifier);
+    return witness ? { ...surface, fingerprint: witness.session } : surface;
+  });
+  const inspect = managedSurfaces => createVerifiedProjectSnapshot(rendered.project, { ...state, managedSurfaces });
+  assert.equal(inspect(prior).ok, true);
+  const refuse = surfaces => assert.equal(inspect(surfaces).issues?.[0]?.code, "PROJECT_INSPECTION_INVALID");
+  for (const witness of consentWitnesses) {
+    await t.test(witness.id, () => {
+      for (const fingerprint of [witness.preSession, "sha256:" + "0".repeat(64)]) {
+        refuse(prior.map(s => s.identifier === witness.id ? { ...s, fingerprint } : s));
+      }
+    });
+  }
+  const runtime = prior.find(s => s.identifier === "analytics-runtime");
+  const others = prior.filter(s => s !== runtime);
+  for (const overrides of [{ ownership: "application-owned" }, { owner: { kind: "capability", identifier: "observability" } },
+    { fingerprintTarget: { kind: "json-value", pointer: "/selected" } }, { path: "other.ts" }]) {
+    refuse([...others, { ...runtime, ...overrides }]);
+  }
+  refuse(others);
+  refuse([...prior, runtime]);
+  const corrected = await readConsentView("corrected");
+  for (const id of ["analytics-runtime", "analytics-runtime-specification"]) {
+    refuse(prior.map(s => s.identifier === id ? { ...s, fingerprint: core.fingerprintFileContent(corrected.get(s.path)) } : s));
   }
 });
 

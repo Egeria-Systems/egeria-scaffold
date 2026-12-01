@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  cp,
   lstat,
   mkdtemp,
   readFile,
@@ -12,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
+import { assertInstalledConsent, assertPriorContactApproval, readConsentView, withPriorConsentSession } from "./helpers/analytics-consent-view.mjs";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const core = await import(pathToFileURL(resolve(packageRoot, "dist/index.js")));
@@ -1442,17 +1444,76 @@ test("environment analytics addition retains selection through late replan and s
 });
 
 
+test("a first analytics installation requires approval of the corrected desired source", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "egeria-fresh-analytics-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await cp(resolve(packageRoot, "../../fixtures/generated/site-0.13.0-next-16.4.5"), directory, { recursive: true });
+  const reader = core.createFileSystemRepositoryReader(directory);
+  const common = { reader, git, capability: "analytics", settings: environmentAnalyticsSelection };
+  const previousApproval = "sha256:d258fc19df6064ac7e7113fdca2d25959d458b3eea5aa3d3c642f29b3e02a30c";
+  const plan = await core.planCapabilityAddition(common);
+  assert.equal(plan.ok, true, JSON.stringify(plan.issues));
+  assert.notEqual(plan.value.planFingerprint, previousApproval);
+  let verifications = 0;
+  const execution = { ...common, root: directory, inspectWorktree: async () => git,
+    inspectCreateTargets: async () => ({ ok: true }), inspectExpectedChanges: async () => ({ ok: true }),
+    verifier: { async verifyInIsolatedCopy() { verifications++; return { ok: true, value: { checks: core.ordinaryGenerationVerificationChecks } }; } },
+  };
+  const stale = await core.applyCapabilityAddition({ ...execution, approvedPlanFingerprint: previousApproval,
+    writer: { async write() { assert.fail("stale approval must precede writes"); } } });
+  assert.deepEqual(stale, { ok: false, code: "CAPABILITY_PLAN_APPROVAL_INVALID", phase: "precondition", recovery: "not-required" });
+  assert.equal(verifications, 0);
+  const applied = await core.applyCapabilityAddition({ ...execution, approvedPlanFingerprint: plan.value.planFingerprint });
+  assert.equal(applied.ok, true, JSON.stringify(applied));
+  assert.equal(verifications, 1);
+  assertInstalledConsent(await loadTextEntries(directory), await readConsentView("corrected"));
+});
+
+test("retired and mixed Next declarations refuse analytics neighbors before inventory, verification or writes", async () => {
+  const fresh = await environmentContactEntries("site", { analytics: environmentAnalyticsSelection, booking: "link" });
+  for (const source of [fresh, await withPriorConsentSession(fresh)]) {
+    for (const [declared, installed] of [["16.4.1", "16.4.1"], ["16.4.1", "16.4.5"], ["16.4.5", "16.4.1"]]) {
+      const repository = createRepository(source);
+      const packagePath = "apps/web/package.json";
+      const manifest = JSON.parse(source.get(packagePath));
+      manifest.dependencies.next = declared;
+      repository.files.set(packagePath, JSON.stringify(manifest));
+      const state = JSON.parse(source.get(".egeria/state.json"));
+      state.managedSurfaces.find(s => s.identifier === "builder-web-package-next").fingerprint = core.fingerprintJsonValue(installed);
+      repository.files.set(".egeria/state.json", JSON.stringify(state));
+      let effects = 0;
+      const unexpected = async () => { effects++; throw new Error("precondition must precede this adapter"); };
+      for (const add of [true, false]) {
+        const common = { reader: repository.reader, git, capability: add ? "multilingual" : "booking-calendly",
+          inspectRepositoryInventory: unexpected };
+        const plan = await (add ? core.planCapabilityAddition : core.planCapabilityRemoval)(common);
+        assert.equal(plan.issues?.[0]?.code, "PROJECT_INSPECTION_INVALID");
+        const actual = await (add ? core.applyCapabilityAddition : core.applyCapabilityRemoval)({ ...common, root,
+          writer: repository.writer, approvedPlanFingerprint: "sha256:" + "0".repeat(64), inspectWorktree: async () => git,
+          verifier: { verifyInIsolatedCopy: unexpected } });
+        assert.equal(actual.code, "PROJECT_INSPECTION_INVALID");
+        assert.equal(actual.phase, "precondition");
+      }
+      assert.equal(effects, 0);
+      assert.deepEqual(repository.writes, []);
+    }
+  }
+});
+
+test("an unchanged contact addition accepts the prior session approval", t => assertPriorContactApproval(t, "add", git));
+
 const consentRuntimePath = "apps/web/src/integrations/analytics/analytics-runtime.ts";
 
 test("adding a neighbor preserves installed consent and adding consent selects current bytes", async () => {
   const archive = await readFile(resolve(packageRoot, "templates/analytics/application-environments", consentRuntimePath), "utf8");
   for (const retainDeployment of [false, true]) {
-    for (const initial of ["retained", "current", "absent"]) {
+    for (const initial of ["preSession", "session", "corrected", "absent"]) {
       const addingAnalytics = initial === "absent";
-      const entries = await environmentContactEntries("site", {
-        retainDeployment, retainConsent: initial === "retained" ? true : undefined,
+      const generated = await environmentContactEntries("site", {
+        retainDeployment, retainConsent: initial === "preSession" ? true : undefined,
         ...(addingAnalytics ? {} : { analytics: environmentAnalyticsSelection }),
       });
+      const entries = initial === "session" ? await withPriorConsentSession(generated) : generated;
       const repository = createRepository(entries);
       const common = { reader: repository.reader, git, capability: addingAnalytics ? "analytics" : "multilingual",
         ...(addingAnalytics ? { settings: environmentAnalyticsSelection } : {}) };
@@ -1468,7 +1529,8 @@ test("adding a neighbor preserves installed consent and adding consent selects c
       });
       assert.equal(verified.ok, true, JSON.stringify(verified));
       const text = repository.files.get(consentRuntimePath);
-      assert.equal(text === archive, initial === "retained");
+      assert.equal(text === archive, initial === "preSession");
+      assertInstalledConsent(repository.files, await readConsentView(addingAnalytics ? "corrected" : initial));
       if (!addingAnalytics) assert.equal(text, entries.get(consentRuntimePath));
       assert.equal(repository.files.get("pnpm-lock.yaml"), entries.get("pnpm-lock.yaml"));
       const state = JSON.parse(repository.files.get(".egeria/state.json"));

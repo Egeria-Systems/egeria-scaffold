@@ -8,6 +8,7 @@ import {
   createGenerationRenderingContext,
   isApplicationEnvironmentRenderingContext,
   readVerifiedProjectSnapshot,
+  renderingContextForApproval,
   verifiedCapabilityPackageVersions,
 } from "../catalog/verified-package-versions.js";
 import type {
@@ -993,7 +994,7 @@ export async function planCapabilityRemoval(input: Readonly<{
     }, createCapabilityChangeRenderingContext(environmentContext, {
       applicationPersistence: capabilityValue !== "application-persistence" && project.selectedCapabilities.includes("application-persistence"),
       retainAppFoundation: project.selectedCapabilities.includes("app-foundation"),
-      retainAnalyticsConsent: capabilityValue === "analytics" ? undefined : environmentContext.retainAnalyticsConsent,
+      preserveInstalledAnalyticsConsent: capabilityValue !== "analytics",
     })),
   ]);
 
@@ -1144,7 +1145,7 @@ export async function planCapabilityRemoval(input: Readonly<{
         project,
         state,
         git: input.git,
-        ...(persistenceBindings === undefined ? {} : { persistenceBindings: { bindings: persistenceBindings, renderingContext: environmentContext, catalog: snapshot.value.catalog } }),
+        ...(persistenceBindings === undefined ? {} : { persistenceBindings: { bindings: persistenceBindings, renderingContext: renderingContextForApproval(environmentContext), catalog: snapshot.value.catalog } }),
       }),
     },
   };

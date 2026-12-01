@@ -280,6 +280,10 @@ function matchesCookieRule(
     : name.startsWith(rule.value);
 }
 
+function reportProviderFailure(): void {
+  console.error("ANALYTICS_CONSENT_PROVIDER_FAILED");
+}
+
 function clearAccessibleCookies(
   settings: AnalyticsSettings,
   browser: AnalyticsBrowser,
@@ -295,8 +299,26 @@ function clearAccessibleCookies(
   const cleanupRules = declarations.filter(({ identifier }) => identifier !== "google-analytics-4").flatMap(
     ({ cookieCleanupRules }) => cookieCleanupRules,
   );
+  if (googleCookies.size === 0 && cleanupRules.length === 0) return;
+
+  let cookies: string;
+  try {
+    cookies = browser.document.cookie;
+  } catch {
+    reportProviderFailure();
+    return;
+  }
+
+  let expirationFailed = false;
+  function expire(directive: string): void {
+    try {
+      browser.document.cookie = directive;
+    } catch {
+      expirationFailed = true;
+    }
+  }
   const domainVariants = cookieDomainVariants(browser.window.location.hostname);
-  for (const cookie of browser.document.cookie.split(";")) {
+  for (const cookie of cookies.split(";")) {
     const name = cookie.split("=", 1)[0]?.trim();
     if (
       name === undefined ||
@@ -305,20 +327,20 @@ function clearAccessibleCookies(
       continue;
     }
 
-    browser.document.cookie = `${name}=; Max-Age=0; Path=/; SameSite=Lax`;
+    expire(`${name}=; Max-Age=0; Path=/; SameSite=Lax`);
     if (googleCookies.has(name)) continue;
     for (const domain of domainVariants) {
-      browser.document.cookie =
-        `${name}=; Max-Age=0; Path=/; Domain=${domain}; SameSite=Lax`;
+      expire(`${name}=; Max-Age=0; Path=/; Domain=${domain}; SameSite=Lax`);
     }
   }
+  if (expirationFailed) reportProviderFailure();
 }
 
 function attemptProviderReduction(effect: () => void): void {
   try {
     effect();
   } catch {
-    console.error("ANALYTICS_CONSENT_PROVIDER_FAILED");
+    reportProviderFailure();
   }
 }
 
