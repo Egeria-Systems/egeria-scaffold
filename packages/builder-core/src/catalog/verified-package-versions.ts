@@ -17,6 +17,7 @@ import {
   applicationEnvironmentSnapshotFor,
   createCapabilityCatalog,
   createCapabilityCatalogSnapshot,
+  retainsDeploymentConfiguration,
 } from "./capability-catalog.js";
 
 export const verifiedCapabilityPackageVersions = Object.freeze({
@@ -39,6 +40,26 @@ export function createGenerationRenderingContext(
   retainPersistenceTarget?: true,
 ): ApplicationEnvironmentRenderingContext {
   return createApplicationEnvironmentRenderingContext(applicationPersistence, retainAppFoundation, backgroundJobs, retainAnalyticsConsent, retainDeployment, retainSections, retainPublicContentRouting, retainPersistenceTarget);
+}
+
+export function createCapabilityChangeRenderingContext(
+  installed: ApplicationEnvironmentRenderingContext,
+  target: Readonly<{
+    applicationPersistence: boolean;
+    retainAppFoundation: boolean;
+    retainAnalyticsConsent: true | undefined;
+  }>,
+): ApplicationEnvironmentRenderingContext {
+  return createGenerationRenderingContext(
+    target.applicationPersistence,
+    target.retainAppFoundation,
+    false,
+    target.retainAnalyticsConsent,
+    retainsDeploymentConfiguration(installed.catalogSnapshot),
+    installed.retainSections,
+    installed.retainPublicContentRouting,
+    installed.retainPersistenceTarget,
+  );
 }
 
 type VerifiedProjectSnapshot = Readonly<{

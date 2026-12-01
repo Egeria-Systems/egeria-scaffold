@@ -572,12 +572,14 @@ test(`${applicationEnvironments ? "environment " : ""}changed user migration byt
 test("environment persistence neighbors preserve database ownership and enforce the binding lane", async () => {
   const renderingContext = core.createApplicationEnvironmentRenderingContext();
   const retainedPersistence = createGenerationRenderingContext(true, false, false, undefined, false, undefined, undefined, true);
+  const retainedSections = createGenerationRenderingContext(true, false, false, undefined, false, true);
   const analytics = { consent: { policy: "explicit-opt-in" }, providers: { googleAnalytics4: true }, operationalIntegrations: {} };
   for (const [capability, settings, context] of [
     ["contact-form-web3forms", undefined],
     ["booking-calendly", { mode: "link" }],
     ["analytics", analytics],
     ["contact-form-web3forms", undefined, retainedPersistence],
+    ["contact-form-web3forms", undefined, retainedSections],
   ]) {
     const repo = await repository({ applicationEnvironments: true, multilingual: true, context });
     const mapping = "apps/web/src/configuration/application-database.ts";
@@ -594,6 +596,14 @@ test("environment persistence neighbors preserve database ownership and enforce 
       verifier: { verifyInIsolatedCopy: async () => ({ ok: true, value: { checks: persistenceGenerationVerificationChecks } }) },
     });
     assert.equal(added.ok, true, JSON.stringify(added));
+    if (context === retainedSections) {
+      for (const path of ["apps/web/src/content/content-schema.ts", "apps/web/src/sections/section-registry.tsx"]) {
+        const template = new URL("../templates/common/application-environments/retained-sections/" + path, import.meta.url);
+        const expected = new Uint8Array(await readFile(template));
+        assert.deepEqual(repo.files.get(path), expected, path);
+        retained.set(path, expected);
+      }
+    }
     const planned = await plan(repo, undefined, capability);
     assert.equal(planned.ok, true, JSON.stringify(planned));
     const result = await applyCapabilityRemoval({ root, capability, renderingContext, approvedPlanFingerprint: planned.value.planFingerprint,
@@ -608,6 +618,7 @@ test("environment persistence neighbors preserve database ownership and enforce 
     const inspected = await core.readVerifiedProjectSnapshot(repo.reader);
     assert.equal(inspected.ok, true, JSON.stringify(inspected));
     assert.equal(inspected.value.renderingContext.retainPersistenceTarget, context?.retainPersistenceTarget);
+    assert.equal(inspected.value.renderingContext.retainSections, context?.retainSections);
     if (context === retainedPersistence) {
       const writes = repo.writes.length;
       repo.files.set(mapping, encoder.encode("// changed managed mapping\n"));

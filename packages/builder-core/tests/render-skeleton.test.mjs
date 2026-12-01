@@ -6406,9 +6406,18 @@ const environmentAnalyticsSettings = {
   operationalIntegrations: { googleSearchConsole: true, lookerStudio: { connector: "google-analytics-4" } },
 };
 
-test("rendering context factories refuse the retired positional Next selector", async () => {
+test("rendering context factories preserve positional choices and refuse the retired Next selector", async () => {
   const core = await import("../dist/index.js");
   for (const factory of [core.createGenerationRenderingContext, core.createApplicationEnvironmentRenderingContext]) {
+    const defaults = factory();
+    const retained = factory(true, true, false, true, true, true, true, true);
+    assert.equal(retained.catalogSnapshot.deploymentCloudflare, "0.10.0");
+    for (const choice of ["retainAppFoundation", "retainAnalyticsConsent", "retainSections", "retainPublicContentRouting", "retainPersistenceTarget"]) {
+      assert.equal(retained[choice], true, choice);
+      assert.equal(Object.hasOwn(defaults, choice), false, choice);
+    }
+    const withoutPersistence = factory(false, false, false, undefined, false, undefined, undefined, true);
+    assert.equal(Object.hasOwn(withoutPersistence, "retainPersistenceTarget"), false);
     assert.throws(() => factory(false, false, false, "16.4.1"), {
       name: "TypeError", message: "APPLICATION_ENVIRONMENT_CONTEXT_INVALID",
     });

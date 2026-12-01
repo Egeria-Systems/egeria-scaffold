@@ -2,12 +2,12 @@ import { isAbsolute, resolve } from "node:path";
 
 import {
   createApplicationEnvironmentRenderingContext,
-  createGenerationRenderingContext,
+  createCapabilityChangeRenderingContext,
   readVerifiedProjectSnapshot,
   isApplicationEnvironmentRenderingContext,
   verifiedCapabilityPackageVersions,
 } from "../catalog/verified-package-versions.js";
-import { createCapabilityCatalogSnapshot, retainsDeploymentConfiguration } from "../catalog/capability-catalog.js";
+import { createCapabilityCatalogSnapshot } from "../catalog/capability-catalog.js";
 import { prepareCapabilityDependencyChange } from "./prepare-capability-dependency-change.js";
 import type { ManagedSurfaceDescriptor } from "../contracts/capability.js";
 import {
@@ -507,16 +507,11 @@ export async function applyCapabilityAddition(input: Readonly<{
     packageVersions: verifiedCapabilityPackageVersions,
   };
   const environmentContext = snapshot.value.renderingContext;
-  const environmentTargetContext = createGenerationRenderingContext(
-    input.capability === "application-persistence" || controls.project.value.selectedCapabilities.includes("application-persistence"),
-    controls.project.value.selectedCapabilities.includes("app-foundation"),
-    false,
-    environmentContext.retainAnalyticsConsent,
-    retainsDeploymentConfiguration(environmentContext.catalogSnapshot),
-    environmentContext.retainSections,
-    environmentContext.retainPublicContentRouting,
-    environmentContext.retainPersistenceTarget,
-  );
+  const environmentTargetContext = createCapabilityChangeRenderingContext(environmentContext, {
+    applicationPersistence: input.capability === "application-persistence" || controls.project.value.selectedCapabilities.includes("application-persistence"),
+    retainAppFoundation: controls.project.value.selectedCapabilities.includes("app-foundation"),
+    retainAnalyticsConsent: environmentContext.retainAnalyticsConsent,
+  });
   const targetCatalog = createCapabilityCatalogSnapshot(verifiedCapabilityPackageVersions, environmentTargetContext.catalogSnapshot);
   if (!targetCatalog.ok) return failure("PROJECT_INSPECTION_INVALID", "precondition", "not-required");
   const environmentProject = controls.project.value;

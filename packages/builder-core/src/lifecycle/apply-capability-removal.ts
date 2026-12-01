@@ -1,8 +1,8 @@
 import { isAbsolute, resolve } from "node:path";
-import { retainsDeploymentConfiguration } from "../catalog/capability-catalog.js";
 
 import {
   createApplicationEnvironmentRenderingContext,
+  createCapabilityChangeRenderingContext,
   readVerifiedProjectSnapshot,
   isApplicationEnvironmentRenderingContext,
   verifiedCapabilityPackageVersions,
@@ -709,16 +709,11 @@ export async function applyCapabilityRemoval(input: Readonly<{
     ...(input.capability !== "analytics" && environmentAnalyticsSettings !== undefined ? { analytics: environmentAnalyticsSettings } : {}),
     ...(input.capability !== "booking-calendly" && environmentBookingSettings !== undefined ? { bookingCalendly: environmentBookingSettings } : {}),
     ...(input.capability !== "contact-form-web3forms" && controls.project.value.selectedCapabilities.includes("contact-form-web3forms") ? { contactFormWeb3Forms: true as const } : {}),
-  }, createApplicationEnvironmentRenderingContext(
-    retainsPersistence,
-    controls.project.value.selectedCapabilities.includes("app-foundation"),
-    false,
-    input.capability === "analytics" ? undefined : environmentContext.retainAnalyticsConsent,
-    retainsDeploymentConfiguration(environmentContext.catalogSnapshot),
-    environmentContext.retainSections,
-    environmentContext.retainPublicContentRouting,
-    environmentContext.retainPersistenceTarget,
-  ));
+  }, createCapabilityChangeRenderingContext(environmentContext, {
+    applicationPersistence: retainsPersistence,
+    retainAppFoundation: controls.project.value.selectedCapabilities.includes("app-foundation"),
+    retainAnalyticsConsent: input.capability === "analytics" ? undefined : environmentContext.retainAnalyticsConsent,
+  }));
   if (!desiredRender.ok) {
     return failure("PROJECT_INSPECTION_INVALID", "precondition", "not-required");
   }
