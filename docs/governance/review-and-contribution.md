@@ -48,6 +48,16 @@ When a successor displaces a fixture tree, checked-in fixture reconstruction lay
 
 Stop for explicit approval. Plan approval authorizes only the bounded local implementation and commits described by the approved plan. It does not authorize a different increment, push, pull request, merge, deployment, publication, provider mutation, production action, permission change, or external message.
 
+### Design of code changes
+
+Before requesting approval, trace the rule being changed or preserved through its owner and affected callers on the baseline admitted at Gate 1. In the existing plan, explain how the proposed change enforces it across supported paths, including relevant state transitions, side effects, failure and recovery. For a routine change, a sentence naming the established pattern and its check is enough.
+
+Use SOLID where it affects a concrete design choice. Keep functions and modules cohesive around a reason to change. Isolate required variation so a new supported case can reuse stable policy. A replacement must preserve the inputs callers can supply and the results, failures and effects they can observe. Give each consumer only the operations it uses, and have provider adapters implement the contract owned by the consuming policy. Compare consequential choices, especially a new boundary or dependency, with the simplest viable alternative.
+
+For each consequential claim, derive an observable expectation from the accepted requirement. For behavior being preserved, the accepted predecessor can supply that expectation. Name a plausible fault the check should catch. For example, the add and remove planners could each agree with their applicator even if all four drop an installed section selection. Compare the rendered section files with their accepted predecessor bytes. If detection is uncertain and matters to acceptance, deliberately omit the selection in a disposable control and confirm the check fails for that reason.
+
+If preparation exposes a material change to ownership, compatibility or acceptance, bring unresolved design or scope decisions to the user. Reconcile the affected cards and reviews under their existing authority, then return to this increment at Gate 2.
+
 ## Capability-certification planning
 
 Gate 1 for a capability-certification task must produce a step-by-step human-prerequisite runbook before Gate 2 planning or execution. The runbook derives current instructions from dated official provider and platform sources rather than copying a scenario from the program roadmap.
@@ -147,7 +157,7 @@ The gate closes only when no unresolved validated material simplification remain
 After the Ponytail gate closes and the coherent candidate is refrozen, dispatch three non-overlapping read-only reviewers. Ponytail is complexity-focused evidence and does not replace any of these three scopes:
 
 - **Requirements reviewer:** compare the final diff with the approved source, increment acceptance, exact-file plan, file boundary, and non-goals.
-- **Architecture and anti-overengineering reviewer:** check architecture invariants, canonical ownership, internal consistency, premature implementation, generic abstractions, and churn whose benefit does not outweigh risk.
+- **Architecture and anti-overengineering reviewer:** compare the implementation with the [approved design](#design-of-code-changes) and assess material deviations. Check architecture invariants, canonical ownership, internal consistency, premature implementation, generic abstractions, and churn whose benefit does not outweigh risk.
 - **Test-evidence reviewer:** check RED/GREEN credibility, final-tree coverage, command relevance, assertion strength, and whether claims exceed evidence.
 
 Provide reviewers a self-contained packet and exact comparison; do not rely on inherited conversation history. Prohibit edits, recursive delegation, GitHub comments, and external action. Add a specialist only when the changed scope raises a material question the required reviewers cannot responsibly resolve.
@@ -186,6 +196,8 @@ Private workflow artifacts must not be force-added. A separately approved conten
 Present the final packet and obtain explicit user approval of the verified increment diff before accepting the increment or integrating it into `main`, including by direct push. In this builder repository, [authorized commits and task-branch pushes](#commit-and-push-authorization) may precede that approval, including when opening or updating a pull request for review. [Generated-client transformations](#generated-client-transformation-boundary) require verified-final-diff approval before commit.
 
 Pull-request creation and posting replies to review comments each require an explicit request. Obtain separate authority for merge, publication, deployment, persistent-data migration, provider cleanup, permission changes, and production actions. Production deployment and persistent-data/provider changes always require their specified human gate and recovery plan.
+
+After acceptance, carry verified changes to shared contracts, compatibility assumptions or required evidence into the affected increment's existing handoff before it starts. Identify the owner and outstanding check when a required journey spans increments. Reuse applicable evidence and leave unaffected cards as they stand.
 
 ## Lean application environments delivery exception
 
