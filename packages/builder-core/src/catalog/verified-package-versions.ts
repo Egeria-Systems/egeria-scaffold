@@ -63,7 +63,8 @@ function installedAnalyticsConsentView(project: ProjectConfiguration, state: Ins
 
 // The installed source bytes already bind the reconstructed session in approval fingerprints.
 export function renderingContextForApproval(context: ApplicationEnvironmentRenderingContext) {
-  const { retainAnalyticsConsentSession: _derivedSession, ...approvalContext } = context;
+  const approvalContext = { ...context };
+  delete approvalContext.retainAnalyticsConsentSession;
   return approvalContext;
 }
 
