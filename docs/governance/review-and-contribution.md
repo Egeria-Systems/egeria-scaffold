@@ -44,6 +44,19 @@ No incomplete profile, temporary selectable identity combination, inferred certi
 
 Write an exact-file, test-driven plan under the Git-ignored private local `docs/superpowers/plans/` directory. It must define interfaces, RED/GREEN checks, focused commit boundaries, the frozen comparison, bounded `@ponytail-review` scope and rerun condition, reviewers, final verification, review-packet contents, deferred work, and recovery.
 
+### Selecting verification and its timing
+
+In the plan’s verification field, distinguish **before opening the PR** from **before Gate 3**. For each material failure, identify the affected entry point or consumer, an independently expected observable result, the smallest reliable check, where it runs and when it is due. Include affected fresh and installed variants, refusals, recovery, generated inputs and effects across boundaries. Freeze the selection before final results. Explain which consumers an omitted expensive group exercises and why the selected evidence covers the obligation. A mandatory broader gate takes precedence. Keep the full applicable suite when consumer reach or equivalent coverage is uncertain.
+
+| Change under review | Evidence to select |
+| --- | --- |
+| Prose or governance | Check affected links, anchors, commands and policy consistency. Walk eligible, prohibited and ambiguous decisions when scheduling or selection changes. |
+| Installed capability maintenance | Exercise the compiled public path and both plan and apply on affected installed tuples. Check independent expected bytes, allowed and refused operations, stale approval, effect counts and interrupted recovery. Expand coverage for an unexplained generated diff or unresolved shared renderer impact. |
+| Bounded generated runtime or templates | Exercise the actual generated consumer on affected fresh and retained views, including the applicable CLI, browser, Worker or combined journey. Include determinism and fixture checks when rendering, installed selection or emitted files can change. |
+| Broad shared logic, lockfile or toolchain effects, a verifier change of unknown reach, or a complete builder-candidate claim | Run the complete `pnpm run verify:builder-kernel`. Name an abbreviated suite by the checks it actually ran. |
+
+Apply required visual, security, certification, release, protected and human checks to their subjects. Adopt a narrower default for a class of changes only after a comparison with full evidence shows it catches the material failures and the policy owner approves it. Existing approved plans retain their required coverage until their owner explicitly amends them.
+
 When a successor displaces a fixture tree, checked-in fixture reconstruction layer, recipe seed or template, list the displaced paths or link their exact manifest in the private plan and record each disposition. For retention, name the installed support commitment or direct, dynamic or documentary reader and the event that triggers review. For retirement, name the replacement, check affected readers and installed support, and verify recovery at the exact Git revision, path, file mode and bytes before proposing removal. An unknown consumer or unverified recovery source leaves the input pending. Follow the applicable retirement ADR.
 
 Stop for explicit approval. Plan approval authorizes only the bounded local implementation and commits described by the approved plan. It does not authorize a different increment, push, pull request, merge, deployment, publication, provider mutation, production action, permission change, or external message.
@@ -158,9 +171,19 @@ When external review is authorized, declare the changed authored paths and mecha
 
 ## Final verification and packet
 
+### Publishing a builder pull request for review
+
+Draft the private packet and inventory while local review is underway. After the focused and other required prepublication checks, all required local reviews and resolution of material findings, freeze the authorized commit. Compare its actual staged and committed paths, modes and bytes with the reviewed candidate, including authored and generated paths. Validate the private packet and inventory for that commit, recording outstanding results, their owners and where they will return.
+
+Before pushing or opening the ready PR, verify the destination and intended base and the applicable [Git authority](#commit-and-push-authorization). Account for the actual automatic effects of both actions, including hosted review, private data transfer, protected workflows or deployment. If an effect lacks authority, hold the triggering action. Respect any required acceptance before commit or publication, including the [generated-client boundary](#generated-client-transformation-boundary). If an acceptance prerequisite can run only on a PR that the target forbids opening yet, return the conflict to the decision maker.
+
+Start selected local work at its first permitted stable input. Open the eligible ready PR with remaining evidence marked pending. Overlap independent local checks, applicable non-deploying CI and authorized substantive hosted review within available capacity, with one owner for each unattended run. Preserve any sequencing required by the approved plan.
+
+### Completing the review packet
+
 After all relevant inputs settle:
 
-1. Run the full relevant deterministic suite once.
+1. Complete the selected deterministic suite on the settled comparison, reusing applicable results under [Gate 3](#gate-3-verified-final-diff-approval).
 2. Inspect the final status, comparison diff, changed-file list, and commit range.
 3. Confirm no unrelated or premature surface was created.
 4. Record exact commands, versions, results, known limitations, and unproven properties.
@@ -182,6 +205,10 @@ node scripts/check-review-packet.mjs "docs/review-packets/example-packet"
 Private workflow artifacts must not be force-added. A separately approved content-safe final receipt cited by the tracked registry may be tracked only through an explicit exact path exception; preparation, raw inspection, and review artifacts remain ignored. Keep secrets, personal information, exact home-directory paths, machine-specific tool paths, private URLs, and raw provider output out of tracked documentation. Preserve any private artifacts through a separately managed local backup when their loss would matter; Git no longer supplies recovery for them.
 
 ## Gate 3: verified-final-diff approval
+
+For each required result, record its producer and actual head, base or test merge and tree, together with the relevant Git state, runtime/platform, configuration, generated inputs, dependencies and cases exercised. Require all applicable local checks, the CI cases and shards that actually had to execute, substantive provider coverage where required and disposition of material findings. A cancelled or timed-out run, a missing case or a neutral provider status supplies no missing evidence. Identify which applicable producer exercised a case skipped on another platform. Keep private receipts in the packet.
+
+After a hook, repair, base change or restack, compare the final bytes and the base interaction. For each earlier success being carried forward, show how its producer, inputs and executed cases still satisfy the obligation on that final comparison. Renew affected checks and reviews, revalidate the completed packet and report outstanding requirements as pending or failed. Publication alone cannot close this gate.
 
 Present the final packet and obtain explicit user approval of the verified increment diff before accepting the increment or integrating it into `main`, including by direct push. In this builder repository, [authorized commits and task-branch pushes](#commit-and-push-authorization) may precede that approval, including when opening or updating a pull request for review. [Generated-client transformations](#generated-client-transformation-boundary) require verified-final-diff approval before commit.
 

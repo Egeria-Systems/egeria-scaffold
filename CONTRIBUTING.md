@@ -16,7 +16,7 @@ Run the repository constitution tests with this command.
 pnpm run test:constitution
 ```
 
-Run `pnpm run verify:builder-kernel` for the current builder candidate, including package tests, deterministic regeneration of the current fixtures, and isolated Next/OpenNext and Chromium verification. Claims about visual quality, human accessibility, production readiness, or WCAG conformance require separate evidence. See the [kernel and visual verification commands](README.md#app-lifecycle-and-verification) for the toolchain and evidence boundaries.
+Use the [verification protocol](docs/governance/review-and-contribution.md#selecting-verification-and-its-timing) to select checks for the change and identify which results are due before opening a ready PR and before acceptance. Run `pnpm run verify:builder-kernel` for a complete builder candidate, including package tests, deterministic regeneration of the current fixtures, and isolated Next/OpenNext and Chromium verification. Claims about visual quality, human accessibility, production readiness, or WCAG conformance require separate evidence. See the [kernel and visual verification commands](README.md#app-lifecycle-and-verification) for the toolchain and evidence boundaries.
 
 Run `pnpm run verify:generated-visuals` for fixed-root visual verification on its own. If you also need the kernel suite, run `pnpm run verify:builder-kernel -- --include-fixed-visuals` to include those comparisons in one fixed-root verification pass. App-transition visual verification remains a separate command. The [capability model](docs/architecture/capability-model.md#executable-visual-regression-boundary) owns the required environment, visual matrix, baseline-update procedure, diagnostics, retention, and evidence limits.
 
