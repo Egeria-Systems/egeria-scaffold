@@ -385,6 +385,7 @@ function applyReductionEffects(
 type StoredConsentRead = Readonly<{
   readable: boolean;
   resolution: AnalyticsConsentResolution;
+  source?: string | null;
 }>;
 
 function readStoredConsent(
@@ -398,6 +399,7 @@ function readStoredConsent(
     const source = browser.window.localStorage.getItem(analyticsConsentStorageKey);
     return {
       readable: true,
+      source,
       resolution: parseAnalyticsConsentRecord(
         source,
         createAnalyticsConsentContext(settings),
@@ -429,6 +431,7 @@ function persistDecisions(
   settings: AnalyticsSettings,
   decisions: readonly AnalyticsPurposeDecision[],
   browser: AnalyticsBrowser,
+  decidedAt: Date,
 ): Readonly<{ persisted: boolean; stored: StoredConsentRead }> {
   const configuration = readCompiledAnalyticsConfiguration(settings);
   if (!configuration.ok) return { persisted: false, stored: readStoredConsent(browser, settings) };
@@ -436,7 +439,7 @@ function persistDecisions(
     decisions,
     createAnalyticsConsentContext(settings),
     createAnalyticsCollectionContext(settings, configuration.configuration),
-    new Date(),
+    decidedAt,
   );
   try {
     browser.window.localStorage.setItem(
@@ -476,7 +479,18 @@ function removeUnverifiedRecord(
 type PendingWithdrawal = Readonly<{
   purposes: readonly AnalyticsPurposeIdentifier[];
   requested: readonly AnalyticsPurposeDecision[];
+  deniedAt: ReadonlyMap<AnalyticsPurposeIdentifier, number>;
 }>;
+
+function rememberDenials(
+  deniedAt: Map<AnalyticsPurposeIdentifier, number>,
+  decisions: readonly AnalyticsPurposeDecision[],
+  instant: number,
+): void {
+  for (const { purpose, decision } of decisions) {
+    if (decision === "denied") deniedAt.set(purpose, Math.max(deniedAt.get(purpose) ?? -Infinity, instant));
+  }
+}
 
 function restrictDecisions(
   decisions: readonly AnalyticsPurposeDecision[],
@@ -536,6 +550,7 @@ function createBrowserConsentSession(
   const initialSnapshot: AnalyticsConsentSnapshot = Object.freeze({ decisions: denied, hasChoice: false, undecidedReason: "missing" });
   const subscribers = new Set<() => void>();
   const retiredPurposes = new Set<AnalyticsPurposeIdentifier>();
+  const latestDenials = new Map<AnalyticsPurposeIdentifier, number>();
   let snapshot = initialSnapshot;
   let observedStorage: StoredConsentRead | undefined;
   let pending: PendingWithdrawal | undefined;
@@ -557,6 +572,11 @@ function createBrowserConsentSession(
     for (const purpose of applyReductionEffects(settings, purposes, browser)) retiredPurposes.add(purpose);
   }
 
+  function restoresDisputedPurposes(grants: readonly AnalyticsPurposeIdentifier[]): boolean {
+    return pending !== undefined && pending.purposes.every(purpose => grants.includes(purpose)) &&
+      !grants.some(purpose => retiredPurposes.has(purpose));
+  }
+
   function publish(next: AnalyticsConsentSnapshot, applyEffects?: () => void, reload = false, deferNotification = false): boolean {
     const changed = JSON.stringify(snapshot) !== JSON.stringify(next);
     if (changed) {
@@ -574,65 +594,84 @@ function createBrowserConsentSession(
     return changed;
   }
 
-  function reflectStorage(stored: StoredConsentRead, notified?: AnalyticsConsentResolution): void {
+  function reflectStorage(stored: StoredConsentRead, notified?: AnalyticsConsentResolution, matchesBacking = false): void {
     const storedSnapshot = storageSnapshot(stored, denied);
     const oldStorage = observedStorage;
     observedStorage = stored;
-    const previous = snapshot.decisions;
-    const retained = grantedPurposes(storedSnapshot.decisions);
-    if (pending !== undefined) {
-      if (stored.readable && pending.purposes.every(purpose => !retained.includes(purpose))) {
-        const { removed } = compareAnalyticsPurposeDecisions(previous, storedSnapshot.decisions);
-        pending = undefined;
-        reloading = true;
-        publish(storedSnapshot, () => reduce(removed), true);
-      } else {
-        const absent = notified?.status === "valid" ? grantedPurposes(notified.record.purposes) : [];
-        const removed = grantedPurposes(previous).filter(purpose =>
-          (stored.readable && !retained.includes(purpose)) ||
-          (notified !== undefined && !absent.includes(purpose)));
-        if (removed.length === 0) return;
-        publish({ ...snapshot, decisions: restrictDecisions(previous, removed) },
-          () => reduce(removed));
-      }
-      return;
-    }
-
-    if (notified === undefined && snapshot.persistence === "session-only" &&
+    if (pending === undefined && notified === undefined && snapshot.persistence === "session-only" &&
         (!stored.readable || sameStoredConsent(oldStorage, stored) ||
           (oldStorage?.readable === false && stored.resolution.status === "undecided" && stored.resolution.reason === "missing"))) {
       return;
     }
 
-    let next = storedSnapshot;
-    if (notified !== undefined && !(notified.status === "valid" &&
-      stored.resolution.status === "valid" && recordsEqual(notified.record, stored.resolution.record))) {
-      if (notified.status === "valid") {
-        const grants = grantedPurposes(notified.record.purposes);
-        const removed = grantedPurposes(previous).filter(purpose =>
-          !grants.includes(purpose) || (stored.readable && !retained.includes(purpose)));
-        if (removed.length === 0) return;
-        next = { ...snapshot, decisions: restrictDecisions(previous, removed) };
-      } else {
-        next = storedSnapshot.hasChoice && retained.length === 0
-          ? storedSnapshot
-          : { decisions: denied, hasChoice: false, undecidedReason: notified.reason };
+    const previous = snapshot.decisions;
+    const retained = grantedPurposes(storedSnapshot.decisions);
+    const possibleGrants = stored.readable ? retained : denied.map(({ purpose }) => purpose);
+    const activeGrants = grantedPurposes(previous);
+    const deniedAt = new Map(pending?.deniedAt);
+    const notifiedDecisions = notified?.status === "valid" ? notified.record.purposes : denied;
+    const notifiedGrants = grantedPurposes(notifiedDecisions);
+    const notifiedReduction = notified !== undefined && [...activeGrants, ...possibleGrants].some(purpose => !notifiedGrants.includes(purpose));
+    if (notifiedReduction) {
+      // A notification without a valid decision instant cannot order a conflicting grant.
+      rememberDenials(deniedAt, notifiedDecisions, notified.status === "valid" ? Date.parse(notified.record.decidedAt) : Infinity);
+    }
+    if (stored.resolution.status === "valid") {
+      const instant = Date.parse(stored.resolution.record.decidedAt);
+      if (!matchesBacking) rememberDenials(latestDenials, storedSnapshot.decisions, instant);
+      rememberDenials(deniedAt, storedSnapshot.decisions.filter(({ purpose }) => activeGrants.includes(purpose)),
+        instant);
+      for (const purpose of retained) {
+        const denial = latestDenials.get(purpose);
+        if (denial !== undefined && instant <= denial) {
+          deniedAt.set(purpose, Math.max(deniedAt.get(purpose) ?? -Infinity, denial));
+        }
       }
     }
 
-    const { added, removed } = compareAnalyticsPurposeDecisions(previous, next.decisions);
-    if (removed.length > 0) {
-      const safe = stored.readable && removed.every(purpose => !retained.includes(purpose));
-      if (!safe) {
-        pending = { purposes: removed, requested: next.decisions };
-        next = { ...next, hasChoice: true, persistence: "stale-grant-retained", retry: pending.requested };
-      }
-      reloading = safe;
-      publish(next, () => reduce(removed), safe);
+    let next = storedSnapshot;
+    if (notified !== undefined && !matchesBacking) {
+      const removed = activeGrants.filter(purpose =>
+        !notifiedGrants.includes(purpose) || (stored.readable && !retained.includes(purpose)));
+      next = notified.status === "valid" ? { ...snapshot, decisions: restrictDecisions(previous, removed) }
+        : storedSnapshot.hasChoice && retained.length === 0 ? storedSnapshot
+        : { decisions: denied, hasChoice: false, undecidedReason: notified.reason };
+    } else if (!stored.readable && notified === undefined) {
+      if (pending !== undefined) return;
+      if (activeGrants.length > 0) rememberDenials(deniedAt, denied, Infinity);
+    }
+
+    // Only matching durable bytes from a strictly later choice can lift a disputed denial.
+    const verifiedAt = matchesBacking && notified?.status === "valid" ? Date.parse(notified.record.decidedAt) : -Infinity;
+    const blocked = possibleGrants.filter(purpose => {
+      const instant = deniedAt.get(purpose);
+      return instant !== undefined && verifiedAt <= instant;
+    });
+    if (notified?.status === "valid" && (blocked.length === 0 || notifiedReduction)) {
+      rememberDenials(latestDenials, notifiedDecisions, Date.parse(notified.record.decidedAt));
+    }
+    const effective = restrictDecisions(next.decisions, blocked);
+    const { added, removed } = compareAnalyticsPurposeDecisions(previous, effective);
+    if (blocked.length > 0) {
+      const purposes = [...new Set([...(pending?.purposes ?? []), ...removed, ...blocked])];
+      const requested = pending?.requested ?? effective;
+      pending = { purposes, requested, deniedAt };
+      publish({ decisions: restrictDecisions(previous, [...removed, ...blocked]), hasChoice: true,
+        persistence: "stale-grant-retained", retry: requested }, () => reduce(removed));
       return;
     }
 
-    publish(next, () => loadPurposes(settings, added, browser));
+    reloading = removed.length > 0;
+    if (pending !== undefined) {
+      if (!stored.readable) return;
+      reloading ||= !matchesBacking || !restoresDisputedPurposes(retained);
+      pending = undefined;
+      next = storedSnapshot;
+    }
+    publish(next, () => {
+      if (reloading) reduce(removed);
+      else loadPurposes(settings, added, browser);
+    }, reloading);
   }
 
   function storageChanged(event: StorageEvent): void {
@@ -647,7 +686,9 @@ function createBrowserConsentSession(
       event.newValue, createAnalyticsConsentContext(settings),
       createAnalyticsCollectionContext(settings, configuration.configuration), new Date(),
     ) : { status: "undecided", reason: "invalid" } as const;
-    reflectStorage(readStoredConsent(browser, settings), notified);
+    const stored = readStoredConsent(browser, settings);
+    const matchesBacking = notified.status === "valid" && stored.resolution.status === "valid" && event.newValue === stored.source;
+    reflectStorage(stored, notified, matchesBacking);
   }
 
   function pageHidden(event: PageTransitionEvent): void {
@@ -689,28 +730,38 @@ function createBrowserConsentSession(
       : snapshot.decisions;
     const next = requested.map(({ purpose, decision }) => ({ purpose, decision }));
     const transition = compareAnalyticsPurposeDecisions(previous, next);
-    const withdrawing = transition.removed.length > 0 || pending !== undefined;
-    const { persisted, stored } = persistDecisions(settings, next, browser);
+    const requestedGrants = grantedPurposes(next);
+    const withheld = next.filter(({ decision }) => decision === "denied").map(({ purpose }) => purpose);
+    const decidedAt = new Date();
+    const { persisted, stored } = persistDecisions(settings, next, browser, decidedAt);
     const storedDecisions = storageSnapshot(stored, denied).decisions;
     const firstConflicts = compareAnalyticsPurposeDecisions(storedDecisions, next).removed;
-    const remaining = !persisted && withdrawing && (!stored.readable || firstConflicts.length > 0)
+    const withdrawing = transition.removed.length > 0 || pending !== undefined || firstConflicts.length > 0;
+    const needsRemoval = firstConflicts.length > 0 || (!stored.readable && (pending !== undefined || withheld.length > 0));
+    const remaining = !persisted && needsRemoval
       ? removeUnverifiedRecord(settings, browser) : stored;
     observedStorage = remaining;
     const retained = storageSnapshot(remaining, denied).decisions;
     const conflicts = compareAnalyticsPurposeDecisions(retained, next).removed;
     const locallyRemoved = remaining.readable ? compareAnalyticsPurposeDecisions(previous, retained).removed : [];
-    const requestedGrants = grantedPurposes(next);
-
-    if (conflicts.length > 0 || (withdrawing && !remaining.readable)) {
-      const purposes = [...new Set([
-        ...(pending?.purposes ?? []).filter(purpose => !requestedGrants.includes(purpose)),
-        ...transition.removed, ...firstConflicts, ...conflicts,
-      ])];
-      // An unreadable retry needs a verifiable reduction even if its draft re-allows every purpose.
-      pending = { purposes, requested: next };
-      const removed = [...purposes, ...locallyRemoved];
+    const removed = [...transition.removed, ...firstConflicts, ...conflicts, ...locallyRemoved];
+    const purposes = [...new Set([
+      ...(pending?.purposes ?? []), ...removed, ...(remaining.readable ? [] : withheld),
+    ])];
+    const retainedGrants = grantedPurposes(retained);
+    // A local withdrawal takes effect in this document even when the record cannot be persisted.
+    rememberDenials(latestDenials, next, decidedAt.getTime());
+    if (!persisted && (purposes.some(purpose => !remaining.readable || retainedGrants.includes(purpose)) ||
+        retainedGrants.some(purpose => pending?.deniedAt.has(purpose)))) {
+      const deniedAt = new Map(pending?.deniedAt);
+      rememberDenials(deniedAt, next, decidedAt.getTime());
+      if (remaining.resolution.status === "valid") {
+        rememberDenials(deniedAt, retained.filter(({ purpose }) => locallyRemoved.includes(purpose)),
+          Date.parse(remaining.resolution.record.decidedAt));
+      }
+      pending = { purposes, requested: next, deniedAt };
       publish(
-        { decisions: restrictDecisions(previous, removed), hasChoice: true, persistence: "stale-grant-retained", retry: pending.requested },
+        { decisions: restrictDecisions(previous, purposes), hasChoice: true, persistence: "stale-grant-retained", retry: next },
         () => reduce(removed),
       );
       return { persistence: "stale-grant-retained", reloading: false };
@@ -718,15 +769,17 @@ function createBrowserConsentSession(
 
     const persistence = persisted ? "persisted" : "session-only";
     // Retired loaders can still have executed code. Restore those grants in a fresh document.
-    const supersedesDispute = persisted && pending !== undefined && transition.removed.length === 0 &&
-      pending.purposes.every(purpose => requestedGrants.includes(purpose)) &&
-      !requestedGrants.some(purpose => retiredPurposes.has(purpose));
+    const supersedesDispute = persisted && transition.removed.length === 0 && restoresDisputedPurposes(requestedGrants);
+    if (persisted) {
+      // The local action is explicitly ordered after earlier choices, even within one clock tick.
+      for (const purpose of requestedGrants) latestDenials.delete(purpose);
+    }
     pending = undefined;
     const shouldReload = withdrawing && !supersedesDispute;
     reloading = shouldReload;
     const effective = withdrawing && !persisted ? retained : next;
     publish({ decisions: effective, hasChoice: true, persistence }, () => {
-      if (shouldReload) reduce([...transition.removed, ...firstConflicts, ...locallyRemoved]);
+      if (shouldReload) reduce(removed);
       else loadPurposes(settings, transition.added, browser);
     }, shouldReload);
     return { persistence, reloading: shouldReload };
