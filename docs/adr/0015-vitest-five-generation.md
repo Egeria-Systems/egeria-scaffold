@@ -66,6 +66,12 @@ This is an in-place correction of the present unused, unshipped public schema-1 
 
 Root/proof and all five public and three internal lock families renew only this causal closure. Preserve unrelated selections, Node `22.23.2`, pnpm `11.28.1`, release age, generated time-based resolution, peer checks, script permissions and audit policy. Actual consumer, generated-project and lifecycle evidence must be renewed before acceptance. Fresh non-update visual measurements remain separate from exact-manifest human acceptance and lifecycle admission; neither the old admission record nor canonical PNG bytes changes automatically. The [compatibility record](../compatibility/nextjs-cloudflare.md#matcher-and-traversal-security-repair) records executed evidence and remaining limits.
 
+### Generated glob and cross-spawn security successor
+
+Fresh schema-2 projects pin `glob@14.0.6` for `@node-minify/core@9.0.2` and `@opennextjs/cloudflare@1.20.12`, and `cross-spawn@7.1.0` for `eslint@9.39.5`. These are the first fixed releases on the selected major versions. The new glob uses `minimatch@11.0.5` with `@isaacs/nonrecursive-glob-match@1.1.0`. Existing consumers of `minimatch@11.0.4` keep their selection. The generated workspace retains its 1,440-minute minimum release age and strict audit policy. [Glob advisory](https://github.com/advisories/GHSA-qxr8-q827-836c) · [Cross-spawn advisory](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)
+
+An installed schema-2 project retains its workspace policy and corresponding recipe lock across reconstruction and eligible lifecycle changes. Its managed workspace fingerprint identifies the dependency policy within the installed recipe family. When a builder seed is present, its lock fingerprint must agree. Moving between eligible families selects the target lock from the same policy. Both generations remain subject to current advisory checks. Each known workspace and lock pair has its own expected audit counts. Fresh visual measurements and provider certification retain their separate approvals.
+
 ## Context
 
 The generated test foundation must support Vitest 5 without silently changing existing materialized repositories. Existing standards upgrades retain original recipe provenance, and historical app generation and incoming transitions have two valid Vitest 4 declarations. A new default must not change the descriptors, rendered bytes, dependency locks, diagnostics, or supported lifecycle operations of those repositories.

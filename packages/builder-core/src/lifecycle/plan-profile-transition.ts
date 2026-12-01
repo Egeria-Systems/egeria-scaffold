@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
-import { createRecipeLockfileUrl, currentNextVersion, resolveRecipeLockfileVersion } from "../generation/recipe-lockfiles.js";
+import { createRecipeLockfileUrl, resolveRenderedRecipeLockfileVersion } from "../generation/recipe-lockfiles.js";
+import { recipeLockfileVersion } from "../generation/recipe-lockfile-versions.js";
 import { loadAppTransitionContentValidators, type AppTransitionContentValidators } from "./app-transition-content-validation.js";
 import { appTransitionBaselinePaths, appTransitionVisualProject, appTransitionVisualBookingSettings, appTransitionVisualAnalyticsSettings, verifyAppTransitionVisualInputRecord, prepareAppProfileTransition, selectAppTransitionVisuals, type AppTransitionDisposition, type AppTransitionVisualEvidence, type AppTransitionPreparation, type AppTransitionFailureCode } from "./app-profile-transition.js";
 
@@ -361,9 +362,7 @@ async function readReviewedAppTransitionVisualEvidence(input: Readonly<{
     return undefined;
   }
   const optionalCapabilities = input.source.project.selectedCapabilities.filter(identifier => ["analytics", "booking-calendly", "multilingual"].includes(identifier));
-  const manifest = input.target.files.find(({ path }) => path === "apps/web/package.json");
-  if (manifest === undefined) return undefined;
-  const lockVersion = resolveRecipeLockfileVersion(input.target.project, JSON.parse(new TextDecoder().decode(manifest.content)));
+  const lockVersion = resolveRenderedRecipeLockfileVersion(input.target);
   if (lockVersion === undefined) return undefined;
   const targetLockfileFingerprint = fingerprintFileContent(new Uint8Array(await readFile(createRecipeLockfileUrl(lockVersion))));
   const inputRecord = verifyAppTransitionVisualInputRecord({
@@ -523,14 +522,9 @@ export async function prepareAppProfileTransitionExecution(input: Readonly<{
     }
   }
   const currentLock = await reader.readBytes?.("pnpm-lock.yaml");
-  const sourceManifest = source.files.find(({ path }) => path === "apps/web/package.json");
-  const targetManifest = target.files.find(({ path }) => path === "apps/web/package.json");
-  if (sourceManifest === undefined || targetManifest === undefined) {
-    return planningFailure("PROJECT_INSPECTION_INVALID");
-  }
-  const fromLock = resolveRecipeLockfileVersion({ originProfile: project.originProfile, recipeVersion: project.recipeVersion }, JSON.parse(new TextDecoder().decode(sourceManifest.content)));
-  const toLock = resolveRecipeLockfileVersion({ originProfile: "app", recipeVersion: targetRecipeVersion }, JSON.parse(new TextDecoder().decode(targetManifest.content)));
-  const expectedTargetLock = `app-${targetRecipeVersion}-next-${currentNextVersion}`;
+  const fromLock = resolveRenderedRecipeLockfileVersion(source);
+  const toLock = resolveRenderedRecipeLockfileVersion(target);
+  const expectedTargetLock = recipeLockfileVersion(`app-${targetRecipeVersion}`, renderingContext.retainDependencyPolicy === true);
   if (fromLock === undefined || toLock !== expectedTargetLock) {
     return planningFailure("PROJECT_INSPECTION_INVALID");
   }

@@ -8,6 +8,7 @@ import * as core from "../../dist/index.js";
 import { createFileSystemCapabilityAdditionWriter } from "../../dist/lifecycle/capability-addition-writer.js";
 import { createFileSystemCapabilityRemovalWriter } from "../../dist/lifecycle/capability-removal-writer.js";
 import { generatedFixtureContracts } from "../../../../scripts/verify-generated-skeletons.mjs";
+import { readArchivedGeneratedFixture } from "../../../../tests/helpers/installed-fixture-ancestor.mjs";
 
 const repository = new URL("../../../../", import.meta.url);
 const templates = new URL("../../templates/analytics/application-environments/", import.meta.url);
@@ -90,13 +91,22 @@ async function priorConsentFixture(testContext, identifier) {
   const paths = dirents.filter(entry => entry.isFile()).map(entry => relative(root, join(entry.parentPath, entry.name)).split(sep).join("/")).sort();
   const files = new Map(await Promise.all(paths.map(async path => [path, await readFile(join(root, path))])));
   const restored = await withPriorConsentSession(files);
+  const archived = await readArchivedGeneratedFixture(identifier);
+  const state = JSON.parse(Buffer.from(restored.get(statePath)).toString());
+  const dependencyPaths = ["pnpm-workspace.yaml", "pnpm-lock.yaml"];
+  for (const path of dependencyPaths) {
+    const content = archived.get(path);
+    restored.set(path, content);
+    state.managedSurfaces.find(surface => surface.path === path).fingerprint = "sha256:" + digest(content);
+  }
+  restored.set(statePath, Buffer.from(JSON.stringify(state, null, 2) + "\n"));
   const inventory = paths.map(path => ({ path, fingerprint: digest(restored.get(path)) }));
   const fixtureDigests = {
     "app-all-optional-integrations": "779c690fe48863485623e9bca14dab7f795d4cf1bdda857818443186db7602d6",
     "site-public-integrations": "5e18a44417ebd5a433998894e60bb4c0b6356ff8ba1630205864dc6e44b2d68e",
   };
   assert.equal(digest(JSON.stringify(inventory)), fixtureDigests[identifier]);
-  for (const path of [statePath, ...consentWitnesses.map(w => w.path)]) await writeFile(join(root, path), restored.get(path));
+  for (const path of [statePath, ...dependencyPaths, ...consentWitnesses.map(w => w.path)]) await writeFile(join(root, path), restored.get(path));
   return { root, paths };
 }
 

@@ -433,6 +433,7 @@ export function createTemplateCatalog(
   retainSections?: true,
   retainPublicContentRouting?: true,
   retainPersistenceTarget?: true,
+  retainDependencyPolicy?: true,
 ): ValidationResult<readonly TemplateCatalogEntry[]> {
   if (recipeVersion !== applicationEnvironmentRecipeVersions[profile]) {
     return { ok: false, issues: [{ code: "TEMPLATE_CATALOG_INVALID", path: ["recipeVersion"], context: { reason: "unsupported-recipe" } }] };
@@ -452,7 +453,8 @@ export function createTemplateCatalog(
       "common/docs/environments.md",
     ])),
     ...commonTemplateSources.map(entry => entry.source === "common/pnpm-workspace.yaml"
-      ? { ...entry, source: "common/dependency-security/pnpm-workspace.yaml", destinationSource: entry.source }
+      ? { ...entry, source: retainDependencyPolicy ? "common/dependency-security/retained-transitives/pnpm-workspace.yaml"
+        : "common/dependency-security/pnpm-workspace.yaml", destinationSource: entry.source }
       : [
       "common/apps/web/package.json.template",
       "common/apps/web/tests/setup/component.ts",

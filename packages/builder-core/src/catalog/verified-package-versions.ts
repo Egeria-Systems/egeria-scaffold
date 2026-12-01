@@ -4,7 +4,8 @@ import { projectConfigurationSchema, type ProjectConfiguration } from "../contra
 import type { ValidationResult } from "../contracts/result.js";
 import { installedStateSchema, type InstalledState } from "../contracts/state.js";
 import type { ApplicationEnvironmentRenderingContext } from "../generation/render-skeleton.js";
-import { declaresCurrentNext, hasCurrentNextFingerprint, parsePackageManifest } from "../generation/recipe-lockfiles.js";
+import { declaresCurrentNext, hasCurrentNextFingerprint, installedRecipeLockfileVersion, parsePackageManifest } from "../generation/recipe-lockfiles.js";
+import { usesRetainedDependencies } from "../generation/recipe-lockfile-versions.js";
 import { analyticsConsentTemplates, retainedSectionTemplates, type AnalyticsConsentView } from "../generation/template-catalog.js";
 import { createApplicationEnvironmentProfileRecipes } from "../profiles/profile-recipes.js";
 import { createCachingRepositoryReader } from "../repository/cache-reader.js";
@@ -42,8 +43,16 @@ export function createGenerationRenderingContext(
   return createApplicationEnvironmentRenderingContext(applicationPersistence, retainAppFoundation, backgroundJobs, retainAnalyticsConsent, retainDeployment, retainSections, retainPublicContentRouting, retainPersistenceTarget);
 }
 
-function withPriorConsentSession(context: ApplicationEnvironmentRenderingContext, prior: boolean): ApplicationEnvironmentRenderingContext {
-  return prior ? { ...context, retainAnalyticsConsentSession: true } : context;
+function withInstalledChoices(
+  context: ApplicationEnvironmentRenderingContext,
+  priorConsentSession: boolean,
+  retainDependencyPolicy: boolean,
+): ApplicationEnvironmentRenderingContext {
+  return {
+    ...context,
+    ...(priorConsentSession ? { retainAnalyticsConsentSession: true } : {}),
+    ...(retainDependencyPolicy ? { retainDependencyPolicy: true } : {}),
+  };
 }
 
 function installedAnalyticsConsentView(project: ProjectConfiguration, state: InstalledState): AnalyticsConsentView | undefined {
@@ -61,10 +70,11 @@ function installedAnalyticsConsentView(project: ProjectConfiguration, state: Ins
   return views.length === 1 ? views[0] : undefined;
 }
 
-// The installed source bytes already bind the reconstructed session in approval fingerprints.
+// The installed and desired bytes already bind these reconstructed choices in approval fingerprints.
 export function renderingContextForApproval(context: ApplicationEnvironmentRenderingContext) {
   const approvalContext = { ...context };
   delete approvalContext.retainAnalyticsConsentSession;
+  delete approvalContext.retainDependencyPolicy;
   return approvalContext;
 }
 
@@ -86,7 +96,11 @@ export function createCapabilityChangeRenderingContext(
     installed.retainPublicContentRouting,
     installed.retainPersistenceTarget,
   );
-  return withPriorConsentSession(context, target.preserveInstalledAnalyticsConsent && installed.retainAnalyticsConsentSession === true);
+  return withInstalledChoices(
+    context,
+    target.preserveInstalledAnalyticsConsent && installed.retainAnalyticsConsentSession === true,
+    installed.retainDependencyPolicy === true,
+  );
 }
 
 type VerifiedProjectSnapshot = Readonly<{
@@ -169,6 +183,9 @@ export function createVerifiedProjectSnapshot(
   const stateValue = stateResult.data;
   if (projectValue.originProfile !== stateValue.origin.profile || projectValue.recipeVersion !== stateValue.origin.recipeVersion) return invalidProjectSnapshot();
   if (!hasCurrentNextFingerprint(stateValue)) return invalidProjectSnapshot();
+  const lockfileVersion = installedRecipeLockfileVersion(stateValue);
+  if (lockfileVersion === undefined || projectValue.ejectedAreas.includes("pnpm-workspace.yaml") ||
+      projectValue.ejectedAreas.includes("pnpm-lock.yaml")) return invalidProjectSnapshot();
   const consentView = installedAnalyticsConsentView(projectValue, stateValue);
   if (consentView === undefined) return invalidProjectSnapshot();
   const persistence = projectValue.selectedCapabilities.includes("application-persistence");
@@ -206,7 +223,7 @@ export function createVerifiedProjectSnapshot(
     publicContentRouting === "retained" ? true : undefined,
     persistenceTarget === "retained" ? true : undefined,
   );
-  const renderingContext = withPriorConsentSession(context, consentView === "session");
+  const renderingContext = withInstalledChoices(context, consentView === "session", usesRetainedDependencies(lockfileVersion));
   const catalog = createCapabilityCatalogSnapshot(verifiedCapabilityPackageVersions, renderingContext.catalogSnapshot);
   if (!catalog.ok) return catalog;
   const resolved = resolveCapabilities({ profile: projectValue.originProfile, requestedCapabilities: projectValue.selectedCapabilities }, catalog.value, renderingContext.profiles);
@@ -281,11 +298,18 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
       "retainPublicContentRouting" in value && value.retainPublicContentRouting === true ? true : undefined;
     const retainPersistenceTarget = typeof value === "object" && value !== null &&
       "retainPersistenceTarget" in value && value.retainPersistenceTarget === true ? true : undefined;
+    const retainDependencyPolicy = typeof value === "object" && value !== null &&
+      "retainDependencyPolicy" in value && value.retainDependencyPolicy === true;
     const serialized = stringifyCanonicalJson(value);
     return [false, true].some((persistence) =>
       [false, true].some((retainFoundation) =>
-        [false, true].some((jobs) => supportedDeploymentViews(jobs).some(retainDeployment =>
-          serialized === stringifyCanonicalJson(withPriorConsentSession(createApplicationEnvironmentRenderingContext(persistence, retainFoundation, jobs, retainAnalyticsConsent, retainDeployment, retainSections, retainPublicContentRouting, retainPersistenceTarget), priorSession))))),
+        [false, true].some((jobs) => supportedDeploymentViews(jobs).some(retainDeployment => {
+          const context = createApplicationEnvironmentRenderingContext(
+            persistence, retainFoundation, jobs, retainAnalyticsConsent, retainDeployment,
+            retainSections, retainPublicContentRouting, retainPersistenceTarget,
+          );
+          return serialized === stringifyCanonicalJson(withInstalledChoices(context, priorSession, retainDependencyPolicy));
+        }))),
     );
   } catch {
     return false;

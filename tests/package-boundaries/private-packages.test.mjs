@@ -571,6 +571,7 @@ process.exitCode = await runCli(process.argv.slice(2), {
       "common/apps/web/vitest.config.ts",
       "common/apps/web/wrangler.jsonc.template",
       "common/dependency-security/pnpm-workspace.yaml",
+      "common/dependency-security/retained-transitives/pnpm-workspace.yaml",
       "common/docs/environments.md",
       "common/literal-lint-roots/patches/next-eslint-plugin-next.patch",
       "common/package.json.template",

@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import type { ProjectConfiguration} from "../contracts/project.js";
 import type { ValidationResult } from "../contracts/result.js";
 import { createRecipeLockfileUrl, parsePackageManifest, resolveRecipeLockfileVersion } from "../generation/recipe-lockfiles.js";
+import { usesRetainedDependencies } from "../generation/recipe-lockfile-versions.js";
 import type { RenderedSkeleton } from "../generation/render-skeleton.js";
 import type { RepositoryReader } from "../repository/repository-reader.js";
 import { jsonValuesEqual } from "../serialization/canonical-json.js";
@@ -74,9 +75,15 @@ export async function prepareCapabilityDependencyChange<P extends ProjectConfigu
       if (!equal(rootActual[key], rootSource[key])) throw new Error("DEPENDENCY_GRAPH_UNSUPPORTED");
     }
     const projected = projectManifestMembers(actual, source, target);
-    const sourceVersion = resolveRecipeLockfileVersion(input.current.project, source);
-    const targetVersion = resolveRecipeLockfileVersion(input.desired.project, target);
-    if (sourceVersion === undefined || targetVersion === undefined) throw new Error("LOCKFILE_UNSUPPORTED");
+    const sourceWorkspace = input.current.files.find(file => file.path === "pnpm-workspace.yaml");
+    const targetWorkspace = input.desired.files.find(file => file.path === "pnpm-workspace.yaml");
+    const actualWorkspace = await input.reader.readText("pnpm-workspace.yaml");
+    if (!sourceWorkspace || !targetWorkspace || actualWorkspace.kind !== "file" ||
+        actualWorkspace.content !== decoder.decode(sourceWorkspace.content)) throw new Error("WORKSPACE_POLICY_DRIFTED");
+    const sourceVersion = resolveRecipeLockfileVersion(input.current.project, source, sourceWorkspace.content);
+    const targetVersion = resolveRecipeLockfileVersion(input.desired.project, target, targetWorkspace.content);
+    if (sourceVersion === undefined || targetVersion === undefined ||
+        usesRetainedDependencies(sourceVersion) !== usesRetainedDependencies(targetVersion)) throw new Error("LOCKFILE_UNSUPPORTED");
     const sourceLock = await readFile(createRecipeLockfileUrl(sourceVersion), "utf8");
     const targetLock = await readFile(createRecipeLockfileUrl(targetVersion), "utf8");
     if (sourceLock !== actualLock.content) throw new Error("LOCKFILE_DRIFTED");

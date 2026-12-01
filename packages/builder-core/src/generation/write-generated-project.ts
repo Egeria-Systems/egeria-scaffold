@@ -701,11 +701,13 @@ export async function generateProject(input: GenerateProjectInput): Promise<Vali
   }
   const request = validateRequest(input.request);
   if (!request.ok) return request;
-  const renderingContext = renderingContextInput ?? createGenerationRenderingContext(
+  const requestedContext = renderingContextInput ?? createGenerationRenderingContext(
     request.value.applicationPersistence === true,
     request.value.transactionalEmailResend === true,
     request.value.backgroundJobDelivery === true,
   );
+  const renderingContext = { ...requestedContext };
+  delete renderingContext.retainDependencyPolicy;
   const catalog = createCapabilityCatalogSnapshot(verifiedCapabilityPackageVersions, renderingContext.catalogSnapshot);
   if (!catalog.ok) return issue("VERIFIED_CATALOG_INVALID", [], "catalog-invalid");
   const rendered = await renderSkeleton({ ...request.value, packageVersions: verifiedCapabilityPackageVersions }, renderingContext);

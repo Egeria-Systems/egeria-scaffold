@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
 import * as core from "../../packages/builder-core/dist/index.js";
+import { createRecipeLockfileUrl, resolveRenderedRecipeLockfileVersion } from "../../packages/builder-core/dist/generation/recipe-lockfiles.js";
 import { generatedFixtureContracts } from "../../scripts/verify-generated-skeletons.mjs";
 
 const repositoryRoot = new URL("../../", import.meta.url);
@@ -43,11 +44,10 @@ export async function readArchivedGeneratedFixture(identifier) {
   const fixture = generatedFixtureContracts.find(candidate => candidate.identifier === identifier);
   assert.ok(fixture, identifier);
   const root = new URL(fixture.relativeRoot + "/", repositoryRoot);
-  const [project, state, migrations, lock, webManifest] = await Promise.all([
+  const [project, state, migrations, webManifest] = await Promise.all([
     readFile(new URL(".egeria/project.yaml", root)),
     readFile(new URL("tests/generated-fixtures/fixtures/installed-ancestor-controls/" + identifier + "-state.json", repositoryRoot)),
     readFile(new URL(".egeria/migrations.jsonl", root)),
-    readFile(new URL("pnpm-lock.yaml", root)),
     readFile(new URL("apps/web/package.json", root), "utf8"),
   ]);
   const installed = await core.readVerifiedProjectSnapshot(core.createInMemoryRepositoryReader({
@@ -58,6 +58,9 @@ export async function readArchivedGeneratedFixture(identifier) {
   assert.equal(installed.ok, true, JSON.stringify(installed.issues));
   const rendered = await core.renderSkeleton(requestForFixture(fixture), installed.value.renderingContext);
   assert.equal(rendered.ok, true, JSON.stringify(rendered.issues));
+  const version = resolveRenderedRecipeLockfileVersion(rendered.value);
+  assert.ok(version, identifier);
+  const lock = await readFile(createRecipeLockfileUrl(version));
 
   const files = new Map();
   for (const { path, content } of [

@@ -421,7 +421,7 @@ test(`${preparation} visual ${mode} preserve captures and receipts without retai
     assert.equal(result.project.sourceProject.recipeVersion, "0.12.0");
     assert.equal(result.project.targetProject.schemaVersion, "2.0.0");
     assert.equal(result.project.targetProject.recipeVersion, "0.3.0");
-    assert.equal(result.project.files.find(({ path }) => path === "pnpm-lock.yaml").sha256, "17988722d44ecb809a7d73d7eb553b33f422596f7089ab9ee04900242260c10f");
+    assert.equal(result.project.files.find(({ path }) => path === "pnpm-lock.yaml").sha256, "9e3c021f192ea11f935286f63f93c74908f2052e1abf754ead740415467307fe");
     assert.ok(result.influencingFingerprints.some(({ path }) => path === "patches/next-eslint-plugin-next.patch"));
   }
   const passes = mode === "candidates" ? ["candidate", "reproduction"] : ["comparison"];
@@ -790,7 +790,7 @@ test("fresh comparison measures stable unaccepted inputs without granting lifecy
   influenced.fingerprint = `sha256:${sha256(file.content)}`;
   const policy = await import(h.verifierUrl);
   const input = { optionalCapabilities: [], influencingFingerprints: prepared.influencingFingerprints,
-    targetLockfileFingerprint: "sha256:17988722d44ecb809a7d73d7eb553b33f422596f7089ab9ee04900242260c10f" };
+    targetLockfileFingerprint: "sha256:9e3c021f192ea11f935286f63f93c74908f2052e1abf754ead740415467307fe" };
   assert.equal(policy.verifyAppTransitionVisualInputRecord(input).ok, false);
   const adapters = { ...h.adapters };
   const result = await h.module.verifyAppTransitionVisuals({ mode: "compare" }, adapters);

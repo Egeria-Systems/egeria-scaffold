@@ -134,14 +134,15 @@ test("persistence target views preserve installed bytes independently of public 
     "apps/web/tests/bindings/application-persistence.test.ts",
     "docs/application-persistence.md",
   ]);
-  for (const path of persistencePaths) {
+  const workspacePath = "pnpm-workspace.yaml";
+  for (const path of [...persistencePaths, workspacePath]) {
     const previous = Buffer.from(archivedFiles.get(path));
     const current = await readFile(new URL(path, fixture));
     assert.deepEqual(Buffer.from(installed.files.find(file => file.path === path).content), previous, path);
     assert.deepEqual(Buffer.from(fresh.files.find(file => file.path === path).content), current, path);
     assert.notDeepEqual(current, previous, path);
   }
-  const sharedFiles = ({ files }) => snapshotBytes(files.filter(file => !persistencePaths.has(file.path)));
+  const sharedFiles = ({ files }) => snapshotBytes(files.filter(({ path }) => path !== workspacePath && !persistencePaths.has(path)));
   assert.deepEqual(sharedFiles(fresh), sharedFiles(installed));
 
   const mappingPath = "apps/web/src/configuration/application-database.ts";
@@ -191,6 +192,34 @@ test("installed persistence requires one eligible canonical mapping declaration"
       assert.equal(createVerifiedProjectSnapshot(candidateProject, candidateState).ok, false);
     });
   }
+});
+
+test("installed rendering binds the workspace policy to its family and recognized lock", async () => {
+  const core = await import("../dist/index.js");
+  const { createVerifiedProjectSnapshot } = await import("../dist/catalog/verified-package-versions.js");
+  const { readArchivedGeneratedFixture } = await import("../../../tests/helpers/installed-fixture-ancestor.mjs");
+  const files = await readArchivedGeneratedFixture("site");
+  const project = assertSuccess(core.parseProjectYaml(Buffer.from(files.get(".egeria/project.yaml")).toString()));
+  const state = JSON.parse(Buffer.from(files.get(".egeria/state.json")).toString());
+  const workspace = state.managedSurfaces.find(s => s.path === "pnpm-workspace.yaml");
+  const lock = state.managedSurfaces.find(s => s.path === "pnpm-lock.yaml");
+  const others = state.managedSurfaces.filter(s => s !== lock && s !== workspace);
+  const select = (...declarations) => createVerifiedProjectSnapshot(project, { ...state, managedSurfaces: [...others, ...declarations] });
+  for (const result of [select(workspace, lock), select(workspace), select(workspace, { ...lock, fingerprint: core.fingerprintFileContent(Buffer.from("verifier-provided lock")) })]) {
+    const snapshot = assertSuccess(result);
+    const reconstructed = assertSuccess(await core.renderSkeleton({ profile: "site", projectName: project.project.name, displayName: project.project.displayName,
+      packageVersions: core.verifiedCapabilityPackageVersions }, snapshot.renderingContext));
+    assert.deepEqual(reconstructed.files.find(f => f.path === workspace.path).content, files.get(workspace.path));
+  }
+  for (const result of [
+    select(lock), select(workspace, workspace, lock), select({ ...workspace, identifier: "other-workspace" }, lock),
+    select({ ...workspace, ownership: "application-owned" }, lock), select({ ...workspace, owner: { kind: "capability", identifier: "analytics" } }, lock),
+    select({ ...workspace, fingerprint: "sha256:" + "0".repeat(64) }, lock), select(workspace, { ...lock, path: "other-lock.yaml" }),
+    select(workspace, { ...lock, fingerprint: "sha256:2091b846f7e5ce238d0095a5aee3d6d5b0eedf0a7b2f111dfb0a4ed06560b9cc" }),
+    select(workspace, { ...lock, fingerprint: "sha256:17988722d44ecb809a7d73d7eb553b33f422596f7089ab9ee04900242260c10f" }),
+    createVerifiedProjectSnapshot(project, { ...state, ejections: [workspace.path] }),
+    createVerifiedProjectSnapshot({ ...project, ejectedAreas: [lock.path] }, state),
+  ]) assert.equal(result.ok, false);
 });
 
 test("installed rendering requires a supported Next fingerprint", async (t) => {
@@ -6411,7 +6440,10 @@ test("rendering context factories preserve positional choices and refuse the ret
   const core = await import("../dist/index.js");
   for (const factory of [core.createGenerationRenderingContext, core.createApplicationEnvironmentRenderingContext]) {
     const defaults = factory();
-    const retained = factory(true, true, false, true, true, true, true, true);
+    const positionalChoices = [true, true, false, true, true, true, true, true];
+    const retained = factory(...positionalChoices);
+    assert.equal(Object.hasOwn(retained, "retainDependencyPolicy"), false);
+    assert.deepEqual(factory(...positionalChoices, true), retained);
     assert.equal(retained.catalogSnapshot.deploymentCloudflare, "0.10.0");
     for (const choice of ["retainAppFoundation", "retainAnalyticsConsent", "retainSections", "retainPublicContentRouting", "retainPersistenceTarget"]) {
       assert.equal(retained[choice], true, choice);
@@ -6586,8 +6618,9 @@ test("security dependency policy shares exact reviewed patches with environment 
     assert.equal(policy.overrides["brace-expansion@>=1.0.0 <1.1.21"], "1.1.21");
     assert.equal(policy.overrides["brace-expansion@>=2.0.0 <2.1.7"], "2.1.7");
     assert.equal(policy.overrides["brace-expansion@>=5.0.0 <5.0.12"], "5.0.12");
-    assert.equal(policy.overrides["@node-minify/core@9.0.2>glob"], "14.0.3");
-    assert.equal(policy.overrides["@opennextjs/cloudflare@1.20.12>glob"], "14.0.3");
+    assert.equal(policy.overrides["eslint@9.39.5>cross-spawn"], "7.1.0");
+    assert.equal(policy.overrides["@node-minify/core@9.0.2>glob"], "14.0.6");
+    assert.equal(policy.overrides["@opennextjs/cloudflare@1.20.12>glob"], "14.0.6");
     assert.equal(policy.overrides["minimatch@>=7.0.0 <11.0.4"], "11.0.4");
     assert.deepEqual(policy, parseGeneratedYaml(candidate.files, "pnpm-workspace.yaml"));
     assert.equal(policy.minimumReleaseAge, 1440);
