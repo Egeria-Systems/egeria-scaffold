@@ -10,22 +10,28 @@ export { createRecipeLockfileUrl, currentNextVersion, supportedRecipeLockfileVer
 
 export type RecipeLockfileIdentity = Readonly<{ originProfile: string; recipeVersion: string }>;
 
+export const globModuleEntriesPatch = {
+  identifier: "builder-glob-module-entries-patch",
+  path: "patches/glob-unbundled-entries.patch",
+  fingerprint: "sha256:d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca",
+} as const;
+
 // Installed state can be reconstructed from controls before reading any package files.
 const dependencyPolicies = [
   { family: "app-0.2.7-persistence",
-    current: { workspace: "sha256:15bded2fcb354cde2e92283b1e9e8f10389c2eca7dd0e55dc214ae463766598a", lock: "sha256:71c5c5f9f896cefda601152510b7f7bf29abe4f0c8ed0bd5856f10258ff0f3ec" },
+    current: { workspace: "sha256:85c132dcc638822c79ba90da6f85e2352773582ed2fdd21aaa90fe4702290445", lock: "sha256:ac963ac90d5735a09ddf038ef30b32622e9b5ea0c2593d7122aaccb7ff430590" },
     retained: { workspace: "sha256:bce2f25a339e28fdc6ec7d248318ff2b1273a338e23134d760bc67852f23180d", lock: "sha256:e70b7ad107c93d245c32f9f2c7f8424fd1c4a35a2c146679c55f30cc0c977830" } },
   { family: "app-0.3.0",
-    current: { workspace: "sha256:7c5d4b833da51b1504738b16e40a5ce4ce6ffabd6e1ade748e398bd634126910", lock: "sha256:9e3c021f192ea11f935286f63f93c74908f2052e1abf754ead740415467307fe" },
+    current: { workspace: "sha256:d2d778675e50a17d6aab90faaa70bd0fa761f71e87a3ecb0df019707685d5e41", lock: "sha256:f4d6328477b11be1cfb1cd1656d7f9751ffe274e272af1a7b11f2a0639d1f523" },
     retained: { workspace: "sha256:559a5acf71f6950c2ca20e759c54b04f93afb80c3f5a03a6448ad0f73c3dff1d", lock: "sha256:17988722d44ecb809a7d73d7eb553b33f422596f7089ab9ee04900242260c10f" } },
   { family: "portfolio-0.11.7-foundation",
-    current: { workspace: "sha256:6c4d1ad7ebb1adeaf231e41a008e233b78282910c568ec3498173b4d71fbf69e", lock: "sha256:4e2075df0cc1c42112ffd3a13b6824a3b1263fe083110ef38ee672a0d1157bde" },
+    current: { workspace: "sha256:1a3a102b7a7d57f608c6701c4c04756e8d90c15b894d049ee6171d6d712719ab", lock: "sha256:aca4fe7bd9bc1aed36bde16dbc42d6ffb90fbe374c54f20f81f6bf962f27f9db" },
     retained: { workspace: "sha256:5e0c092b271e3322a583c6a9ce037e8f6943c9719e0658ce8bb8e7bae10d4984", lock: "sha256:526c473aa0bac20c39435216ceac88b6daca911367ac16a9a13dd1ad53fc3070" } },
   { family: "portfolio-0.12.0",
-    current: { workspace: "sha256:9122cd27691be0b2ab718658dfad9bbcb4b86d257177c679ee1001b720dfa23c", lock: "sha256:c8d1ec8f58818aff11ac4bf7919b47198b1944c942cc0371b26d4263dc205e23" },
+    current: { workspace: "sha256:e36c15b376ab2005b3096e8634f5f8aafd42c37ead7a4daab0f7b977ee738e71", lock: "sha256:62ee6194af2e1acfab68880ec6c3af15fa207bb99bb427d74aa44b6d8afce9c8" },
     retained: { workspace: "sha256:a91e1b66e04605fff44dc168eddd60cab2027adf6218ef89e29fbde892b022da", lock: "sha256:e46a83d2b2fcd45b1368965cc02694cd60d1d9000283341e884287a9df4f3597" } },
   { family: "site-0.13.0",
-    current: { workspace: "sha256:d57bf94ea198f32e6c547352e318685a84a33674c91a4d9a23c49c861e39c2b4", lock: "sha256:2091b846f7e5ce238d0095a5aee3d6d5b0eedf0a7b2f111dfb0a4ed06560b9cc" },
+    current: { workspace: "sha256:a5721a990945f9da970a4c94c8c2868a6733ecc8a7a6e827466047050c03eace", lock: "sha256:9101b5aa2424c605478b5a986c2456a18e271c3c6f890c0b7400bcd3d050950a" },
     retained: { workspace: "sha256:25f93c3fceeaa13d129748db36f171706ee5ceef5c55a1e529ffcff762057c6b", lock: "sha256:041c4684a58db5b9e12753ce9f132fd02623cd0d8c87fc6d9a27b9d18a35a6ae" } },
 ] as const;
 
@@ -65,6 +71,8 @@ export function installedRecipeLockfileVersion(state: InstalledState): RecipeLoc
   // Read-only render state can precede the lock. A verifier may also have supplied a custom lock.
   if (!policy || (lock !== undefined && lock !== policy.lock && dependencyPolicies.some(row =>
     row.current.lock === lock || row.retained.lock === lock))) return undefined;
+  const patch = managedFile(state, globModuleEntriesPatch.identifier, globModuleEntriesPatch.path);
+  if (patch !== (policy.retained ? undefined : globModuleEntriesPatch.fingerprint)) return undefined;
   return recipeLockfileVersion(key, policy.retained);
 }
 

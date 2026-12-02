@@ -142,7 +142,12 @@ test("persistence target views preserve installed bytes independently of public 
     assert.deepEqual(Buffer.from(fresh.files.find(file => file.path === path).content), current, path);
     assert.notDeepEqual(current, previous, path);
   }
-  const sharedFiles = ({ files }) => snapshotBytes(files.filter(({ path }) => path !== workspacePath && !persistencePaths.has(path)));
+  const globPatch = "patches/glob-unbundled-entries.patch";
+  assert.equal(installed.files.some(file => file.path === globPatch), false);
+  assert.equal(createHash("sha256").update(fresh.files.find(file => file.path === globPatch).content).digest("hex"),
+    "d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca");
+  const sharedFiles = ({ files }) => snapshotBytes(files.filter(({ path }) =>
+    path !== workspacePath && path !== globPatch && !persistencePaths.has(path)));
   assert.deepEqual(sharedFiles(fresh), sharedFiles(installed));
 
   const mappingPath = "apps/web/src/configuration/application-database.ts";
@@ -215,11 +220,41 @@ test("installed rendering binds the workspace policy to its family and recognize
     select(lock), select(workspace, workspace, lock), select({ ...workspace, identifier: "other-workspace" }, lock),
     select({ ...workspace, ownership: "application-owned" }, lock), select({ ...workspace, owner: { kind: "capability", identifier: "analytics" } }, lock),
     select({ ...workspace, fingerprint: "sha256:" + "0".repeat(64) }, lock), select(workspace, { ...lock, path: "other-lock.yaml" }),
-    select(workspace, { ...lock, fingerprint: "sha256:2091b846f7e5ce238d0095a5aee3d6d5b0eedf0a7b2f111dfb0a4ed06560b9cc" }),
+    select(workspace, { ...lock, fingerprint: "sha256:9101b5aa2424c605478b5a986c2456a18e271c3c6f890c0b7400bcd3d050950a" }),
     select(workspace, { ...lock, fingerprint: "sha256:17988722d44ecb809a7d73d7eb553b33f422596f7089ab9ee04900242260c10f" }),
     createVerifiedProjectSnapshot(project, { ...state, ejections: [workspace.path] }),
     createVerifiedProjectSnapshot({ ...project, ejectedAreas: [lock.path] }, state),
   ]) assert.equal(result.ok, false);
+});
+
+test("installed dependency views bind the current managed glob patch to its workspace", async () => {
+  const core = await import("../dist/index.js");
+  const { createVerifiedProjectSnapshot } = await import("../dist/catalog/verified-package-versions.js");
+  const request = { profile: "site", projectName: "installed-patch", displayName: "Installed Patch",
+    packageVersions: core.verifiedCapabilityPackageVersions };
+  const path = "patches/glob-unbundled-entries.patch";
+  const expected = {
+    identifier: "builder-glob-module-entries-patch", path, owner: { kind: "builder-kernel" }, ownership: "managed",
+    fingerprintTarget: { kind: "file" }, mergeStrategy: "replace-file", fingerprint: "sha256:d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca",
+  };
+  const current = assertSuccess(await core.renderSkeleton(request));
+  const state = renderingState(core, current);
+  const neighbors = state.managedSurfaces.filter(surface => surface.path !== path);
+  assert.deepEqual(state.managedSurfaces.filter(surface => surface.path === path), [expected]);
+  assert.equal(createVerifiedProjectSnapshot(current.project, state).ok, true);
+  for (const declarations of [
+    [], [expected, expected], [{ ...expected, identifier: "another-patch" }], [{ ...expected, path: "other.patch" }],
+    [{ ...expected, fingerprint: core.fingerprintFileContent(Buffer.from("changed patch")) }],
+    [{ ...expected, owner: { kind: "capability", identifier: "analytics" } }], [{ ...expected, ownership: "application-owned" }],
+  ]) assert.equal(createVerifiedProjectSnapshot(current.project, { ...state, managedSurfaces: [...neighbors, ...declarations] }).ok, false);
+  assert.equal(createVerifiedProjectSnapshot({ ...current.project, ejectedAreas: [path] }, state).ok, false);
+  assert.equal(createVerifiedProjectSnapshot(current.project, { ...state, ejections: [path] }).ok, false);
+  const archived = assertSuccess(await core.renderSkeleton(request, { ...core.createApplicationEnvironmentRenderingContext(), retainDependencyPolicy: true }));
+  const archivedState = renderingState(core, archived);
+  assert.equal(archived.files.some(file => file.path === path), false);
+  assert.equal(archivedState.managedSurfaces.some(surface => surface.path === path), false);
+  assert.equal(createVerifiedProjectSnapshot(archived.project, archivedState).ok, true);
+  assert.equal(createVerifiedProjectSnapshot(archived.project, { ...archivedState, managedSurfaces: [...archivedState.managedSurfaces, expected] }).ok, false);
 });
 
 test("installed rendering requires a supported Next fingerprint", async (t) => {
@@ -494,6 +529,7 @@ const portfolioPaths = [
   "apps/web/vitest.config.ts",
   "apps/web/wrangler.jsonc",
   "package.json",
+  "patches/glob-unbundled-entries.patch",
   "patches/next-eslint-plugin-next.patch",
   "pnpm-workspace.yaml",
   "apps/web/.dev.vars.example",
@@ -590,6 +626,7 @@ const sitePaths = [
   "apps/web/vitest.config.ts",
   "apps/web/wrangler.jsonc",
   "package.json",
+  "patches/glob-unbundled-entries.patch",
   "patches/next-eslint-plugin-next.patch",
   "pnpm-workspace.yaml",
   "apps/web/.dev.vars.example",
@@ -5785,8 +5822,8 @@ test("profiles remain narrow and exclude later capabilities and surfaces", async
 test("ownership descriptors cover every generated surface without overlap", async () => {
   const renderSkeleton = await loadRenderSkeleton();
   for (const [profile, expectedCount] of [
-    ["portfolio", 133],
-    ["site", 149],
+    ["portfolio", 134],
+    ["site", 150],
   ]) {
     const rendered = assertSuccess(
       await renderSkeleton({
@@ -5933,7 +5970,7 @@ test("ownership descriptors cover every generated surface without overlap", asyn
       packageVersions,
     }),
   );
-  assert.equal(selected.surfaces.length, 142);
+  assert.equal(selected.surfaces.length, 143);
   assert.deepEqual(
     selected.surfaces
       .filter(
@@ -6621,7 +6658,9 @@ test("security dependency policy shares exact reviewed patches with environment 
     assert.equal(policy.overrides["eslint@9.39.5>cross-spawn"], "7.1.0");
     assert.equal(policy.overrides["@node-minify/core@9.0.2>glob"], "14.0.6");
     assert.equal(policy.overrides["@opennextjs/cloudflare@1.20.12>glob"], "14.0.6");
-    assert.equal(policy.overrides["minimatch@>=7.0.0 <11.0.4"], "11.0.4");
+    assert.equal(policy.overrides["minimatch@>=7.0.0 <11.0.8"], "11.0.8");
+    assert.equal(policy.overrides["miniflare@5.20261006.0-alpha>ws"], "8.23.0");
+    assert.equal(policy.overrides["terser@>=5.0.0 <5.51.3"], "5.51.3");
     assert.deepEqual(policy, parseGeneratedYaml(candidate.files, "pnpm-workspace.yaml"));
     assert.equal(policy.minimumReleaseAge, 1440);
     assert.equal(policy.resolutionMode, "time-based");
@@ -7105,7 +7144,7 @@ test("current generation owns literal lint patches across foundation and persist
       const plugin = `@next/eslint-plugin-next@${profile === "portfolio" ? "16.3.0" : "16.3.3"}`;
       const policy = parseGeneratedYaml(rendered.files, "pnpm-workspace.yaml");
       assert.equal(policy.overrides[`${plugin}>fast-glob`], "-");
-      assert.deepEqual(policy.patchedDependencies, { [plugin]: patchPath });
+      assert.deepEqual(policy.patchedDependencies, { [plugin]: patchPath, "glob@14.0.6": "patches/glob-unbundled-entries.patch" });
       const ownedPatch = rendered.surfaces.find(({ path }) => path === patchPath);
       assert.equal(ownedPatch.ownership, "managed");
       assert.deepEqual(ownedPatch.owner, { kind: "builder-kernel" });

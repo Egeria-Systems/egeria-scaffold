@@ -12,6 +12,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 import { parseProjectYaml, serializeProjectYaml } from "../../packages/builder-core/dist/index.js";
+import { verifyAppTransitionVisualInputRecord } from "../../packages/builder-core/dist/lifecycle/app-profile-transition.js";
 import { createSyntheticAppTransitionAdmission } from "../helpers/synthetic-app-transition-admission.mjs";
 
 const producer = new URL("../../scripts/verify-app-transition-visuals.mjs", import.meta.url);
@@ -421,8 +422,15 @@ test(`${preparation} visual ${mode} preserve captures and receipts without retai
     assert.equal(result.project.sourceProject.recipeVersion, "0.12.0");
     assert.equal(result.project.targetProject.schemaVersion, "2.0.0");
     assert.equal(result.project.targetProject.recipeVersion, "0.3.0");
-    assert.equal(result.project.files.find(({ path }) => path === "pnpm-lock.yaml").sha256, "9e3c021f192ea11f935286f63f93c74908f2052e1abf754ead740415467307fe");
+    assert.equal(result.project.files.find(({ path }) => path === "pnpm-lock.yaml").sha256, "f4d6328477b11be1cfb1cd1656d7f9751ffe274e272af1a7b11f2a0639d1f523");
     assert.ok(result.influencingFingerprints.some(({ path }) => path === "patches/next-eslint-plugin-next.patch"));
+    const globPatch = "patches/glob-unbundled-entries.patch";
+    assert.deepEqual(result.project.files.filter(file => file.path === globPatch), [
+      { path: globPatch, sha256: "d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca" },
+    ]);
+    assert.deepEqual(result.influencingFingerprints.filter(entry => entry.path === globPatch), [
+      { path: globPatch, fingerprint: "sha256:d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca" },
+    ]);
   }
   const passes = mode === "candidates" ? ["candidate", "reproduction"] : ["comparison"];
   assert.equal(commands.filter(({ arguments: args }) => args.includes("test:visual")).length, passes.length);
@@ -783,14 +791,23 @@ test("fresh comparison measures stable unaccepted inputs without granting lifecy
   const sourcePath = "packages/builder-core/templates/common/apps/web/app/globals.css";
   await writeFile(join(h.root, sourcePath), Buffer.concat([await readFile(join(h.root, sourcePath)), Buffer.from("\n/* fresh measurement source */\n")]));
   const prepared = h.preparedProjects.get("none");
+  const targetLockfileFingerprint = "sha256:" + sha256(prepared.files.find(file => file.path === "pnpm-lock.yaml").content);
+  assert.equal(targetLockfileFingerprint, "sha256:f4d6328477b11be1cfb1cd1656d7f9751ffe274e272af1a7b11f2a0639d1f523");
+  const patchPath = "patches/glob-unbundled-entries.patch";
+  const patchFingerprint = "sha256:" + sha256(prepared.files.find(file => file.path === patchPath).content);
+  assert.equal(patchFingerprint, "sha256:d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca");
+  assert.deepEqual(prepared.influencingFingerprints.filter(entry => entry.path === patchPath), [
+    { path: patchPath, fingerprint: patchFingerprint },
+  ]);
+  const policy = await import(h.verifierUrl);
+  const input = { optionalCapabilities: [], influencingFingerprints: prepared.influencingFingerprints, targetLockfileFingerprint };
+  assert.equal(verifyAppTransitionVisualInputRecord(input).ok, false);
+  assert.equal(policy.verifyAppTransitionVisualInputRecord(input).ok, true);
   const influenced = prepared.influencingFingerprints.find(entry => prepared.files.some(file => file.path === entry.path));
   assert.ok(influenced);
   const file = prepared.files.find(file => file.path === influenced.path);
   file.content = Buffer.concat([file.content, Buffer.from("\n")]);
   influenced.fingerprint = `sha256:${sha256(file.content)}`;
-  const policy = await import(h.verifierUrl);
-  const input = { optionalCapabilities: [], influencingFingerprints: prepared.influencingFingerprints,
-    targetLockfileFingerprint: "sha256:9e3c021f192ea11f935286f63f93c74908f2052e1abf754ead740415467307fe" };
   assert.equal(policy.verifyAppTransitionVisualInputRecord(input).ok, false);
   const adapters = { ...h.adapters };
   const result = await h.module.verifyAppTransitionVisuals({ mode: "compare" }, adapters);

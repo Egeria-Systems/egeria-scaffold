@@ -4,7 +4,7 @@ import { projectConfigurationSchema, type ProjectConfiguration } from "../contra
 import type { ValidationResult } from "../contracts/result.js";
 import { installedStateSchema, type InstalledState } from "../contracts/state.js";
 import type { ApplicationEnvironmentRenderingContext } from "../generation/render-skeleton.js";
-import { declaresCurrentNext, hasCurrentNextFingerprint, installedRecipeLockfileVersion, parsePackageManifest } from "../generation/recipe-lockfiles.js";
+import { declaresCurrentNext, globModuleEntriesPatch, hasCurrentNextFingerprint, installedRecipeLockfileVersion, parsePackageManifest } from "../generation/recipe-lockfiles.js";
 import { usesRetainedDependencies } from "../generation/recipe-lockfile-versions.js";
 import { analyticsConsentTemplates, retainedSectionTemplates, type AnalyticsConsentView } from "../generation/template-catalog.js";
 import { createApplicationEnvironmentProfileRecipes } from "../profiles/profile-recipes.js";
@@ -185,7 +185,8 @@ export function createVerifiedProjectSnapshot(
   if (!hasCurrentNextFingerprint(stateValue)) return invalidProjectSnapshot();
   const lockfileVersion = installedRecipeLockfileVersion(stateValue);
   if (lockfileVersion === undefined || projectValue.ejectedAreas.includes("pnpm-workspace.yaml") ||
-      projectValue.ejectedAreas.includes("pnpm-lock.yaml")) return invalidProjectSnapshot();
+      projectValue.ejectedAreas.includes("pnpm-lock.yaml") ||
+      (!usesRetainedDependencies(lockfileVersion) && projectValue.ejectedAreas.includes(globModuleEntriesPatch.path))) return invalidProjectSnapshot();
   const consentView = installedAnalyticsConsentView(projectValue, stateValue);
   if (consentView === undefined) return invalidProjectSnapshot();
   const persistence = projectValue.selectedCapabilities.includes("application-persistence");

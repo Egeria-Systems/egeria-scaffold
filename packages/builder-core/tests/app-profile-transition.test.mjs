@@ -736,6 +736,7 @@ test("current preparation fingerprints and canonical admission protect exact bas
   const appLockfiles = new URL("../lockfiles/web-recipe-app-0.3.0-next-16.4.5/", import.meta.url);
   const targetLockfileFingerprint = core.fingerprintFileContent(await readFile(new URL("pnpm-lock.yaml", appLockfiles)));
   const retainedTargetLockfileFingerprint = core.fingerprintFileContent(await readFile(new URL("pnpm-lock.glob-14.0.3-cross-spawn-7.0.6.yaml", appLockfiles)));
+  assert.equal(targetLockfileFingerprint, "sha256:f4d6328477b11be1cfb1cd1656d7f9751ffe274e272af1a7b11f2a0639d1f523");
   assert.notEqual(targetLockfileFingerprint, retainedTargetLockfileFingerprint);
   for (let subset = 0; subset < 8; subset++) {
     const request = {
@@ -776,8 +777,13 @@ test("current preparation fingerprints and canonical admission protect exact bas
     assert.deepEqual(priorDependencyFingerprints.map(({ path }) => path), sessionFingerprints.map(({ path }) => path));
     assert.deepEqual(priorDependencyFingerprints.filter((entry, i) => entry.fingerprint !== sessionFingerprints[i].fingerprint).map(entry => entry.path),
       subset & 4 ? ["apps/web/src/integrations/analytics/analytics-runtime.ts"] : []);
-    assert.deepEqual(currentFingerprints.map(({ path }) => path), priorDependencyFingerprints.map(({ path }) => path));
-    assert.deepEqual(currentFingerprints.filter((entry, i) => entry.fingerprint !== priorDependencyFingerprints[i].fingerprint).map(entry => entry.path),
+    const globPatch = "patches/glob-unbundled-entries.patch";
+    assert.deepEqual(currentFingerprints.filter(entry => entry.path === globPatch), [
+      { path: globPatch, fingerprint: "sha256:d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca" },
+    ]);
+    const sharedFingerprints = currentFingerprints.filter(entry => entry.path !== globPatch);
+    assert.deepEqual(sharedFingerprints.map(entry => entry.path), priorDependencyFingerprints.map(entry => entry.path));
+    assert.deepEqual(sharedFingerprints.filter((entry, i) => entry.fingerprint !== priorDependencyFingerprints[i].fingerprint).map(entry => entry.path),
       ["pnpm-workspace.yaml"]);
     const identity = { optionalCapabilities, influencingFingerprints: currentFingerprints, targetLockfileFingerprint };
     const retainedIdentity = { optionalCapabilities, influencingFingerprints: priorFingerprints, targetLockfileFingerprint: retainedTargetLockfileFingerprint };

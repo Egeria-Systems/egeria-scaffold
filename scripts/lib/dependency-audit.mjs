@@ -67,58 +67,58 @@ const knownGraphs = [
     }
   },
   {
-    "id": "portfolio-glob-14.0.6-cross-spawn-7.1.0",
-    "lockSha256": "c8d1ec8f58818aff11ac4bf7919b47198b1944c942cc0371b26d4263dc205e23",
-    "workspacePolicySha256": "9122cd27691be0b2ab718658dfad9bbcb4b86d257177c679ee1001b720dfa23c",
+    "id": "portfolio-minimatch-11.0.8-ws-8.23.0-terser-5.51.3",
+    "lockSha256": "62ee6194af2e1acfab68880ec6c3af15fa207bb99bb427d74aa44b6d8afce9c8",
+    "workspacePolicySha256": "e36c15b376ab2005b3096e8634f5f8aafd42c37ead7a4daab0f7b977ee738e71",
     "dependencyCounts": {
       "dependencies": 321,
-      "devDependencies": 455,
+      "devDependencies": 452,
       "optionalDependencies": 180,
-      "totalDependencies": 878
+      "totalDependencies": 875
     }
   },
   {
-    "id": "site-glob-14.0.6-cross-spawn-7.1.0",
-    "lockSha256": "2091b846f7e5ce238d0095a5aee3d6d5b0eedf0a7b2f111dfb0a4ed06560b9cc",
-    "workspacePolicySha256": "d57bf94ea198f32e6c547352e318685a84a33674c91a4d9a23c49c861e39c2b4",
+    "id": "site-minimatch-11.0.8-ws-8.23.0-terser-5.51.3",
+    "lockSha256": "9101b5aa2424c605478b5a986c2456a18e271c3c6f890c0b7400bcd3d050950a",
+    "workspacePolicySha256": "a5721a990945f9da970a4c94c8c2868a6733ecc8a7a6e827466047050c03eace",
     "dependencyCounts": {
       "dependencies": 321,
-      "devDependencies": 455,
+      "devDependencies": 452,
       "optionalDependencies": 180,
-      "totalDependencies": 878
+      "totalDependencies": 875
     }
   },
   {
-    "id": "app-glob-14.0.6-cross-spawn-7.1.0",
-    "lockSha256": "9e3c021f192ea11f935286f63f93c74908f2052e1abf754ead740415467307fe",
-    "workspacePolicySha256": "7c5d4b833da51b1504738b16e40a5ce4ce6ffabd6e1ade748e398bd634126910",
+    "id": "app-minimatch-11.0.8-ws-8.23.0-terser-5.51.3",
+    "lockSha256": "f4d6328477b11be1cfb1cd1656d7f9751ffe274e272af1a7b11f2a0639d1f523",
+    "workspacePolicySha256": "d2d778675e50a17d6aab90faaa70bd0fa761f71e87a3ecb0df019707685d5e41",
     "dependencyCounts": {
       "dependencies": 325,
-      "devDependencies": 455,
+      "devDependencies": 452,
       "optionalDependencies": 188,
-      "totalDependencies": 890
+      "totalDependencies": 887
     }
   },
   {
-    "id": "portfolio-email-glob-14.0.6-cross-spawn-7.1.0",
-    "lockSha256": "4e2075df0cc1c42112ffd3a13b6824a3b1263fe083110ef38ee672a0d1157bde",
-    "workspacePolicySha256": "6c4d1ad7ebb1adeaf231e41a008e233b78282910c568ec3498173b4d71fbf69e",
+    "id": "portfolio-email-minimatch-11.0.8-ws-8.23.0-terser-5.51.3",
+    "lockSha256": "aca4fe7bd9bc1aed36bde16dbc42d6ffb90fbe374c54f20f81f6bf962f27f9db",
+    "workspacePolicySha256": "1a3a102b7a7d57f608c6701c4c04756e8d90c15b894d049ee6171d6d712719ab",
     "dependencyCounts": {
       "dependencies": 325,
-      "devDependencies": 455,
+      "devDependencies": 452,
       "optionalDependencies": 188,
-      "totalDependencies": 890
+      "totalDependencies": 887
     }
   },
   {
-    "id": "app-persistence-glob-14.0.6-cross-spawn-7.1.0",
-    "lockSha256": "71c5c5f9f896cefda601152510b7f7bf29abe4f0c8ed0bd5856f10258ff0f3ec",
-    "workspacePolicySha256": "15bded2fcb354cde2e92283b1e9e8f10389c2eca7dd0e55dc214ae463766598a",
+    "id": "app-persistence-minimatch-11.0.8-ws-8.23.0-terser-5.51.3",
+    "lockSha256": "ac963ac90d5735a09ddf038ef30b32622e9b5ea0c2593d7122aaccb7ff430590",
+    "workspacePolicySha256": "85c132dcc638822c79ba90da6f85e2352773582ed2fdd21aaa90fe4702290445",
     "dependencyCounts": {
       "dependencies": 326,
-      "devDependencies": 487,
+      "devDependencies": 484,
       "optionalDependencies": 213,
-      "totalDependencies": 923
+      "totalDependencies": 920
     }
   }
 ];

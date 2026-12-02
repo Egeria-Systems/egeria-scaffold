@@ -87,12 +87,15 @@ async function priorConsentFixture(testContext, identifier) {
   const root = await mkdtemp(join(tmpdir(), "egeria-installed-consent-"));
   testContext.after(() => rm(root, { recursive: true, force: true }));
   await cp(original, root, { recursive: true });
+  const currentPatch = "patches/glob-unbundled-entries.patch";
+  await rm(join(root, currentPatch));
   const dirents = await readdir(root, { recursive: true, withFileTypes: true });
   const paths = dirents.filter(entry => entry.isFile()).map(entry => relative(root, join(entry.parentPath, entry.name)).split(sep).join("/")).sort();
   const files = new Map(await Promise.all(paths.map(async path => [path, await readFile(join(root, path))])));
   const restored = await withPriorConsentSession(files);
   const archived = await readArchivedGeneratedFixture(identifier);
   const state = JSON.parse(Buffer.from(restored.get(statePath)).toString());
+  state.managedSurfaces = state.managedSurfaces.filter(surface => surface.path !== currentPatch);
   const dependencyPaths = ["pnpm-workspace.yaml", "pnpm-lock.yaml"];
   for (const path of dependencyPaths) {
     const content = archived.get(path);

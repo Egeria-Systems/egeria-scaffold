@@ -722,9 +722,19 @@ test("public portfolio and site projects install, build, audit, and infer", asyn
       );
       assert.equal(
         generated.state.managedSurfaces.length,
-        profile === "portfolio" ? 134 : 150,
+        profile === "portfolio" ? 137 : 153,
       );
 
+      const patchPath = "patches/glob-unbundled-entries.patch";
+      const patchFingerprint = "sha256:d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca";
+      const patchStat = await lstat(join(destination, patchPath));
+      assert.equal(patchStat.isFile(), true);
+      assert.equal(patchStat.mode & 0o111, 0);
+      assert.equal("sha256:" + createHash("sha256").update(await readFile(join(destination, patchPath))).digest("hex"), patchFingerprint);
+      assert.deepEqual(generated.state.managedSurfaces.filter(surface => surface.path === patchPath), [{
+        identifier: "builder-glob-module-entries-patch", path: patchPath, owner: { kind: "builder-kernel" }, ownership: "managed",
+        fingerprintTarget: { kind: "file" }, mergeStrategy: "replace-file", fingerprint: patchFingerprint,
+      }]);
       const lockfile = await readFile(join(destination, "pnpm-lock.yaml"));
       const lockfileText = lockfile.toString("utf8");
       for (const expectedPackage of packages) {

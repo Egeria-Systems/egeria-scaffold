@@ -2,6 +2,7 @@ import { applicationEnvironmentRecipeVersions } from "../contracts/profile.js";
 import { backgroundJobFiles } from "../catalog/capability-catalog.js";
 import type { ContractIssue, ValidationResult } from "../contracts/result.js";
 import type { ProfileIdentifier } from "../contracts/profile.js";
+import { globModuleEntriesPatch } from "./recipe-lockfiles.js";
 import { deriveTemplateDestination } from "./render-template.js";
 
 export type TemplateCatalogEntry = Readonly<{
@@ -441,6 +442,11 @@ export function createTemplateCatalog(
   const app = profile === "app";
   const productionSite = app || profile === "site";
   const sources = [
+    ...(retainDependencyPolicy ? [] : [{
+      source: "common/dependency-security/" + globModuleEntriesPatch.path,
+      destinationSource: "common/" + globModuleEntriesPatch.path,
+      contentKind: "text" as const,
+    }]),
     {
       source: "common/literal-lint-roots/patches/next-eslint-plugin-next.patch",
       destinationSource: "common/patches/next-eslint-plugin-next.patch",

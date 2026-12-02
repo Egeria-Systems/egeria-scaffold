@@ -12,7 +12,7 @@ import {
   type CapabilityPackageVersions,
 } from "../catalog/capability-catalog.js";
 import { createGenerationRenderingContext, isApplicationEnvironmentRenderingContext } from "../catalog/verified-package-versions.js";
-import { currentNextVersion } from "./recipe-lockfiles.js";
+import { currentNextVersion, globModuleEntriesPatch } from "./recipe-lockfiles.js";
 import { backgroundJobDeliveryVersions, type ManagedSurfaceDescriptor } from "../contracts/capability.js";
 import {
   type ProjectConfiguration,
@@ -225,6 +225,7 @@ function enrichApplicationManifest(
   profile: ProfileIdentifier,
   persistence: boolean,
   foundation: boolean,
+  includeGlobPatch: boolean,
 ): ValidationResult<readonly GeneratedFile[]> {
   const manifestIndex = files.findIndex(
     ({ path }) => path === "apps/web/package.json",
@@ -319,6 +320,7 @@ function enrichApplicationManifest(
         const plugin = `@next/eslint-plugin-next@${profile === "portfolio" ? "16.3.0" : "16.3.3"}`;
         workspaceSource = workspaceSource.replace("overrides:\n", `overrides:\n  "${plugin}>fast-glob": "-"\n`);
         workspaceSource += `\npatchedDependencies:\n  "${plugin}": "patches/next-eslint-plugin-next.patch"\n`;
+        if (includeGlobPatch) workspaceSource += `  "glob@14.0.6": "${globModuleEntriesPatch.path}"\n`;
       }
       {
         workspaceSource = workspaceSource.replace("minimumReleaseAgeExclude:\n", 'minimumReleaseAgeExclude:\n  - "vite@8.2.4"\n');
@@ -360,8 +362,9 @@ function createPackageSurface(
   );
 }
 
-function createBuilderSurfaces(): readonly ManagedSurfaceDescriptor[] {
+function createBuilderSurfaces(includeGlobPatch: boolean): readonly ManagedSurfaceDescriptor[] {
   return [
+    ...(includeGlobPatch ? [createFileSurface(globModuleEntriesPatch.identifier, globModuleEntriesPatch.path, "managed")] : []),
     createFileSurface("builder-literal-lint-roots-patch", "patches/next-eslint-plugin-next.patch", "managed"),
     ...[
       createFileSurface("builder-application-environment-guide", "docs/environments.md", "application-owned"),
@@ -460,10 +463,11 @@ function createBuilderSurfaces(): readonly ManagedSurfaceDescriptor[] {
 
 function createDesiredSurfaces(
   resolved: ResolvedCapabilities,
+  includeGlobPatch: boolean,
 ): readonly ManagedSurfaceDescriptor[] {
   return [
     ...resolved.capabilities.flatMap(({ managedSurfaces }) => managedSurfaces),
-    ...createBuilderSurfaces(),
+    ...createBuilderSurfaces(includeGlobPatch),
   ].sort((left, right) => compareText(left.identifier, right.identifier));
 }
 
@@ -744,12 +748,14 @@ export async function renderSkeleton(
       { path: "apps/web/.dev.vars.example", content: encoder.encode("APPLICATION_ENVIRONMENT=development\nBETTER_STACK_INGESTING_HOST=\nBETTER_STACK_SOURCE_TOKEN=\n" + (request.transactionalEmailResend === true ? "RESEND_API_KEY=\nTRANSACTIONAL_EMAIL_FROM=\nTRANSACTIONAL_EMAIL_DOMAIN=\nTRANSACTIONAL_EMAIL_ALLOWED_RECIPIENTS=\n" : "")) },
     );
   }
+  const includeGlobPatch = renderingContext.retainDependencyPolicy !== true;
   const manifestResult = enrichApplicationManifest(
     files,
     packageVersions,
     projectResult.value.originProfile,
     request.applicationPersistence === true,
     resolutionResult.value.capabilities.some(({ identifier }) => identifier === "app-foundation"),
+    includeGlobPatch,
   );
   if (!manifestResult.ok) {
     return manifestResult;
@@ -758,7 +764,7 @@ export async function renderSkeleton(
   const sortedFiles = [...manifestResult.value].sort((left, right) =>
     compareText(left.path, right.path),
   );
-  const surfaces = createDesiredSurfaces(resolutionResult.value);
+  const surfaces = createDesiredSurfaces(resolutionResult.value, includeGlobPatch);
   const materialization = materializeInstalledSurfaces({
     files: new Map(sortedFiles.map(({ path, content }) => [path, content])),
     surfaces,
