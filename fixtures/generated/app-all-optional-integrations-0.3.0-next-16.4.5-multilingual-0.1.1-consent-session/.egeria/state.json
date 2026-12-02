@@ -317,7 +317,7 @@
       "path": "apps/web/tests/unit/analytics-provider-contract.test.ts"
     },
     {
-      "fingerprint": "sha256:5db6ad93aad3d7cc8763277d1ca1c23befce142f3f0728acfb8d30f0c7b25331",
+      "fingerprint": "sha256:269223bdd18e103e57ff49a3f6dcd5b8a5c33da26ca6c722646cd2251c290ad3",
       "fingerprintTarget": {
         "kind": "file"
       },
@@ -331,7 +331,7 @@
       "path": "apps/web/src/integrations/analytics/analytics-runtime.ts"
     },
     {
-      "fingerprint": "sha256:ac5fd1dc2bc61556e9482d2b8659f4224cb255147679fb1030a947362276dafd",
+      "fingerprint": "sha256:d9f8fed9f9072007a61fd40142bcf9db183b68e664f6993ca20c003faaa0cbca",
       "fingerprintTarget": {
         "kind": "file"
       },

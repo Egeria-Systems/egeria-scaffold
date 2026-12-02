@@ -682,9 +682,9 @@ function createBrowserConsentSession(
     reloading = removed.length > 0;
     if (pending !== undefined) {
       const unchanged = added.length === 0 && removed.length === 0;
-      // A passive read can confirm unchanged permissions without establishing a new grant time.
-      const passiveConfirmation = pending.verificationOnly && unchanged && notified === undefined && stored.resolution.status === "valid";
-      reloading ||= (verifiedAt === undefined && !passiveConfirmation) || !canSettleDisputeInPlace(retained, unchanged);
+      // Valid backing can confirm unchanged permissions without establishing a new grant time.
+      const confirmedUnchanged = pending.verificationOnly && unchanged && stored.resolution.status === "valid";
+      reloading ||= (verifiedAt === undefined && !confirmedUnchanged) || !canSettleDisputeInPlace(retained, unchanged);
       pending = undefined;
     }
     publish(next, () => {

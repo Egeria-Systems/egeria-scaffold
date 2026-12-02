@@ -1121,6 +1121,7 @@ describe("analytics consent runtime", () => {
 
   it.each([
     "matching sibling", "first verified choice", "later equivalent notice", "explicit local confirmation",
+    "queued sibling with newer backing",
   ] as const)("keeps the document when equivalent choices are confirmed by %s", confirmation => {
     const grants = confirmation === "later equivalent notice" ? [cloudflare] as const : [];
     const selected = decide(...grants);
@@ -1136,7 +1137,10 @@ describe("analytics consent runtime", () => {
     const first = timedRecord(1_000, ...grants);
     const second = timedRecord(3_000, ...grants);
     // A local write prepared between the two notices can finish after both sibling writes.
-    if (confirmation !== "later equivalent notice") browser.storedValues.set(key, second);
+    if (confirmation !== "later equivalent notice") {
+      const backing = confirmation === "queued sibling with newer backing" ? timedRecord(3_500, ...grants) : second;
+      browser.storedValues.set(key, backing);
+    }
     const durable = browser.storedValues.get(key);
     vi.setSystemTime(new Date(now.getTime() + 4_000));
     observed.mockClear();
