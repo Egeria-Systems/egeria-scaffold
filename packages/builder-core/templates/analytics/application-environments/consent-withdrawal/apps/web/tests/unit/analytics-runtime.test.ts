@@ -822,6 +822,16 @@ describe("analytics consent runtime", () => {
     const safe = choice === "deny all" ? record() : record(clarity);
     browser.storedValues.set(key, safe);
     browser.dispatchStorage(safe);
+    if (choice === "partial choice") {
+      // The confirmed record withheld Clarity at the same instant as this remote choice.
+      expect(session.getSnapshot()).toMatchObject({ decisions: denied, retry: requested, persistence: "stale-grant-retained" });
+      expect(present(browser)).toEqual([]);
+      expect(browser.reload).not.toHaveBeenCalled();
+      vi.setSystemTime(new Date(now.getTime() + 1_000));
+      const later = timedRecord(1_000, clarity);
+      browser.storedValues.set(key, later);
+      browser.dispatchStorage(later);
+    }
     expect(session.getSnapshot()).toEqual({ decisions: requested, hasChoice: true, persistence: "persisted" });
     expect(browser.reload).toHaveBeenCalledOnce();
   });
@@ -1076,6 +1086,314 @@ describe("analytics consent runtime", () => {
   const timedRecord = (milliseconds: number, ...granted: AnalyticsPurposeIdentifier[]) =>
     JSON.stringify(createAnalyticsConsentRecord(decide(...granted), createAnalyticsConsentContext(analyticsSettings),
       new Date(now.getTime() + milliseconds)));
+
+  it.each([
+    { retainCloudflare: false, remount: false }, { retainCloudflare: true, remount: false },
+    { retainCloudflare: false, remount: true }, { retainCloudflare: true, remount: true },
+  ])("settles an unchanged verified choice in place (Cloudflare: $retainCloudflare, remount: $remount)", ({ retainCloudflare, remount }) => {
+    const grants: readonly AnalyticsPurposeIdentifier[] = retainCloudflare ? [cloudflare] : [];
+    const selected = decide(...grants);
+    const browser = createTestBrowser({ [key]: record(...grants) });
+    const session = getBrowserAnalyticsConsentSession(analyticsSettings);
+    const stop = session.subscribe(() => {});
+    vi.setSystemTime(new Date(now.getTime() + 3_000));
+    expect(session.save(selected)).toEqual({ persistence: "persisted", reloading: false });
+    const durable = timedRecord(3_000, ...grants);
+    expect(browser.storedValues.get(key)).toBe(durable);
+    browser.localStorage.getItem.mockImplementationOnce(failStorage);
+    browser.dispatchStorage(timedRecord(1_000, ...grants));
+    expect(session.getSnapshot()).toEqual({ decisions: selected, hasChoice: true, persistence: "stale-grant-retained", retry: selected });
+    expect(browser.reload).not.toHaveBeenCalled();
+
+    if (remount) {
+      stop();
+      session.subscribe(() => {});
+    } else {
+      browser.dispatchStorage(timedRecord(2_000, ...grants));
+    }
+    expect(session.getSnapshot()).toEqual({ decisions: selected, hasChoice: true, persistence: "persisted" });
+    expect(browser.storedValues.get(key)).toBe(durable);
+    expect(present(browser)).toEqual(retainCloudflare ? ["analytics-cloudflare-web-analytics"] : []);
+    expect(browser.effects.filter(effect => effect.startsWith("append:"))).toHaveLength(grants.length);
+    expect(browser.effects.some(effect => effect.startsWith("remove-script:"))).toBe(false);
+    expect(browser.reload).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "matching sibling", "first verified choice", "later equivalent notice", "explicit local confirmation",
+  ] as const)("keeps the document when equivalent choices are confirmed by %s", confirmation => {
+    const grants = confirmation === "later equivalent notice" ? [cloudflare] as const : [];
+    const selected = decide(...grants);
+    const browser = createTestBrowser();
+    const session = getBrowserAnalyticsConsentSession(analyticsSettings);
+    const observed = vi.fn();
+    session.subscribe(observed);
+    if (confirmation !== "first verified choice") {
+      vi.setSystemTime(new Date(now.getTime() + (confirmation === "later equivalent notice" ? 2_000 : 0)));
+      expect(session.save(selected)).toEqual({ persistence: "persisted", reloading: false });
+    }
+
+    const first = timedRecord(1_000, ...grants);
+    const second = timedRecord(3_000, ...grants);
+    // A local write prepared between the two notices can finish after both sibling writes.
+    if (confirmation !== "later equivalent notice") browser.storedValues.set(key, second);
+    const durable = browser.storedValues.get(key);
+    vi.setSystemTime(new Date(now.getTime() + 4_000));
+    observed.mockClear();
+    browser.localStorage.getItem.mockImplementationOnce(failStorage);
+    browser.dispatchStorage(first);
+    expect(session.getSnapshot()).toEqual({ decisions: selected, hasChoice: true, persistence: "stale-grant-retained", retry: selected });
+    expect(browser.reload).not.toHaveBeenCalled();
+
+    if (confirmation === "explicit local confirmation") {
+      expect(session.save(selected)).toEqual({ persistence: "persisted", reloading: false });
+      expect(browser.storedValues.get(key)).toBe(timedRecord(4_000, ...grants));
+    } else {
+      browser.dispatchStorage(second);
+      expect(browser.storedValues.get(key)).toBe(durable);
+    }
+    expect(session.getSnapshot()).toEqual({ decisions: selected, hasChoice: true, persistence: "persisted" });
+    expect(observed).toHaveBeenCalledTimes(2);
+    if (confirmation === "first verified choice") expect(browser.localStorage.setItem).not.toHaveBeenCalled();
+    expect(browser.effects.filter(effect => effect.startsWith("append:"))).toHaveLength(grants.length);
+    expect(browser.effects.some(effect => effect.startsWith("remove-script:"))).toBe(false);
+    expect(browser.reload).not.toHaveBeenCalled();
+  });
+
+  it.each(["controls remount", "page restoration"])("settles unchanged sibling choices on passive %s", route => {
+    const browser = createTestBrowser();
+    const session = getBrowserAnalyticsConsentSession(analyticsSettings);
+    const stop = session.subscribe(() => {});
+    vi.setSystemTime(new Date(now.getTime() + 3_000));
+    for (const instant of [1_000, 2_000]) {
+      const sibling = timedRecord(instant);
+      browser.storedValues.set(key, sibling);
+      if (instant === 2_000) browser.localStorage.getItem.mockImplementationOnce(failStorage);
+      browser.dispatchStorage(sibling);
+      expect(session.getSnapshot()).toEqual(instant === 1_000
+        ? { decisions: denied, hasChoice: true, persistence: "persisted" }
+        : { decisions: denied, hasChoice: true, persistence: "stale-grant-retained", retry: denied });
+    }
+    if (route === "controls remount") {
+      stop();
+      session.subscribe(() => {});
+    } else {
+      const restore = browser.addEventListener.mock.calls.find(([type]) => type === "pageshow")?.[1];
+      if (typeof restore !== "function") throw new Error("Missing page restoration listener");
+      restore({ persisted: true } as PageTransitionEvent);
+    }
+    expect(session.getSnapshot()).toEqual({ decisions: denied, hasChoice: true, persistence: "persisted" });
+    expect(browser.storedValues.get(key)).toBe(timedRecord(2_000));
+    expect(browser.localStorage.setItem).not.toHaveBeenCalled();
+    expect(browser.reload).not.toHaveBeenCalled();
+    expect(browser.effects.some(effect => effect.startsWith("append:") || effect.startsWith("remove-script:"))).toBe(false);
+  });
+
+  it("keeps a conflicting sibling grant withheld on a passive read until its matching notice", () => {
+    const browser = createTestBrowser({ [key]: timedRecord(0) });
+    const session = getBrowserAnalyticsConsentSession(analyticsSettings);
+    const stop = session.subscribe(() => {});
+    vi.setSystemTime(new Date(now.getTime() + 3_000));
+    browser.localStorage.getItem.mockImplementationOnce(failStorage);
+    browser.dispatchStorage(timedRecord(1_000));
+    const later = timedRecord(2_000, google);
+    browser.storedValues.set(key, later);
+    stop();
+    session.subscribe(() => {});
+    expect(session.getSnapshot()).toEqual({ decisions: denied, hasChoice: true, persistence: "stale-grant-retained", retry: denied });
+    expect(present(browser)).toEqual([]);
+    expect(browser.reload).not.toHaveBeenCalled();
+    browser.dispatchStorage(later);
+    expect(session.getSnapshot().decisions).toEqual(decide(google));
+    expect(browser.reload).toHaveBeenCalledOnce();
+  });
+
+  it("reloads when a passive read confirms withdrawal of a retained sibling purpose", () => {
+    const browser = createTestBrowser({ [key]: timedRecord(0, cloudflare) });
+    const session = getBrowserAnalyticsConsentSession(analyticsSettings);
+    const stop = session.subscribe(() => {});
+    vi.setSystemTime(new Date(now.getTime() + 3_000));
+    browser.localStorage.getItem.mockImplementationOnce(failStorage);
+    browser.dispatchStorage(timedRecord(1_000, cloudflare));
+    expect(session.getSnapshot()).toMatchObject({ decisions: decide(cloudflare), persistence: "stale-grant-retained" });
+    expect(present(browser)).toEqual(["analytics-cloudflare-web-analytics"]);
+    browser.storedValues.set(key, timedRecord(2_000));
+    stop();
+    session.subscribe(() => {});
+    expect(session.getSnapshot()).toEqual({ decisions: denied, hasChoice: true, persistence: "persisted" });
+    expect(present(browser)).toEqual([]);
+    expect(browser.reload).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])("reloads after a confirmed effective withdrawal with collection enabled: %s", enabled => {
+    vi.stubEnv("NEXT_PUBLIC_ANALYTICS_ENABLED", String(enabled));
+    const context = createAnalyticsConsentContext(analyticsSettings);
+    const collection = collectionContext(context, enabled);
+    const stored = (at: number, ...granted: AnalyticsPurposeIdentifier[]) => JSON.stringify(
+      createRecord(decide(...granted), context, collection, new Date(now.getTime() + at)),
+    );
+    const browser = createTestBrowser({ [key]: stored(0, google) });
+    const session = getBrowserAnalyticsConsentSession(analyticsSettings);
+    session.subscribe(() => {});
+    expect(session.getSnapshot().decisions).toEqual(decide(google));
+    expect(present(browser)).toHaveLength(enabled ? 1 : 0);
+    vi.setSystemTime(new Date(now.getTime() + 3_000));
+    const confirmed = stored(2_000);
+    browser.storedValues.set(key, confirmed);
+    browser.localStorage.getItem.mockImplementationOnce(failStorage);
+    browser.dispatchStorage(stored(1_000));
+    expect(session.getSnapshot()).toMatchObject({ decisions: denied, persistence: "stale-grant-retained" });
+    expect(present(browser)).toEqual([]);
+    expect(browser.reload).not.toHaveBeenCalled();
+    browser.dispatchStorage(confirmed);
+    browser.dispatchStorage(confirmed);
+    expect(session.getSnapshot()).toEqual({ decisions: denied, hasChoice: true, persistence: "persisted" });
+    expect(browser.reload).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])("requires a completed write for a matching same-tick save (write throws: %s)", throws => {
+    const source = record(google);
+    const browser = createTestBrowser({ [key]: source, "egeria.analytics.consent.v2": "older" });
+    const session = getBrowserAnalyticsConsentSession(analyticsSettings);
+    session.subscribe(() => {});
+    if (throws) browser.localStorage.setItem.mockImplementationOnce(failStorage);
+    const persistence = throws ? "session-only" : "persisted";
+    expect(session.save(decide(google))).toEqual({ persistence, reloading: false });
+    expect(browser.localStorage.setItem).toHaveBeenCalledWith(key, source);
+    expect(browser.storedValues.get(key)).toBe(source);
+    expect(browser.storedValues.has("egeria.analytics.consent.v2")).toBe(throws);
+    expect(session.getSnapshot()).toEqual({ decisions: decide(google), hasChoice: true, persistence });
+    expect(browser.reload).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { case: "remount", denial: 1_000, recover: true },
+    { case: "pageshow", denial: 1_000, recover: true },
+    { case: "another earlier notice", denial: 1_000, recover: true },
+    { case: "tied withdrawal", denial: 2_000, recover: false },
+    { case: "later withdrawal", denial: 3_000, recover: false },
+    { case: "undated withdrawal", denial: null, recover: false },
+    { case: "different durable bytes", denial: 1_000, recover: false },
+    { case: "first-seen backing", denial: 1_000, recover: false },
+  ])("rechecks a disputed withdrawal against the original local verification ($case)", ({ case: scenario, denial, recover }) => {
+    vi.setSystemTime(new Date(now.getTime() + 2_000));
+    const original = timedRecord(2_000, google);
+    const browser = createTestBrowser({ [key]: original });
+    const session = getBrowserAnalyticsConsentSession(analyticsSettings);
+    const stop = session.subscribe(() => {});
+    if (scenario !== "first-seen backing") {
+      expect(session.save(decide(google))).toEqual({ persistence: "persisted", reloading: false });
+    }
+    vi.setSystemTime(new Date(now.getTime() + 4_000));
+    browser.localStorage.getItem.mockImplementationOnce(failStorage);
+    browser.dispatchStorage(denial === null ? null : timedRecord(denial));
+    const waiting = { decisions: denied, hasChoice: true, persistence: "stale-grant-retained", retry: denied };
+    expect(session.getSnapshot()).toEqual(waiting);
+    expect(present(browser)).toEqual([]);
+    expect(browser.reload).not.toHaveBeenCalled();
+    expect(browser.storedValues.get(key)).toBe(original);
+    if (scenario === "different durable bytes") browser.storedValues.set(key, timedRecord(2_500, google));
+    if (scenario === "another earlier notice") {
+      browser.dispatchStorage(timedRecord(500));
+    } else if (scenario === "pageshow") {
+      const restore = browser.addEventListener.mock.calls.find(([type]) => type === "pageshow")?.[1];
+      if (typeof restore !== "function") throw new Error("Missing page restoration listener");
+      restore({ persisted: true } as PageTransitionEvent);
+    } else {
+      stop();
+      session.subscribe(() => {});
+    }
+    expect(session.getSnapshot()).toEqual(recover
+      ? { decisions: decide(google), hasChoice: true, persistence: "persisted" }
+      : waiting);
+    browser.dispatchStorage(timedRecord(500));
+    expect(browser.reload).toHaveBeenCalledTimes(recover ? 1 : 0);
+    expect(browser.effects.filter(effect => effect === "append:analytics-google-analytics-4")).toHaveLength(1);
+  });
+
+  it("recovers a verified grant after a passive read fails on page restoration", () => {
+    const browser = createTestBrowser({ [key]: record(google) });
+    const session = getBrowserAnalyticsConsentSession(analyticsSettings);
+    const observed = vi.fn();
+    session.subscribe(observed);
+    observed.mockClear();
+    browser.localStorage.getItem.mockImplementationOnce(failStorage);
+    const restore = browser.addEventListener.mock.calls.find(([type]) => type === "pageshow")?.[1];
+    if (typeof restore !== "function") throw new Error("Missing page restoration listener");
+    restore({ persisted: true } as PageTransitionEvent);
+    expect(session.getSnapshot()).toMatchObject({ decisions: denied, persistence: "stale-grant-retained" });
+    expect(present(browser)).toEqual([]);
+    expect(browser.reload).not.toHaveBeenCalled();
+
+    vi.setSystemTime(new Date(now.getTime() + 1_000));
+    const grant = timedRecord(1_000, google);
+    browser.storedValues.set(key, grant);
+    browser.dispatchStorage(grant);
+    browser.dispatchStorage(grant);
+    expect(session.getSnapshot()).toEqual({ decisions: decide(google), hasChoice: true, persistence: "persisted" });
+    expect(observed).toHaveBeenCalledTimes(2);
+    expect(browser.reload).toHaveBeenCalledOnce();
+    expect(browser.effects.filter(effect => effect === "append:analytics-google-analytics-4")).toHaveLength(1);
+  });
+
+  it.each([
+    { order: "earlier", time: 1_000, sameBacking: true, kept: true },
+    { order: "equal", time: 2_000, sameBacking: true, kept: false },
+    { order: "later", time: 3_000, sameBacking: true, kept: false },
+    { order: "earlier with different backing bytes", time: 1_000, sameBacking: false, kept: false },
+    { order: "earlier after a failed repeat", time: 1_000, sameBacking: true, kept: true, repeat: true },
+    { order: "later than the verified save before a failed repeat", time: 3_000, sameBacking: true, kept: false, repeat: true },
+    { order: "earlier after a failed repeat with changed backing", time: 1_000, sameBacking: false, kept: false, repeat: true },
+  ])("compares a verified local grant with a withdrawal ($order)", ({ time, sameBacking, kept, repeat }) => {
+    const browser = createTestBrowser({ [key]: record(google) });
+    const session = getBrowserAnalyticsConsentSession(analyticsSettings);
+    const observed = vi.fn();
+    const stop = session.subscribe(observed);
+    vi.setSystemTime(new Date(now.getTime() + 2_000));
+    expect(session.save(decide(google))).toEqual({ persistence: "persisted", reloading: false });
+    expect(browser.storedValues.get(key)).toBe(timedRecord(2_000, google));
+    vi.setSystemTime(new Date(now.getTime() + 4_000));
+    if (!sameBacking) browser.storedValues.set(key, timedRecord(3_000, google));
+    if (repeat) {
+      browser.localStorage.setItem.mockImplementationOnce(failStorage);
+      expect(session.save(decide(google))).toEqual({ persistence: "session-only", reloading: false });
+      expect(browser.storedValues.get(key)).toBe(timedRecord(sameBacking ? 2_000 : 3_000, google));
+      expect(session.getSnapshot()).toEqual({ decisions: decide(google), hasChoice: true, persistence: "session-only" });
+    }
+    observed.mockClear();
+    browser.dispatchStorage(timedRecord(time));
+    stop();
+    session.subscribe(() => {});
+    expect(session.getSnapshot()).toEqual(kept
+      ? { decisions: decide(google), hasChoice: true, persistence: repeat ? "session-only" : "persisted" }
+      : { decisions: denied, hasChoice: true, persistence: "stale-grant-retained", retry: denied });
+    expect(present(browser)).toEqual(kept ? ["analytics-google-analytics-4"] : []);
+    expect(browser.effects.filter(effect => effect === "append:analytics-google-analytics-4")).toHaveLength(1);
+    expect(observed).toHaveBeenCalledTimes(kept ? 0 : 1);
+    expect(browser.reload).not.toHaveBeenCalled();
+  });
+
+  it("keeps a backed independent denial when a different purpose has a pending withdrawal", () => {
+    vi.setSystemTime(new Date(now.getTime() + 10_000));
+    const browser = createTestBrowser({ [key]: record() });
+    const session = getBrowserAnalyticsConsentSession(analyticsSettings);
+    session.subscribe(() => {});
+    browser.storedValues.set(key, timedRecord(1_000, google));
+    browser.dispatchStorage(timedRecord(8_000, clarity));
+    const waiting = session.getSnapshot();
+    expect(waiting).toEqual({ decisions: denied, hasChoice: true, persistence: "stale-grant-retained", retry: denied });
+
+    const confirmation = timedRecord(4_000, google);
+    browser.storedValues.set(key, confirmation);
+    browser.dispatchStorage(confirmation);
+    expect(session.getSnapshot()).toEqual(waiting);
+    const later = timedRecord(9_000, google);
+    browser.storedValues.set(key, later);
+    browser.dispatchStorage(later);
+    expect(session.getSnapshot()).toEqual({ decisions: decide(google), hasChoice: true, persistence: "persisted" });
+    expect(present(browser)).toEqual(["analytics-google-analytics-4"]);
+    expect(browser.reload).not.toHaveBeenCalled();
+  });
 
   it("keeps a persisted startup denial on a remote tie and admits a strictly later grant", () => {
     const kept = decide(cloudflare);
