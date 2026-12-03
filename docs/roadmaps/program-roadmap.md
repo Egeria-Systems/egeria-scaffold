@@ -22,6 +22,15 @@ On 2026-12-02 the user authorized the third increment, Inject one lazy health op
 
 The prerequisite subjects remain pending with their certification owners. Any materially changed app-foundation subject requires normal pending-record admission and its own linked certification task. This exception ends at Gate 3 acceptance of the verified open PR. Separate gates still govern certification, phase closure, work that depends on the changed health contract, merge, release, deployment and provider actions.
 
+
+### Localized navigation sequencing exception
+
+On 2026-12-03 the user selected accepted [PR #208](https://github.com/Egeria-Systems/egeria-scaffold/pull/208) at `d8b28677030b98195abb7057a5ee136e7b84075e` as the exact predecessor for the fourth maintenance increment, Reject repeated localized menu destinations. Prepare and deliver this increment in the separate `localized-menu-destinations` worktree, based on the verified accepted head. The fourth review PR follows #208 in stack #204. Its exact-file plan and verified final diff require their own approvals under the [review protocol](../governance/review-and-contribution.md). Publication actions require their own authorization.
+
+This increment may proceed while the current `content-files@0.4.0`, `section-composition@0.3.0` and `observability@0.4.0` subjects are pending. It preserves those prerequisite contracts, previously admitted localized parser and routing views, and the existing transition, visual-admission and lifecycle safeguards. The exception covers this localized navigation correction and its directly required tests, fixture regeneration and documentation.
+
+The exception ends at verified-final-diff acceptance for the fourth PR. Keep the prerequisite subjects and the distinct multilingual certification task pending with their respective owners. Reconcile the accepted stack with the then-current integration base and recheck affected contracts before merge. Work that depends on the changed multilingual behavior still follows the ordinary certification sequence. The first three increments retain their own decisions. Later increments, merge, release, deployment and provider actions require their applicable approvals.
+
 ## Contact and portability work deferred
 
 **User decision — 2026-09-24:** Defer durable contact submissions (P5F-1–4 and contact certification tasks P5F-C0, P5F-CP and P5F-C) and the alternate-adapter/package-support experiment (P10-4) until separately reactivated. Their original requirements and identifiers remain available in the [delivery plan](2026-09-16-remaining-program-delivery-plan.md). They are outside the active delivery sequence and its completion obligations, not implemented, certified, cancelled or deleted.
