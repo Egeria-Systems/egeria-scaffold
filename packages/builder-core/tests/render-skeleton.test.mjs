@@ -378,6 +378,52 @@ test("installed public content selection refuses mixed anchor fingerprints", asy
   assert.equal(createVerifiedProjectSnapshot(current.project, { ...state, managedSurfaces }).ok, false);
 });
 
+test("localized routing checks the installed default even when omitted from desired selections", async () => {
+  const core = await import("../dist/index.js");
+  const { createVerifiedProjectSnapshot } = await import("../dist/catalog/verified-package-versions.js");
+  const request = { profile: "site", projectName: "localized-site", displayName: "Localized site",
+    packageVersions: core.verifiedCapabilityPackageVersions, multilingual: true };
+  const current = assertSuccess(await core.renderSkeleton(request));
+  const retained = assertSuccess(await core.renderSkeleton(request, {
+    ...core.createApplicationEnvironmentRenderingContext(), retainPublicContentRouting: true,
+  }));
+  const state = renderingState(core, current);
+  const retainedState = renderingState(core, retained);
+  const project = { ...current.project,
+    selectedCapabilities: current.project.selectedCapabilities.filter(capability => capability !== "site-routing") };
+  assert.ok(state.installedCapabilities.some(({ identifier }) => identifier === "site-routing"));
+  assertSuccess(createVerifiedProjectSnapshot(project, state));
+
+  const localizedPair = new Set(["multilingual-content-contract", "multilingual-content-unit-specification"]);
+  const oldDeclarations = new Map(retainedState.managedSurfaces
+    .filter(({ identifier }) => localizedPair.has(identifier))
+    .map(surface => [surface.identifier, surface]));
+  assert.equal(oldDeclarations.size, localizedPair.size);
+  const crossed = { ...state, managedSurfaces: state.managedSurfaces.map(surface =>
+    oldDeclarations.get(surface.identifier) ?? surface) };
+  assert.deepEqual(createVerifiedProjectSnapshot(project, crossed), {
+    ok: false, issues: [{ code: "PROJECT_INSPECTION_INVALID", path: [], context: { reason: "installed-controls-invalid" } }],
+  });
+});
+
+test("localized parser and unit declarations refuse crossed views with exact known file digests", async () => {
+  const core = await import("../dist/index.js");
+  const { createVerifiedProjectSnapshot } = await import("../dist/catalog/verified-package-versions.js");
+  const request = { profile: "site", projectName: "localized-site", displayName: "Localized site",
+    packageVersions: core.verifiedCapabilityPackageVersions, multilingual: true, bookingCalendly: { mode: "link" } };
+  const current = assertSuccess(await core.renderSkeleton(request));
+  const state = renderingState(core, current);
+  const unitPath = "apps/web/tests/unit/localized-content.test.ts";
+  const unitIdentifier = "multilingual-content-unit-specification";
+  const olderUnit = await readFile(new URL(`../templates/multilingual/application-environments/${unitPath}`, import.meta.url));
+  assertSuccess(createVerifiedProjectSnapshot(current.project, state));
+  const wrong = { ...state, managedSurfaces: state.managedSurfaces.map(surface =>
+    surface.identifier === unitIdentifier ? { ...surface, fingerprint: core.fingerprintFileContent(olderUnit) } : surface) };
+  assert.deepEqual(createVerifiedProjectSnapshot(current.project, wrong), {
+    ok: false, issues: [{ code: "PROJECT_INSPECTION_INVALID", path: [], context: { reason: "installed-controls-invalid" } }],
+  });
+});
+
 test("frozen retired rendering controls remain inert and refuse executable selection", async () => {
   const core = await import("../dist/index.js");
   const frozen = JSON.parse(await readFile(new URL("./fixtures/retired-recipes/supported-rendering.json", import.meta.url), "utf8"));

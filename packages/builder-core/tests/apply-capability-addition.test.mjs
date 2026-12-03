@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {
   cp,
   lstat,
+  mkdir,
   mkdtemp,
   readFile,
   readdir,
@@ -13,6 +14,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
+import { parse } from "yaml";
+import { localizedFixtureGit, localizedNavigationPaths, readArchivedGeneratedFixture, withPriorLocalizedNavigation } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
+import { createFileSystemCapabilityAdditionWriter } from "../dist/lifecycle/capability-addition-writer.js";
 import { assertInstalledConsent, assertPriorContactApproval, readConsentView, withPriorConsentSession } from "./helpers/analytics-consent-view.mjs";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -1501,6 +1505,165 @@ test("retired and mixed Next declarations refuse analytics neighbors before inve
 });
 
 test("an unchanged contact addition accepts the prior session approval", t => assertPriorContactApproval(t, "add", git));
+
+async function localizedAdditionRoot(t, source) {
+  const directory = await mkdtemp(join(tmpdir(), "egeria-localized-addition-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  if (typeof source === "string") {
+    await cp(source, directory, { recursive: true });
+  } else {
+    for (const [path, bytes] of source) {
+      const destination = join(directory, path);
+      await mkdir(dirname(destination), { recursive: true });
+      await writeFile(destination, bytes);
+    }
+  }
+  return directory;
+}
+
+async function localizedAdditionInventory(directory) {
+  const entries = (await readdir(directory, { recursive: true, withFileTypes: true }))
+    .filter(entry => entry.isFile())
+    .map(entry => join(entry.parentPath, entry.name))
+    .sort();
+  return Promise.all(entries.map(async path => ({
+    path: relative(directory, path),
+    mode: (await lstat(path)).mode & 0o777,
+    fingerprint: core.fingerprintFileContent(await readFile(path)),
+  })));
+}
+
+test("first multilingual addition keeps retained routing approvals and requires approval for the corrected current pair", async t => {
+  const repositoryRoot = resolve(packageRoot, "../..");
+  const templateRoot = join(packageRoot, "templates/multilingual/application-environments");
+  const archived = await readArchivedGeneratedFixture("site");
+  const current = resolve(repositoryRoot, "fixtures/generated/site-0.13.0-next-16.4.5");
+  for (const [source, template, approval] of [
+    [archived, templateRoot, "sha256:81692d68025a489f9ee99b60deebde42e90b3b65f3a015823bce4e0929e8e5a0"],
+    [current, join(templateRoot, "localized-navigation"), "sha256:a2caabfdf775f5ef8e62e50838fc22d3c9c354fdce33c77eaeee7c10a597d823"],
+  ]) {
+    const retainedRouting = source === archived;
+    const root = await localizedAdditionRoot(t, source);
+    const reader = core.createFileSystemRepositoryReader(root);
+    const common = { reader, git: localizedFixtureGit, capability: "multilingual" };
+    const planned = await core.planCapabilityAddition(common);
+    assert.equal(planned.ok, true, JSON.stringify(planned.issues));
+    const planFingerprint = planned.value.planFingerprint;
+    assert.equal(planFingerprint === approval, retainedRouting);
+    const before = await localizedAdditionInventory(root);
+    const statePath = join(root, ".egeria/state.json");
+    const beforeState = await readFile(statePath, "utf8");
+    const routingPath = join(root, "apps/web/src/routing/routing-content-schema.ts");
+    const beforeRouting = await readFile(routingPath);
+    const writer = createFileSystemCapabilityAdditionWriter(root);
+    const batches = [];
+    const verifierCalls = [];
+    const execution = {
+      root, reader, capability: "multilingual",
+      writer: { async write(changes) {
+        batches.push(changes.map(change => change.path));
+        return writer.write(changes);
+      } },
+      verifier: { ...successfulVerifier(verifierCalls), async verifyInIsolatedCopy(verifiedRoot) {
+        assert.equal(await readFile(statePath, "utf8"), beforeState);
+        return successfulVerifier(verifierCalls).verifyInIsolatedCopy(verifiedRoot);
+      } },
+      inspectWorktree: async () => localizedFixtureGit,
+      inspectCreateTargets: async () => ({ ok: true }),
+      inspectExpectedChanges: async () => ({ ok: true }),
+    };
+    if (!retainedRouting) {
+      assert.deepEqual(await core.applyCapabilityAddition({ ...execution, approvedPlanFingerprint: approval }), {
+        ok: false, code: "CAPABILITY_PLAN_APPROVAL_INVALID", phase: "precondition", recovery: "not-required",
+      });
+      assert.deepEqual(batches, []);
+      assert.deepEqual(verifierCalls, []);
+      assert.deepEqual(await localizedAdditionInventory(root), before);
+    }
+    const applied = await core.applyCapabilityAddition({
+      ...execution, approvedPlanFingerprint: retainedRouting ? approval : planFingerprint,
+    });
+    assert.equal(applied.ok, true, JSON.stringify(applied));
+    assert.deepEqual(await readFile(routingPath), beforeRouting);
+    assert.deepEqual(verifierCalls, [root]);
+    assert.deepEqual(batches.slice(-2), [[".egeria/migrations.jsonl"], [".egeria/state.json"]]);
+    const state = core.parseStateJson(await readFile(statePath, "utf8"));
+    assert.equal(state.ok, true);
+    for (const path of localizedNavigationPaths) {
+      const expected = await readFile(join(template, path));
+      assert.deepEqual(await readFile(join(root, path)), expected, path);
+      assert.equal(state.value.managedSurfaces.find(surface => surface.path === path).fingerprint,
+        core.fingerprintFileContent(expected), path);
+    }
+    const { loadAppTransitionContentValidators } = await import("../dist/lifecycle/app-transition-content-validation.js");
+    const verified = await core.readVerifiedProjectSnapshot(reader);
+    assert.equal(verified.ok, true, JSON.stringify(verified));
+    const validators = await loadAppTransitionContentValidators(verified.value.renderingContext);
+    for (const locale of ["en-CA", "fr-CA"]) {
+      const catalog = parse(await readFile(join(root, `apps/web/content/${locale}/localized-content.yaml`), "utf8"));
+      assert.equal(Object.hasOwn(catalog, "booking"), retainedRouting);
+      const href = `/${locale}`;
+      const duplicate = {
+        ...catalog, navigation: [{ href, label: "First label" }, { href, label: "Second label" }],
+      };
+      if (retainedRouting) assert.equal(validators.parseLocalized(duplicate, locale, "site").navigation.length, 2);
+      else assert.throws(() => validators.parseLocalized(duplicate, locale, "site"), /CONTENT_INVALID/u);
+    }
+  }
+});
+
+test("neighboring addition preserves coherent localized pairs and refuses both crossed current-routing pairs", async t => {
+  const current = await environmentContactEntries("site", { multilingual: true, booking: "popup" });
+  const prior = await withPriorLocalizedNavigation(current);
+  const [parser, unit] = localizedNavigationPaths;
+  assert.notEqual(current.get(parser), prior.get(parser));
+  assert.notEqual(current.get(unit), prior.get(unit));
+  for (const [source, other] of [[current, prior], [prior, current]]) {
+    const directory = await localizedAdditionRoot(t, source);
+    const reader = core.createFileSystemRepositoryReader(directory);
+    const common = { reader, git, capability: "analytics", settings: analyticsSettings };
+    const planned = await core.planCapabilityAddition(common);
+    assert.equal(planned.ok, true, JSON.stringify(planned.issues));
+    const crossed = new Map(source);
+    crossed.set(unit, other.get(unit));
+    const state = JSON.parse(crossed.get(".egeria/state.json"));
+    state.managedSurfaces.find(surface => surface.path === unit).fingerprint =
+      core.fingerprintFileContent(encoder.encode(other.get(unit)));
+    crossed.set(".egeria/state.json", JSON.stringify(state, null, 2) + "\n");
+    const wrongRoot = await localizedAdditionRoot(t, crossed);
+    const wrongReader = core.createFileSystemRepositoryReader(wrongRoot);
+    const before = await localizedAdditionInventory(wrongRoot);
+    const invalid = await core.planCapabilityAddition({ ...common, reader: wrongReader });
+    assert.equal(invalid.ok, false);
+    assert.equal(invalid.issues[0].code, "PROJECT_INSPECTION_INVALID");
+    let effects = 0;
+    const unexpected = async () => { effects++; throw new Error("must refuse the mixed localized pair"); };
+    const refusal = await core.applyCapabilityAddition({
+      root: wrongRoot, reader: wrongReader, capability: common.capability, settings: common.settings,
+      approvedPlanFingerprint: planned.value.planFingerprint, inspectWorktree: async () => git,
+      inspectCreateTargets: unexpected, inspectExpectedChanges: unexpected,
+      writer: { write: unexpected }, verifier: { prepareLockfile: unexpected, verifyInIsolatedCopy: unexpected },
+    });
+    assert.deepEqual(refusal, { ok: false, code: "PROJECT_INSPECTION_INVALID", phase: "precondition", recovery: "not-required" });
+    assert.equal(effects, 0);
+    assert.deepEqual(await localizedAdditionInventory(wrongRoot), before);
+
+    const calls = [];
+    const applied = await core.applyCapabilityAddition({
+      root: directory, reader, capability: common.capability, settings: common.settings,
+      approvedPlanFingerprint: planned.value.planFingerprint, inspectWorktree: async () => git,
+      inspectCreateTargets: async () => ({ ok: true }), inspectExpectedChanges: async () => ({ ok: true }),
+      verifier: successfulVerifier(calls),
+    });
+    assert.equal(applied.ok, true, JSON.stringify(applied));
+    assert.deepEqual(calls, [directory]);
+    for (const path of [parser, unit, "apps/web/content/fr-CA/booking-calendly.yaml",
+      "apps/web/src/routing/routing-content-schema.ts", "apps/web/content/en-CA/localized-content.yaml",
+      "apps/web/content/fr-CA/localized-content.yaml"]) {
+      assert.equal(await readFile(join(directory, path), "utf8"), source.get(path), path);
+    }
+  }
+});
 
 const consentRuntimePath = "apps/web/src/integrations/analytics/analytics-runtime.ts";
 

@@ -296,9 +296,65 @@ test("app content migration preserves every localized source value and appends o
     const bookingPath = `apps/web/content/${locale}/booking-calendly.yaml`;
     assert.deepEqual(prepared.value.files.find(({ path }) => path === bookingPath).content, f.files.get(bookingPath));
     assert.deepEqual(after.pages.home, before[index].pages.home);
-    assert.deepEqual(after.navigation.slice(0, before[index].navigation.length), before[index].navigation);
+    const desired = parseDocument(decoder.decode(f.target.files.find(({ path }) =>
+      path === `apps/web/content/${locale}/localized-content.yaml`).content)).toJS();
+    assert.deepEqual(after.navigation, [
+      ...before[index].navigation,
+      ...desired.navigation.filter(({ href }) =>
+        !before[index].navigation.some(item => item.href === href)),
+    ]);
     assert.deepEqual(Object.keys(after.pages).sort(), ["about", "home", "workFeatured"]);
   }
+  const planned = await plan(f, await reviewed(f));
+  assert.equal(planned.ok, true, JSON.stringify(planned));
+  assert.equal(planned.value.actions.filter(({ kind, path }) =>
+    kind === "migrate-file" && path.endsWith("/localized-content.yaml")).length, 2);
+  assert.equal((await plan(f)).issues?.[0]?.code, "PROFILE_TRANSITION_VISUAL_EVIDENCE_REQUIRED");
+});
+
+test("compiled portfolio catalogs distinguish valid home-only menus from parity failure", async () => {
+  const f = await fixture("portfolio", 2);
+  const { loadAppTransitionContentValidators } = await import("../dist/lifecycle/app-transition-content-validation.js");
+  const validators = await loadAppTransitionContentValidators();
+  const english = validators.parseYaml(decoder.decode(f.files.get("apps/web/content/en-CA/localized-content.yaml")));
+  const french = validators.parseYaml(decoder.decode(f.files.get("apps/web/content/fr-CA/localized-content.yaml")));
+  const left = validators.parseLocalized({ ...english, navigation: [] }, "en-CA", "portfolio");
+  const right = validators.parseLocalized(french, "fr-CA", "portfolio");
+  assert.deepEqual(left.navigation, []);
+  assert.deepEqual(right.navigation.map(({ href }) => href), ["/fr-CA"]);
+  assert.throws(() => validators.assertParity(left, right, "portfolio"), /CONTENT_INVALID/u);
+});
+
+test("portfolio transition checks uniqueness before visual evidence using the selected compiled parser", async () => {
+  const f = await fixture("portfolio", 2);
+  for (const locale of ["en-CA", "fr-CA"]) {
+    const path = `apps/web/content/${locale}/localized-content.yaml`;
+    const value = parseDocument(decoder.decode(f.files.get(path))).toJS();
+    value.navigation.push({ href: `/${locale}`, label: `Second label ${locale}` });
+    f.files.set(path, encoder.encode(stringify(value)));
+  }
+  const { loadAppTransitionContentValidators } = await import("../dist/lifecycle/app-transition-content-validation.js");
+  const { prepareAppProfileTransition } = await import("../dist/lifecycle/app-profile-transition.js");
+  const input = { source: f.source, target: f.target, currentFiles: f.files };
+  const correct = prepareAppProfileTransition({ ...input, validators: await loadAppTransitionContentValidators() });
+  assert.equal(correct.issues?.[0]?.code, "PROFILE_TRANSITION_CONTENT_INVALID");
+  const predecessor = prepareAppProfileTransition({
+    ...input, validators: await loadAppTransitionContentValidators({ retainDuplicateLocalizedNavigation: true }),
+  });
+  assert.equal(predecessor.ok, true, JSON.stringify(predecessor));
+  for (const locale of ["en-CA", "fr-CA"]) {
+    const path = `apps/web/content/${locale}/localized-content.yaml`;
+    const migrated = parseDocument(decoder.decode(predecessor.value.files.find(file => file.path === path).content)).toJS();
+    assert.equal(migrated.navigation.filter(({ href }) => href === `/${locale}`).length, 2);
+  }
+  let evidenceReads = 0;
+  const result = await core.planProfileTransition({
+    reader: f.reader, git, toProfile: "app", inspectWorktree: async () => git,
+    inspectCreateTargets: async () => ({ ok: true }),
+    readReviewedVisualEvidence: async () => { evidenceReads++; },
+  });
+  assert.equal(result.issues?.[0]?.code, "PROFILE_TRANSITION_CONTENT_INVALID");
+  assert.equal(evidenceReads, 0);
 });
 
 test("fresh site transition validates only the selected booking catalogs", async () => {
@@ -701,8 +757,9 @@ test("current preparation fingerprints and canonical admission protect exact bas
   const { loadAppTransitionContentValidators } = await import("../dist/lifecycle/app-transition-content-validation.js");
   const { createApplicationEnvironmentProfileRecipes } = await import("../dist/profiles/profile-recipes.js");
   const context = { ...createGenerationRenderingContext(), profiles: createApplicationEnvironmentProfileRecipes() };
-  const priorSessionContext = { ...context, retainAnalyticsConsentSession: true };
-  const sectionContext = { ...priorSessionContext, retainPublicContentRouting: true };
+  const priorNavigationContext = { ...context, retainDuplicateLocalizedNavigation: true };
+  const priorSessionContext = { ...priorNavigationContext, retainAnalyticsConsentSession: true };
+  const sectionContext = { ...context, retainAnalyticsConsentSession: true, retainPublicContentRouting: true };
   const preSectionContext = { ...createGenerationRenderingContext(false, false, false, undefined, false, true, true), retainAnalyticsConsentSession: true };
   const predecessorContext = { ...createGenerationRenderingContext(false, false, false, undefined, true, true, true), retainAnalyticsConsentSession: true };
   const retainedContext = createGenerationRenderingContext(false, false, false, true, true, true, true);
@@ -735,7 +792,7 @@ test("current preparation fingerprints and canonical admission protect exact bas
     "apps/web/tests/unit/health-route.test.ts",
   ]);
   async function prepare(request, renderingContext, historicalHealth = false) {
-    const validators = await loadAppTransitionContentValidators(renderingContext.retainPublicContentRouting);
+    const validators = await loadAppTransitionContentValidators(renderingContext);
     const source = await core.renderSkeleton({ ...request, profile: "portfolio" }, renderingContext);
     const target = await core.renderSkeleton({ ...request, profile: "app" }, renderingContext);
     assert.equal(source.ok, true); assert.equal(target.ok, true);
@@ -779,8 +836,9 @@ test("current preparation fingerprints and canonical admission protect exact bas
     const preSection = await prepareWithRetainedDependencies(preSectionContext);
     const section = await prepareWithRetainedDependencies(sectionContext);
     const priorSession = await prepareWithRetainedDependencies(priorSessionContext);
-    const priorDependencies = await prepareWithRetainedDependencies(context);
-    const historicalHealth = await prepare(request, context, true);
+    const priorDependencies = await prepareWithRetainedDependencies(priorNavigationContext);
+    const historicalHealth = await prepare(request, priorNavigationContext, true);
+    const priorNavigation = await prepare(request, priorNavigationContext);
     const current = await prepare(request, context);
     const optionalCapabilities = current.source.project.selectedCapabilities.filter(identifier => ["analytics", "booking-calendly", "multilingual"].includes(identifier));
     const priorFingerprints = retained.prepared.influencingFingerprints;
@@ -810,8 +868,9 @@ test("current preparation fingerprints and canonical admission protect exact bas
       { path: globPatch, fingerprint: "sha256:d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca" },
     ]);
     const historicalHealthFingerprints = historicalHealth.prepared.influencingFingerprints;
-    assert.deepEqual(currentFingerprints.map(entry => entry.path), historicalHealthFingerprints.map(entry => entry.path));
-    assert.deepEqual(currentFingerprints.filter((entry, i) => entry.fingerprint !== historicalHealthFingerprints[i].fingerprint)
+    const priorNavigationFingerprints = priorNavigation.prepared.influencingFingerprints;
+    assert.deepEqual(priorNavigationFingerprints.map(entry => entry.path), historicalHealthFingerprints.map(entry => entry.path));
+    assert.deepEqual(priorNavigationFingerprints.filter((entry, i) => entry.fingerprint !== historicalHealthFingerprints[i].fingerprint)
       .map(entry => entry.path), healthInfluences);
     for (const path of healthInfluences) {
       assert.equal(historicalHealthFingerprints.find(entry => entry.path === path)?.fingerprint,
@@ -823,6 +882,10 @@ test("current preparation fingerprints and canonical admission protect exact bas
     assert.deepEqual(sharedFingerprints.map(entry => entry.path), priorDependencyFingerprints.map(entry => entry.path));
     assert.deepEqual(sharedFingerprints.filter((entry, i) => entry.fingerprint !== priorDependencyFingerprints[i].fingerprint).map(entry => entry.path),
       ["pnpm-workspace.yaml"]);
+    assert.deepEqual(currentFingerprints.map(entry => entry.path), priorNavigationFingerprints.map(entry => entry.path));
+    assert.deepEqual(currentFingerprints.filter((entry, i) => entry.fingerprint !== priorNavigationFingerprints[i].fingerprint)
+      .map(entry => entry.path), subset & 2 ? ["apps/web/src/i18n/localized-content.ts"] : []);
+    assert.equal(currentFingerprints.some(({ path }) => path === "apps/web/tests/unit/localized-content.test.ts"), false);
     const identity = { optionalCapabilities, influencingFingerprints: currentFingerprints, targetLockfileFingerprint };
     const retainedIdentity = { optionalCapabilities, influencingFingerprints: priorFingerprints, targetLockfileFingerprint: retainedTargetLockfileFingerprint };
     assert.equal(policy.verifyAppTransitionVisualInputRecord(identity).ok, false, "current preparation remains unadmitted");
@@ -849,6 +912,12 @@ test("current preparation fingerprints and canonical admission protect exact bas
     assert.equal(policy.selectAppTransitionVisuals({ ...historicalHealth, evidence: oldHealthEvidence }).ok, true);
     assert.equal(policy.selectAppTransitionVisuals({ ...current, evidence: oldHealthEvidence }).issues?.[0]?.code,
       "PROFILE_TRANSITION_VISUAL_EVIDENCE_REQUIRED");
+    const priorNavigationEvidence = { ...retainedEvidence, targetLockfileFingerprint,
+      influencingFingerprints: priorNavigationFingerprints };
+    assert.equal(policy.selectAppTransitionVisuals({ ...priorNavigation, evidence: priorNavigationEvidence }).ok, true);
+    const withPriorNavigationEvidence = policy.selectAppTransitionVisuals({ ...current, evidence: priorNavigationEvidence });
+    assert.equal(withPriorNavigationEvidence.ok, !(subset & 2));
+    if (subset & 2) assert.equal(withPriorNavigationEvidence.issues?.[0]?.code, "PROFILE_TRANSITION_VISUAL_EVIDENCE_REQUIRED");
     const usingRetainedEvidence = policy.selectAppTransitionVisuals({ ...current, evidence: retainedEvidence });
     assert.equal(usingRetainedEvidence.issues?.[0]?.code, "PROFILE_TRANSITION_VISUAL_EVIDENCE_REQUIRED");
   }

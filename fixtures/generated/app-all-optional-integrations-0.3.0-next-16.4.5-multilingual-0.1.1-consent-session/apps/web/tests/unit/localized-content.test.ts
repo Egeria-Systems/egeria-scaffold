@@ -7,6 +7,7 @@ import {
   parseLocalizedCatalog,
   resolveLocalizedRoute,
 } from "../../src/i18n/localized-content";
+import type { Locale } from "../../src/i18n/locale";
 
 const page = {
   metadata: { title: "Example", description: "Example page." },
@@ -40,6 +41,19 @@ const validCatalog = {
   },
 };
 
+function catalogWithRepeatedDestination(locale: Locale) {
+  const [primaryLabel, duplicateLabel] =
+    locale === "en-CA" ? ["Home", "Start"] : ["Accueil", "Début"];
+  const href = `/${locale}`;
+  return {
+    ...validCatalog,
+    navigation: [
+      { href, label: primaryLabel },
+      { href, label: duplicateLabel },
+    ],
+  };
+}
+
 describe("localized content", () => {
   it("loads strict locale catalogs with matching translation shapes", () => {
     const english = parseLocalizedCatalog(validCatalog, "en-CA");
@@ -58,6 +72,44 @@ describe("localized content", () => {
       parseLocalizedCatalog({ ...validCatalog, booking: { heading: "Stale booking copy" } }, "en-CA"),
     ).toThrowError("CONTENT_INVALID");
   });
+
+  it.each(["en-CA", "fr-CA"] as const)(
+    "rejects a repeated menu destination in %s even with distinct labels",
+    (locale) => {
+      expect(() =>
+        parseLocalizedCatalog(catalogWithRepeatedDestination(locale), locale),
+      ).toThrowError("CONTENT_INVALID");
+    },
+  );
+
+  it("rejects matching repeated menu destinations before translation parity", () => {
+    expect(() => {
+      const english = parseLocalizedCatalog(catalogWithRepeatedDestination("en-CA"), "en-CA");
+      const french = parseLocalizedCatalog(catalogWithRepeatedDestination("fr-CA"), "fr-CA");
+      assertTranslationParity(english, french);
+    }).toThrowError("CONTENT_INVALID");
+  });
+
+  it.each(["en-CA", "fr-CA"] as const)(
+    "preserves distinct menu destinations, labels, and order in %s",
+    (locale) => {
+      const navigation = [...localizedRoutes].reverse().map(({ segments }, index) => ({
+        href: [locale, ...segments].map(segment => `/${segment}`).join(""),
+        label: locale === "en-CA" ? `Link ${index + 1}` : `Lien ${index + 1}`,
+      }));
+      const catalog = parseLocalizedCatalog({ ...validCatalog, navigation }, locale);
+      expect(catalog.navigation).toEqual(navigation);
+    },
+  );
+
+  it.each(["/en-CA/unknown", "/fr-CA", "https://example.test", "//example.test"])(
+    "still rejects a menu destination outside the declared routes (%s)",
+    (href) => {
+      expect(() =>
+        parseLocalizedCatalog({ ...validCatalog, navigation: [{ href, label: "Link" }] }, "en-CA"),
+      ).toThrowError("CONTENT_INVALID");
+    },
+  );
 
   it("rejects cross-locale section and navigation drift", () => {
     const english = parseLocalizedCatalog(validCatalog, "en-CA");
@@ -94,10 +146,7 @@ describe("localized content", () => {
 
     const changedNavigation = parseLocalizedCatalog({
       ...validCatalog,
-      navigation: [
-        { href: "/fr-CA", label: "Accueil" },
-        { href: "/fr-CA", label: "Accueil en double" },
-      ],
+      navigation: [],
       localeSwitch: { label: "English" },
     }, "fr-CA");
     expect(() => assertTranslationParity(english, changedNavigation)).toThrowError(

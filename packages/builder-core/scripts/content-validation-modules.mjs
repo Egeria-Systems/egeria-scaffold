@@ -34,5 +34,9 @@ export const contentValidationModules = [
       ...localizedContentImports,
       ['"./localized-profile"', '"./localized-profile.js"'],
     ]],
+    ["multilingual/application-environments/localized-navigation/apps/web/src/i18n/localized-content.ts", `${profile}/unique-localized-content.js`, [
+      ...localizedContentImports,
+      ['"./localized-profile"', '"./localized-profile.js"'],
+    ]],
   ]),
 ];
