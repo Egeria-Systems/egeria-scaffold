@@ -3,6 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
+import { localizedNavigationPaths, withPriorLocalizedNavigation } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
 import { assertInstalledConsent, assertPriorContactApproval, readConsentView, withPriorConsentSession } from "./helpers/analytics-consent-view.mjs";
 import { createGenerationRenderingContext } from "../dist/catalog/verified-package-versions.js";
 const currentRenderingContext = createGenerationRenderingContext();
@@ -2847,6 +2848,38 @@ test("a retained multilingual-only portfolio keeps its source family through nei
   const removed = await applyAppOperation(repository, removal, removable.value, { verifier: successfulVerifier([]) });
   assert.equal(removed.ok, true, JSON.stringify(removed));
   assert.equal(repository.files.get(boundary), edited);
+});
+
+test("neighboring removal preserves the installed localized pair and re-addition chooses corrected bytes", async () => {
+  const current = await environmentContactEntries("site", { multilingual: true, analytics: environmentAnalyticsSelection });
+  const earlier = await withPriorLocalizedNavigation(current);
+  const operations = [["removal", "analytics"], ["removal", "multilingual"], ["addition", "multilingual"]]
+    .map(([kind, capability]) => appOperations.find(operation =>
+      operation.kind === kind && operation.capability === capability));
+  for (const source of [current, earlier]) {
+    const repository = createRepository(source);
+    for (const [index, operation] of operations.entries()) {
+      const planned = await planAppOperation(repository, operation);
+      assert.equal(planned.ok, true, JSON.stringify(planned));
+      const calls = [];
+      const result = await applyAppOperation(repository, operation, planned.value, { verifier: successfulVerifier(calls) });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.deepEqual(calls, [root]);
+      assert.deepEqual(repository.writes.at(-1).map(({ path }) => path), [".egeria/state.json"]);
+      const state = core.parseStateJson(repository.files.get(".egeria/state.json"));
+      assert.equal(state.ok, true);
+      for (const path of localizedNavigationPaths) {
+        const expected = index === 0 ? source.get(path) : index === 1 ? undefined : current.get(path);
+        assert.equal(repository.files.get(path), expected, path);
+        const declaration = state.value.managedSurfaces.find(surface => surface.path === path);
+        if (expected === undefined) assert.equal(declaration, undefined, path);
+        else assert.equal(declaration.fingerprint, core.fingerprintFileContent(encoder.encode(expected)), path);
+      }
+      const snapshot = await core.readVerifiedProjectSnapshot(repository.reader);
+      assert.equal(snapshot.ok, true, JSON.stringify(snapshot));
+      assert.equal(snapshot.value.renderingContext.retainDuplicateLocalizedNavigation === true, index === 0 && source === earlier);
+    }
+  }
 });
 
 test("current multilingual and analytics compose in both installation orders with conservative reference refusal", async () => {

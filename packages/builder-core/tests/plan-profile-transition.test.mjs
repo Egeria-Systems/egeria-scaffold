@@ -5,7 +5,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { parse, stringify } from "yaml";
-import { readArchivedGeneratedFixture } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
+import { localizedFixtureGit, readArchivedGeneratedFixture, withPriorLocalizedNavigation } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repositoryRoot = resolve(packageRoot, "../..");
@@ -231,6 +231,64 @@ test("site transition validates French booking copy in a retained bilingual sele
   const missing = cloneEntries(base);
   missing.delete(path);
   assertFailure(await planFromEntries(missing), "PROJECT_STATE_INCOMPATIBLE");
+});
+
+function withRepeatedLocalizedDestinations(entries) {
+  const changed = cloneEntries(entries);
+  for (const locale of ["en-CA", "fr-CA"]) {
+    const path = `apps/web/content/${locale}/localized-content.yaml`;
+    const catalog = parse(text(changed, path));
+    catalog.navigation = [
+      { href: `/${locale}`, label: "First label" },
+      { href: `/${locale}`, label: "Second label" },
+    ];
+    setText(changed, path, JSON.stringify(catalog) + "\n");
+  }
+  return changed;
+}
+
+test("current localized site planning refuses repeated destinations even when both menus agree", async () => {
+  const entries = await loadEntries(resolve(repositoryRoot,
+    "fixtures/generated/site-multilingual-0.13.0-next-16.4.5-multilingual-0.1.1"));
+  const base = await planFromEntries(entries);
+  assert.equal(base.ok, true, JSON.stringify(base));
+  const current = withRepeatedLocalizedDestinations(entries);
+  assertFailure(await planFromEntries(current), "PROFILE_TRANSITION_CONTENT_INVALID");
+
+  const earlier = await withPriorLocalizedNavigation(current);
+  const archived = withRepeatedLocalizedDestinations(await readArchivedGeneratedFixture("site-multilingual"));
+  for (const locale of ["en-CA", "fr-CA"]) {
+    const path = `apps/web/content/${locale}/localized-content.yaml`;
+    assert.deepEqual(earlier.get(path), current.get(path));
+    assert.equal(Object.hasOwn(parse(text(archived, path)), "booking"), true);
+  }
+  for (const [source, approval] of [
+    [earlier, "sha256:902d87f0e338d3991f08e7d7e001e4e39624003275fbdfb36f63e3dbe14a4add"],
+    [archived, "sha256:490d9d39a25b31a3e30a5420589d691d238133b2dec6c7dd844e5cba4992fc87"],
+  ]) {
+    const result = await planFromEntries(source, { git: localizedFixtureGit });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.value.planFingerprint, approval);
+    assert.equal(result.value.dispositions.filter(disposition =>
+      disposition.path.endsWith("/localized-content.yaml") && disposition.kind === "preserve-file").length, 2);
+  }
+});
+
+test("site transition refuses complete localized catalogs from the other routing family", async () => {
+  const current = await loadEntries(resolve(repositoryRoot,
+    "fixtures/generated/site-multilingual-0.13.0-next-16.4.5-multilingual-0.1.1"));
+  const retained = await readArchivedGeneratedFixture("site-multilingual");
+  for (const [source, alternate] of [[current, retained], [retained, current]]) {
+    const matched = await planFromEntries(source, { git: localizedFixtureGit });
+    assert.equal(matched.ok, true, JSON.stringify(matched.issues));
+    const crossed = cloneEntries(source);
+    for (const locale of ["en-CA", "fr-CA"]) {
+      const path = `apps/web/content/${locale}/localized-content.yaml`;
+      assert.notEqual(Object.hasOwn(parse(text(source, path)), "booking"), Object.hasOwn(parse(text(alternate, path)), "booking"));
+      crossed.set(path, new Uint8Array(alternate.get(path)));
+    }
+    assertFailure(await planFromEntries(crossed, { git: localizedFixtureGit }), "PROFILE_TRANSITION_CONTENT_INVALID");
+  }
 });
 
 test("current planning refuses collisions, managed drift, ejections and invalid controls without mutation", async () => {

@@ -48,12 +48,14 @@ function withInstalledChoices(
   priorConsentSession: boolean,
   retainDependencyPolicy: boolean,
   retainHealthDelivery: boolean,
+  retainDuplicateLocalizedNavigation: boolean,
 ): ApplicationEnvironmentRenderingContext {
   return {
     ...context,
     ...(priorConsentSession ? { retainAnalyticsConsentSession: true } : {}),
     ...(retainDependencyPolicy ? { retainDependencyPolicy: true } : {}),
     ...(retainHealthDelivery ? { retainHealthDelivery: true } : {}),
+    ...(retainDuplicateLocalizedNavigation ? { retainDuplicateLocalizedNavigation: true } : {}),
   };
 }
 
@@ -78,6 +80,7 @@ export function renderingContextForApproval(context: ApplicationEnvironmentRende
   delete approvalContext.retainAnalyticsConsentSession;
   delete approvalContext.retainDependencyPolicy;
   delete approvalContext.retainHealthDelivery;
+  delete approvalContext.retainDuplicateLocalizedNavigation;
   return approvalContext;
 }
 
@@ -104,6 +107,7 @@ export function createCapabilityChangeRenderingContext(
     target.preserveInstalledAnalyticsConsent && installed.retainAnalyticsConsentSession === true,
     installed.retainDependencyPolicy === true,
     installed.retainHealthDelivery === true,
+    installed.retainDuplicateLocalizedNavigation === true,
   );
 }
 
@@ -131,32 +135,75 @@ const publicContentRoutingAnchors = [
   ["site-routing", "site-routing-content-schema", "apps/web/src/routing/routing-content-schema.ts", "application-owned",
     "sha256:787c8e043fccd76b79f2d616af2fba35c878007da4be6f1950e03d17f6900724",
     "sha256:98c3284568587549c7a08e17c84f86769d44852dba1468f65fe7ea82200e1222"],
-  ["multilingual", "multilingual-content-contract", "apps/web/src/i18n/localized-content.ts", "managed",
-    "sha256:af156157ef4e6c8f7802b6625d2b49efdb8b0ffc862d5536b9994d7e7dbf3287",
-    "sha256:a5e8906af5f2ea05543329c986cf76b072c882e6801d94dce1cc8cef016becb5"],
   ["booking-calendly", "booking-calendly-french-content", "apps/web/content/fr-CA/booking-calendly.yaml", "application-owned",
     "sha256:8ce430913d009dda290dbcd0cbc194478c93e53a4869304d8fb58215d7b8260c",
     "sha256:2f9ac95d13c0cf6b5ec1c3a41438f160c32bc0735f8c47dffb2afe2fff15a6dd"],
 ] as const;
 
+const localizedNavigationParser = ["multilingual-content-contract", "apps/web/src/i18n/localized-content.ts"] as const;
+const localizedNavigationUnit = ["multilingual-content-unit-specification", "apps/web/tests/unit/localized-content.test.ts"] as const;
+const localizedNavigationViews = [
+  {
+    routing: "retained",
+    retainDuplicateLocalizedNavigation: false,
+    parser: "sha256:af156157ef4e6c8f7802b6625d2b49efdb8b0ffc862d5536b9994d7e7dbf3287",
+    unit: "sha256:15ff9818bf4cc4a1b9977451585ee1c8fa52bfa56121c06ed3a66cbf200996ff",
+  },
+  {
+    routing: "current",
+    retainDuplicateLocalizedNavigation: true,
+    parser: "sha256:a5e8906af5f2ea05543329c986cf76b072c882e6801d94dce1cc8cef016becb5",
+    unit: "sha256:0cd477bbc71c2e04d2dfc8ca1d44742881d69c2cd87d6956b56966fc2ff6d203",
+  },
+  {
+    routing: "current",
+    retainDuplicateLocalizedNavigation: false,
+    parser: "sha256:ab2e50b9527ae066f3162bdbc07cbee4a17c48a96e98ec4abe49749bbedcce1c",
+    unit: "sha256:ae3b06c27b138c82eadbd340d51a838bd0e0b16cab54b0ea2ad0f12ebbf6d65f",
+  },
+] as const;
+
+function publicContentAnchorFingerprint(
+  state: InstalledState,
+  owner: string,
+  identifier: string,
+  path: string,
+  ownership: "managed" | "application-owned",
+): string | undefined {
+  const declarations = state.managedSurfaces.filter(surface => surface.identifier === identifier || surface.path === path);
+  const [surface] = declarations;
+  if (declarations.length !== 1 || surface?.identifier !== identifier ||
+    surface.path !== path || surface.ownership !== ownership ||
+    surface.owner.kind !== "capability" || surface.owner.identifier !== owner ||
+    surface.fingerprintTarget.kind !== "file" || surface.mergeStrategy !== "replace-file") return undefined;
+  return surface.fingerprint;
+}
+
 function installedPublicContentRouting(
   project: ProjectConfiguration,
   state: InstalledState,
-): "retained" | "current" | undefined {
-  let view: "retained" | "current" | undefined;
-  for (const [owner, identifier, path, ownership, retained, current] of publicContentRoutingAnchors) {
-    if (!project.selectedCapabilities.includes(owner)) continue;
-    const declarations = state.managedSurfaces.filter(surface => surface.identifier === identifier || surface.path === path);
-    const [surface] = declarations;
-    if (declarations.length !== 1 || surface?.identifier !== identifier ||
-      surface.path !== path || surface.ownership !== ownership ||
-      surface.owner.kind !== "capability" || surface.owner.identifier !== owner ||
-      surface.fingerprintTarget.kind !== "file" || surface.mergeStrategy !== "replace-file") return undefined;
-    const anchorView = surface.fingerprint === retained ? "retained" : surface.fingerprint === current ? "current" : undefined;
-    if (anchorView === undefined || (view !== undefined && view !== anchorView)) return undefined;
-    view = anchorView;
+): Readonly<{ routing: "retained" | "current"; retainDuplicateLocalizedNavigation: boolean }> | undefined {
+  const installedCapabilities = new Set(state.installedCapabilities.map(({ identifier }) => identifier));
+  let routing: "retained" | "current" | undefined;
+  let retainDuplicateLocalizedNavigation = false;
+  if (installedCapabilities.has("multilingual")) {
+    const parser = publicContentAnchorFingerprint(state, "multilingual", ...localizedNavigationParser, "managed");
+    const unit = publicContentAnchorFingerprint(state, "multilingual", ...localizedNavigationUnit, "managed");
+    const view = localizedNavigationViews.find(candidate => candidate.parser === parser);
+    if (view === undefined || view.unit !== unit ||
+      [localizedNavigationParser, localizedNavigationUnit].some(([, path]) =>
+        state.ejections.includes(path) || project.ejectedAreas.includes(path))) return undefined;
+    routing = view.routing;
+    retainDuplicateLocalizedNavigation = view.retainDuplicateLocalizedNavigation;
   }
-  return view ?? "current";
+  for (const [owner, identifier, path, ownership, retained, current] of publicContentRoutingAnchors) {
+    if (!installedCapabilities.has(owner)) continue;
+    const fingerprint = publicContentAnchorFingerprint(state, owner, identifier, path, ownership);
+    const anchorRouting = fingerprint === retained ? "retained" : fingerprint === current ? "current" : undefined;
+    if (anchorRouting === undefined || (routing !== undefined && routing !== anchorRouting)) return undefined;
+    routing = anchorRouting;
+  }
+  return { routing: routing ?? "current", retainDuplicateLocalizedNavigation };
 }
 
 function installedPersistenceTarget(
@@ -242,7 +289,7 @@ export function createVerifiedProjectSnapshot(
     consentView === "preSession" ? true : undefined,
     deploymentView,
     retainsSectionTemplates ? true : undefined,
-    publicContentRouting === "retained" ? true : undefined,
+    publicContentRouting.routing === "retained" ? true : undefined,
     persistenceTarget === "retained" ? true : undefined,
   );
   const catalog = createCapabilityCatalogSnapshot(verifiedCapabilityPackageVersions, context.catalogSnapshot);
@@ -258,6 +305,7 @@ export function createVerifiedProjectSnapshot(
   if (healthDelivery === undefined) return invalidProjectSnapshot();
   const renderingContext = withInstalledChoices(
     context, consentView === "session", usesRetainedDependencies(lockfileVersion), healthDelivery === "retained",
+    publicContentRouting.retainDuplicateLocalizedNavigation,
   );
   return { ok: true, value: { catalog: catalog.value, profiles: renderingContext.profiles, renderingContext } };
 }
@@ -323,6 +371,9 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
       "retainSections" in value && value.retainSections === true ? true : undefined;
     const retainPublicContentRouting = typeof value === "object" && value !== null &&
       "retainPublicContentRouting" in value && value.retainPublicContentRouting === true ? true : undefined;
+    const retainDuplicateLocalizedNavigation = typeof value === "object" && value !== null &&
+      "retainDuplicateLocalizedNavigation" in value && value.retainDuplicateLocalizedNavigation === true;
+    if (retainPublicContentRouting && retainDuplicateLocalizedNavigation) return false;
     const retainPersistenceTarget = typeof value === "object" && value !== null &&
       "retainPersistenceTarget" in value && value.retainPersistenceTarget === true ? true : undefined;
     const retainDependencyPolicy = typeof value === "object" && value !== null &&
@@ -337,7 +388,9 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
             persistence, retainFoundation, jobs, retainAnalyticsConsent, retainDeployment,
             retainSections, retainPublicContentRouting, retainPersistenceTarget,
           );
-          return serialized === stringifyCanonicalJson(withInstalledChoices(context, priorSession, retainDependencyPolicy, retainHealthDelivery));
+          return serialized === stringifyCanonicalJson(withInstalledChoices(
+            context, priorSession, retainDependencyPolicy, retainHealthDelivery, retainDuplicateLocalizedNavigation,
+          ));
         }))),
     );
   } catch {

@@ -1,3 +1,5 @@
+import type { ApplicationEnvironmentRenderingContext } from "../generation/render-skeleton.js";
+
 export type AppTransitionContentValidators = Readonly<{
   parseYaml(source: string): unknown;
   parseSite(value: unknown): unknown;
@@ -25,9 +27,13 @@ type LocalizedModule = Readonly<{
   parseLocalizedCatalog(value: unknown, locale: "en-CA" | "fr-CA"): unknown;
   assertTranslationParity(reference: unknown, candidate: unknown): void;
 }>;
-export async function loadAppTransitionContentValidators(retainPublicContentRouting?: true): Promise<AppTransitionContentValidators> {
+export async function loadAppTransitionContentValidators(
+  context: Pick<ApplicationEnvironmentRenderingContext, "retainPublicContentRouting" | "retainDuplicateLocalizedNavigation"> = {},
+): Promise<AppTransitionContentValidators> {
   const content = await import(new URL("../content-validation/content-schema.js", import.meta.url).href) as ContentModule;
-  const localizedModule = retainPublicContentRouting ? "retained-localized-content.js" : "localized-content.js";
+  const localizedModule = context.retainPublicContentRouting ? "retained-localized-content.js"
+    : context.retainDuplicateLocalizedNavigation ? "localized-content.js"
+    : "unique-localized-content.js";
   const portfolio = await import(new URL(`../content-validation/portfolio/${localizedModule}`, import.meta.url).href) as LocalizedModule;
   const site = await import(new URL(`../content-validation/site/${localizedModule}`, import.meta.url).href) as LocalizedModule;
   const routing = await import(new URL("../content-validation/routing-content-schema.js", import.meta.url).href) as RoutingModule;

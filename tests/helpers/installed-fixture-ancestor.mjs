@@ -10,6 +10,42 @@ const repositoryRoot = new URL("../../", import.meta.url);
 const fingerprint = bytes => createHash("sha256").update(bytes).digest("hex");
 const codePointCompare = (left, right) => left < right ? -1 : left > right ? 1 : 0;
 
+export const localizedNavigationPaths = [
+  "apps/web/src/i18n/localized-content.ts",
+  "apps/web/tests/unit/localized-content.test.ts",
+];
+
+// Git identity used when the predecessor's approval fingerprints were captured.
+export const localizedFixtureGit = Object.freeze({
+  ok: true,
+  identity: Object.freeze({
+    root: "/private/localized-navigation-project",
+    revision: "abcdef0123456789abcdef0123456789abcdef01",
+    attachedRef: "refs/heads/localized-navigation-project",
+    gitDirectory: "/private/localized-navigation-origin/.git/worktrees/localized-navigation-project",
+    commonDirectory: "/private/localized-navigation-origin/.git",
+  }),
+});
+
+export async function withPriorLocalizedNavigation(files) {
+  const statePath = ".egeria/state.json";
+  const restored = new Map(files);
+  const state = JSON.parse(Buffer.from(files.get(statePath)).toString());
+  const templates = new URL("packages/builder-core/templates/multilingual/application-environments/public-content-and-routing/", repositoryRoot);
+  for (const path of localizedNavigationPaths) {
+    assert.ok(files.has(path), path);
+    const content = await readFile(new URL(path, templates));
+    const declarations = state.managedSurfaces.filter(surface => surface.path === path);
+    assert.equal(declarations.length, 1, path);
+    assert.equal(declarations[0].ownership, "managed", path);
+    declarations[0].fingerprint = core.fingerprintFileContent(content);
+    restored.set(path, typeof files.get(path) === "string" ? content.toString() : new Uint8Array(content));
+  }
+  const stateSource = JSON.stringify(state, null, 2) + "\n";
+  restored.set(statePath, typeof files.get(statePath) === "string" ? stateSource : new TextEncoder().encode(stateSource));
+  return restored;
+}
+
 const retainedFixtureDigests = Object.freeze({
   "portfolio": "8eb404916e43d7d3cfb6d2fc2c42c9a62cc2874f4f6690a976775bdf96b75cf4",
   "portfolio-calendly": "38887cc49a9782ed75327f9e1c95d05cc6c6ff99f986069a58249513c3302770",

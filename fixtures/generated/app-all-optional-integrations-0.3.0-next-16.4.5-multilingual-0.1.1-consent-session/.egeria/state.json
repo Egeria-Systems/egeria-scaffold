@@ -1666,7 +1666,7 @@
       "path": "apps/web/tests/component/multilingual-page.test.tsx"
     },
     {
-      "fingerprint": "sha256:a5e8906af5f2ea05543329c986cf76b072c882e6801d94dce1cc8cef016becb5",
+      "fingerprint": "sha256:ab2e50b9527ae066f3162bdbc07cbee4a17c48a96e98ec4abe49749bbedcce1c",
       "fingerprintTarget": {
         "kind": "file"
       },
@@ -1694,7 +1694,7 @@
       "path": "apps/web/src/i18n/read-localized-content.ts"
     },
     {
-      "fingerprint": "sha256:0cd477bbc71c2e04d2dfc8ca1d44742881d69c2cd87d6956b56966fc2ff6d203",
+      "fingerprint": "sha256:ae3b06c27b138c82eadbd340d51a838bd0e0b16cab54b0ea2ad0f12ebbf6d65f",
       "fingerprintTarget": {
         "kind": "file"
       },

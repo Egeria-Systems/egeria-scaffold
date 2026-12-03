@@ -88,6 +88,7 @@ function parseNavigation(
   const declaredPaths = new Set(
     localizedRoutes.map(({ segments }) => routePath(locale, segments)),
   );
+  const seenDestinations = new Set<string>();
 
   return value.map((item) => {
     if (
@@ -97,10 +98,12 @@ function parseNavigation(
       !isNonEmptyString(item.label) ||
       !item.href.startsWith("/") ||
       item.href.startsWith("//") ||
-      !declaredPaths.has(item.href)
+      !declaredPaths.has(item.href) ||
+      seenDestinations.has(item.href)
     ) {
       return contentInvalid();
     }
+    seenDestinations.add(item.href);
     return { href: item.href, label: item.label };
   });
 }

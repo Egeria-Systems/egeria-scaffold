@@ -648,6 +648,8 @@ process.exitCode = await runCli(process.argv.slice(2), {
       "multilingual/application-environments/apps/web/tests/component/multilingual-page.test.tsx",
       "multilingual/application-environments/apps/web/tests/e2e/multilingual-routing.spec.ts",
       "multilingual/application-environments/apps/web/tests/unit/localized-content.test.ts",
+      "multilingual/application-environments/localized-navigation/apps/web/src/i18n/localized-content.ts",
+      "multilingual/application-environments/localized-navigation/apps/web/tests/unit/localized-content.test.ts",
       "multilingual/application-environments/public-build/apps/web/app/layout.tsx",
       "multilingual/application-environments/public-content-and-routing/apps/web/app/[locale]/[[...segments]]/page.tsx",
       "multilingual/application-environments/public-content-and-routing/apps/web/app/global-error.tsx",

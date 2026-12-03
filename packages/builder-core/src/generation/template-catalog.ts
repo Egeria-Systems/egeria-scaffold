@@ -272,8 +272,6 @@ const publicContentRoutingSources = new Map([
     "site/application-environments/apps/web/tests/unit/routing-content.test.ts",
     "multilingual/application-environments/apps/web/app/[locale]/[[...segments]]/page.tsx",
     "multilingual/application-environments/apps/web/src/integrations/booking/localized-booking.calendly.tsx",
-    "multilingual/application-environments/apps/web/src/i18n/localized-content.ts",
-    "multilingual/application-environments/apps/web/tests/unit/localized-content.test.ts",
     "booking-calendly/application-environments/apps/web/content/fr-CA/booking-calendly.yaml",
   ].map(source => [source, source.replace("/application-environments/", "/application-environments/public-content-and-routing/")] as const),
   ...["portfolio", "site"].flatMap(profile => ["en-CA", "fr-CA"].map(locale => {
@@ -286,12 +284,25 @@ const publicContentRoutingSources = new Map([
   ],
 ]);
 
-function publicContentRoutingSource(source: string, multilingual: boolean): string {
+const localizedNavigationSources = new Set([
+  "multilingual/application-environments/apps/web/src/i18n/localized-content.ts",
+  "multilingual/application-environments/apps/web/tests/unit/localized-content.test.ts",
+]);
+
+function publicContentRoutingSource(
+  source: string,
+  multilingual: boolean,
+  retainDuplicateLocalizedNavigation?: true,
+): string {
   if (multilingual && source === "common/apps/web/app/global-error.tsx") {
     return "multilingual/application-environments/public-content-and-routing/apps/web/app/global-error.tsx";
   }
   if (multilingual && source === "site/application-environments/apps/web/tests/unit/routing-content.test.ts") {
     return source;
+  }
+  if (localizedNavigationSources.has(source)) {
+    const overlay = retainDuplicateLocalizedNavigation ? "public-content-and-routing" : "localized-navigation";
+    return source.replace("/application-environments/", `/application-environments/${overlay}/`);
   }
   return publicContentRoutingSources.get(source) ?? source;
 }
@@ -475,6 +486,7 @@ export function createTemplateCatalog(
   retainPersistenceTarget?: true,
   retainDependencyPolicy?: true,
   retainHealthDelivery?: true,
+  retainDuplicateLocalizedNavigation?: true,
 ): ValidationResult<readonly TemplateCatalogEntry[]> {
   if (recipeVersion !== applicationEnvironmentRecipeVersions[profile]) {
     return { ok: false, issues: [{ code: "TEMPLATE_CATALOG_INVALID", path: ["recipeVersion"], context: { reason: "unsupported-recipe" } }] };
@@ -826,7 +838,7 @@ export function createTemplateCatalog(
       ? source.replace(persistenceEnvironmentSource, persistenceEnvironmentSource + "target-validation/")
       : retainSections && retainedSectionSources.has(destinationSource ?? source)
       ? (destinationSource ?? source).replace("common/", "common/application-environments/retained-sections/")
-      : retainPublicContentRouting ? source : publicContentRoutingSource(source, includeMultilingual);
+      : retainPublicContentRouting ? source : publicContentRoutingSource(source, includeMultilingual, retainDuplicateLocalizedNavigation);
     destinations.add(destinationResult.value);
     entries.push({ source: templateSource, destination: destinationResult.value, contentKind });
   }

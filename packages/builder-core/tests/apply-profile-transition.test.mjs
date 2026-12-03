@@ -26,7 +26,7 @@ const currentTransitionContexts = { current: createGenerationRenderingContext() 
 const currentSiteAppMigration = `transition-site-${currentTransitionCohorts[0].site.replaceAll(".", "-")}-to-app-${currentTransitionCohorts[0].app.replaceAll(".", "-")}`;
 
 import { parseDocument } from "yaml";
-import { readArchivedGeneratedFixture } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
+import { localizedFixtureGit, localizedNavigationPaths, readArchivedGeneratedFixture, withPriorLocalizedNavigation } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
 import { createBuilderStateSurfaces } from "../dist/generation/builder-state-surfaces.js";
 import { fingerprintJsonValue } from "../dist/ownership/fingerprint.js";
 import {
@@ -675,6 +675,84 @@ test("archived site approval refuses changed state bytes and a fresh dependency 
       const applied = await invokeApply(repository, { toProfile: "app", approvedPlanFingerprint: replanned.planFingerprint });
       assert.equal(applied.result.ok, true, JSON.stringify(applied.result));
       assert.equal(core.fingerprintFileContent(repository.files.get("pnpm-lock.yaml")), "sha256:f4d6328477b11be1cfb1cd1656d7f9751ffe274e272af1a7b11f2a0639d1f523");
+    }
+  }
+});
+
+test("site transition replays both installed localized approvals and the current view requires its own approval", async () => {
+  const current = await loadEntries(resolve(packageRoot,
+    "../../fixtures/generated/site-multilingual-0.13.0-next-16.4.5-multilingual-0.1.1"));
+  const sources = [
+    [await readArchivedGeneratedFixture("site-multilingual"), "sha256:633e79e0c7b47fafefcc94110b3344b7a0aa15ba1fe12aba50d0abe15c12b5ac"],
+    [await withPriorLocalizedNavigation(current), "sha256:304ddcd12ebdefa1899a949091ae589274b2e225b5a85879ba6e5ede9ed6b4a1"],
+  ];
+  const catalogs = ["en-CA", "fr-CA"].map(locale => `apps/web/content/${locale}/localized-content.yaml`);
+  for (const [source, previousApproval] of [...sources, [current, sources[1][1]]]) {
+    const repository = createRepository(source);
+    const checked = await approvedAppPlan(repository.reader, localizedFixtureGit);
+    assert.equal(checked.planFingerprint === previousApproval, source !== current);
+    for (const path of catalogs) {
+      assert.equal(checked.dispositions.find(disposition => disposition.path === path)?.kind, "preserve-file");
+    }
+    const execution = {
+      root: localizedFixtureGit.identity.root,
+      toProfile: "app",
+      inspectWorktree: async () => localizedFixtureGit,
+    };
+    const customized = createRepository(source);
+    const [commentedPath] = catalogs;
+    customized.files.set(commentedPath, bytes(decode(source.get(commentedPath)) + "\n# Keep this authored catalog.\n"));
+    const commented = await approvedAppPlan(customized.reader, localizedFixtureGit);
+    assert.notEqual(commented.planFingerprint, checked.planFingerprint);
+    const commentedInput = snapshotFiles(customized.files);
+    const refused = await invokeApply(customized, { ...execution, approvedPlanFingerprint: checked.planFingerprint });
+    assertFailure(refused.result, { code: "PROFILE_TRANSITION_PLAN_APPROVAL_INVALID", phase: "precondition", recovery: "not-required" });
+    assert.deepEqual(refused.verifierCalls, []);
+    assert.deepEqual(customized.writes, []);
+    assertUnchanged(customized, commentedInput);
+
+    const editedCatalogs = new Map();
+    for (const [path, label] of [[catalogs[0], "Custom home"], [catalogs[1], "Accueil personnalisé"]]) {
+      const document = parseDocument(decode(source.get(path)));
+      document.setIn(["navigation", 0, "label"], label);
+      const authored = bytes(document.toString() + "\n# Keep this authored catalog.\n");
+      customized.files.set(path, authored);
+      editedCatalogs.set(path, authored);
+    }
+    const edited = await approvedAppPlan(customized.reader, localizedFixtureGit);
+    assert.notEqual(edited.planFingerprint, commented.planFingerprint);
+    for (const path of catalogs) {
+      assert.equal(edited.dispositions.find(disposition => disposition.path === path)?.kind, "preserve-file");
+    }
+
+    if (source === current) {
+      const stale = await invokeApply(repository, { ...execution, approvedPlanFingerprint: previousApproval });
+      assertFailure(stale.result, { code: "PROFILE_TRANSITION_PLAN_APPROVAL_INVALID", phase: "precondition", recovery: "not-required" });
+      assert.deepEqual(stale.verifierCalls, []);
+      assert.deepEqual(repository.writes, []);
+      assertUnchanged(repository, snapshotFiles(source));
+    }
+    for (const [target, approval, expectedCatalogs] of [
+      [repository, source === current ? checked.planFingerprint : previousApproval, source],
+      [customized, edited.planFingerprint, editedCatalogs],
+    ]) {
+      const applied = await invokeApply(target, { ...execution, approvedPlanFingerprint: approval });
+      assert.equal(applied.result.ok, true, JSON.stringify(applied.result));
+      assert.deepEqual(applied.verifierCalls, [execution.root]);
+      const state = core.parseStateJson(decode(target.files.get(".egeria/state.json")));
+      assert.equal(state.ok, true);
+      for (const path of catalogs) {
+        assert.deepEqual(target.files.get(path), expectedCatalogs.get(path), path);
+        assert.equal(target.writes.flat().some(change => change.path === path), false, path);
+      }
+      for (const path of localizedNavigationPaths) {
+        assert.deepEqual(target.files.get(path), source.get(path), path);
+        assert.equal(state.value.managedSurfaces.find(surface => surface.path === path).fingerprint,
+          core.fingerprintFileContent(source.get(path)), path);
+      }
+      assert.deepEqual(target.writes.slice(-2).map(batch => batch.map(({ path }) => path)), [
+        [".egeria/migrations.jsonl"], [".egeria/state.json"],
+      ]);
     }
   }
 });

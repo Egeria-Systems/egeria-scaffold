@@ -321,41 +321,69 @@ for (const [profile, expectedLock] of [
 }
 
 test("new projects use current dependencies while preserving other installed rendering choices", async () => {
-  const { readArchivedGeneratedFixture } = await import("../../../tests/helpers/installed-fixture-ancestor.mjs");
-  const archived = await readArchivedGeneratedFixture("site");
+  const { localizedNavigationPaths, readArchivedGeneratedFixture, withPriorLocalizedNavigation } =
+    await import("../../../tests/helpers/installed-fixture-ancestor.mjs");
+  const archived = await readArchivedGeneratedFixture("site-multilingual");
   const controls = [".egeria/project.yaml", ".egeria/state.json", "apps/web/package.json"];
-  const reader = core.createInMemoryRepositoryReader(Object.fromEntries(
-    controls.map(path => [path, new TextDecoder().decode(archived.get(path))]),
-  ));
-  const { renderingContext } = assertSuccess(await core.readVerifiedProjectSnapshot(reader));
-  assert.equal(renderingContext.retainDependencyPolicy, true);
-  assert.equal(renderingContext.retainPublicContentRouting, true);
-  const originalContext = structuredClone(renderingContext);
-  const freshRoot = new URL("../../../fixtures/generated/site-0.13.0-next-16.4.5/", import.meta.url);
+  const fixtureRoot = new URL("../../../fixtures/generated/site-multilingual-0.13.0-next-16.4.5-multilingual-0.1.1/", import.meta.url);
+  const freshFiles = new Map(await Promise.all([...controls, ...localizedNavigationPaths].map(async path =>
+    [path, await readFile(new URL(path, fixtureRoot))])));
+  const earlier = await withPriorLocalizedNavigation(freshFiles);
+  async function installedContext(files) {
+    const reader = core.createInMemoryRepositoryReader(Object.fromEntries(
+      controls.map(path => [path, new TextDecoder().decode(files.get(path))]),
+    ));
+    return assertSuccess(await core.readVerifiedProjectSnapshot(reader)).renderingContext;
+  }
+  const historical = await installedContext(archived);
+  const prior = await installedContext(earlier);
+  assert.equal(historical.retainDependencyPolicy, true);
+  assert.equal(historical.retainPublicContentRouting, true);
+  assert.equal(prior.retainDuplicateLocalizedNavigation, true);
+  const originalContexts = structuredClone([historical, prior]);
   const routing = "apps/web/src/routing/routing-content-schema.ts";
   const paths = ["pnpm-workspace.yaml", "pnpm-lock.yaml", "patches/glob-unbundled-entries.patch", routing];
   const current = new Map(await Promise.all(paths.map(async path =>
-    [path, core.fingerprintFileContent(await readFile(new URL(path, freshRoot)))],
+    [path, core.fingerprintFileContent(await readFile(new URL(path, fixtureRoot)))],
   )));
   const retainedRouting = core.fingerprintFileContent(archived.get(routing));
   assert.notEqual(retainedRouting, current.get(routing));
+  const request = { profile: "site", projectName: "site-dependencies", displayName: "Site Dependencies", multilingual: true };
 
-  for (const choice of [{}, { renderingContext }]) {
+  for (const [files, context] of [[freshFiles, undefined], [archived, historical], [earlier, prior]]) {
     await withTestRoot(async owner => {
       const destination = join(owner, "project");
       const generated = assertSuccess(await core.generateProject({
-        request: { profile: "site", projectName: "site-dependencies", displayName: "Site Dependencies" },
-        destination, ...choice,
+        request,
+        destination, ...(context === undefined ? {} : { renderingContext: context }),
         verifier: { ...createFakeVerifier().verifier, prepareLockfile: verifierModule.prepareLockfile },
       }));
       for (const path of paths) {
-        const expected = path === routing && choice.renderingContext ? retainedRouting : current.get(path);
+        const expected = path === routing && context === historical ? retainedRouting : current.get(path);
+        assert.equal(core.fingerprintFileContent(await readFile(join(destination, path))), expected, path);
+        assert.equal(generated.state.managedSurfaces.find(surface => surface.path === path).fingerprint, expected, path);
+      }
+      for (const path of localizedNavigationPaths) {
+        const expected = core.fingerprintFileContent(files.get(path));
         assert.equal(core.fingerprintFileContent(await readFile(join(destination, path))), expected, path);
         assert.equal(generated.state.managedSurfaces.find(surface => surface.path === path).fingerprint, expected, path);
       }
     });
   }
-  assert.deepEqual(renderingContext, originalContext);
+  assert.deepEqual([historical, prior], originalContexts);
+  await withTestRoot(async owner => {
+    const destination = join(owner, "project");
+    let verifierCalls = 0;
+    const unexpected = async () => { verifierCalls++; throw new Error("invalid context reached preparation"); };
+    const refused = await core.generateProject({
+      request, destination, renderingContext: { ...prior, retainPublicContentRouting: true },
+      verifier: { prepareLockfile: unexpected, verifyInIsolatedCopy: unexpected },
+    });
+    assert.equal(refused.ok, false);
+    assert.equal(refused.issues[0].code, "APPLICATION_ENVIRONMENT_CONTEXT_INVALID");
+    assert.equal(verifierCalls, 0);
+    await assert.rejects(lstat(destination), { code: "ENOENT" });
+  });
 });
 
 test("preparation checks the installed workspace and lock before writing a seed", async () => {

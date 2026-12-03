@@ -494,7 +494,7 @@ export async function prepareAppProfileTransitionExecution(input: Readonly<{
       return planningFailure("PROJECT_DRIFT_DETECTED");
     }
   }
-  const validators = await loadAppTransitionContentValidators(renderingContext.retainPublicContentRouting);
+  const validators = await loadAppTransitionContentValidators(renderingContext);
   const prepared = prepareAppProfileTransition({ source, target, currentFiles, validators });
   if (!prepared.ok) {
     return prepared;
