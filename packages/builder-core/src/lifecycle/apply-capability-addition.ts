@@ -510,7 +510,7 @@ export async function applyCapabilityAddition(input: Readonly<{
   const environmentTargetContext = createCapabilityChangeRenderingContext(environmentContext, {
     applicationPersistence: input.capability === "application-persistence" || controls.project.value.selectedCapabilities.includes("application-persistence"),
     retainAppFoundation: controls.project.value.selectedCapabilities.includes("app-foundation"),
-    retainAnalyticsConsent: environmentContext.retainAnalyticsConsent,
+    preserveInstalledAnalyticsConsent: true,
   });
   const targetCatalog = createCapabilityCatalogSnapshot(verifiedCapabilityPackageVersions, environmentTargetContext.catalogSnapshot);
   if (!targetCatalog.ok) return failure("PROJECT_INSPECTION_INVALID", "precondition", "not-required");

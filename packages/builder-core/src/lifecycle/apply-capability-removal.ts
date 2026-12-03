@@ -712,7 +712,7 @@ export async function applyCapabilityRemoval(input: Readonly<{
   }, createCapabilityChangeRenderingContext(environmentContext, {
     applicationPersistence: retainsPersistence,
     retainAppFoundation: controls.project.value.selectedCapabilities.includes("app-foundation"),
-    retainAnalyticsConsent: input.capability === "analytics" ? undefined : environmentContext.retainAnalyticsConsent,
+    preserveInstalledAnalyticsConsent: input.capability !== "analytics",
   }));
   if (!desiredRender.ok) {
     return failure("PROJECT_INSPECTION_INVALID", "precondition", "not-required");

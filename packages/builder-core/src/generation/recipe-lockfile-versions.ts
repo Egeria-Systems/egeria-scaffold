@@ -5,15 +5,29 @@ const environmentLockfileKeys = [
   "portfolio-0.12.0", "site-0.13.0", "app-0.3.0",
 ] as const;
 export type EnvironmentLockfileKey = typeof environmentLockfileKeys[number];
-export type RecipeLockfileVersion = `${EnvironmentLockfileKey}-next-${typeof currentNextVersion}`;
+const retainedDependencies = "glob-14.0.3-cross-spawn-7.0.6";
+type CurrentRecipeLockfileVersion = `${EnvironmentLockfileKey}-next-${typeof currentNextVersion}`;
+export type RecipeLockfileVersion = CurrentRecipeLockfileVersion | `${CurrentRecipeLockfileVersion}-${typeof retainedDependencies}`;
+
+export function recipeLockfileVersion(key: EnvironmentLockfileKey, retained: boolean): RecipeLockfileVersion {
+  return retained ? `${key}-next-${currentNextVersion}-${retainedDependencies}` : `${key}-next-${currentNextVersion}`;
+}
+
+export function usesRetainedDependencies(version: RecipeLockfileVersion): boolean {
+  return version.endsWith(`-${retainedDependencies}`);
+}
 
 export const supportedRecipeLockfileVersions: readonly RecipeLockfileVersion[] = Object.freeze(
-  environmentLockfileKeys.map(key => `${key}-next-${currentNextVersion}` as const),
+  environmentLockfileKeys.flatMap(key => [recipeLockfileVersion(key, false), recipeLockfileVersion(key, true)]),
 );
 
 export function createRecipeLockfileUrl(version: string): URL {
-  if (!supportedRecipeLockfileVersions.some(supported => supported === version)) {
+  const supported = supportedRecipeLockfileVersions.find(candidate => candidate === version);
+  if (supported === undefined) {
     throw new TypeError("recipe-lockfile-version-unsupported");
   }
-  return new URL(`../../lockfiles/web-recipe-${version}/pnpm-lock.yaml`, import.meta.url);
+  const retained = usesRetainedDependencies(supported);
+  const directory = retained ? supported.slice(0, -retainedDependencies.length - 1) : supported;
+  const file = retained ? `pnpm-lock.${retainedDependencies}.yaml` : "pnpm-lock.yaml";
+  return new URL(`../../lockfiles/web-recipe-${directory}/${file}`, import.meta.url);
 }

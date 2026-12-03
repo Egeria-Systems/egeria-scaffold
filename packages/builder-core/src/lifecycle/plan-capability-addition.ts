@@ -6,6 +6,7 @@ import {
   createCapabilityChangeRenderingContext,
   isApplicationEnvironmentRenderingContext,
   readVerifiedProjectSnapshot,
+  renderingContextForApproval,
   verifiedCapabilityPackageVersions,
 } from "../catalog/verified-package-versions.js";
 import { createCapabilityCatalogSnapshot } from "../catalog/capability-catalog.js";
@@ -583,7 +584,7 @@ async function planCapabilityAdditionUnchecked(input: Readonly<{
   const environmentTargetContext = createCapabilityChangeRenderingContext(environmentContext, {
     applicationPersistence: capabilityValue === "application-persistence" || project.selectedCapabilities.includes("application-persistence"),
     retainAppFoundation: project.selectedCapabilities.includes("app-foundation"),
-    retainAnalyticsConsent: environmentContext.retainAnalyticsConsent,
+    preserveInstalledAnalyticsConsent: true,
   });
   const targetCatalog = createCapabilityCatalogSnapshot(verifiedCapabilityPackageVersions, environmentTargetContext.catalogSnapshot);
   if (!targetCatalog.ok) return planningFailure("PROJECT_INSPECTION_INVALID");
@@ -730,7 +731,7 @@ async function planCapabilityAdditionUnchecked(input: Readonly<{
     persistenceSnapshot = fingerprintJsonValue({
       current: prepared.value.current.files.map(({ path, content }) => ({ path, fingerprint: fingerprintFileContent(content) })),
       desired: prepared.value.desired.files.map(({ path, content }) => ({ path, fingerprint: fingerprintFileContent(content) })),
-      ...({ renderingContext: environmentContext }),
+      renderingContext: renderingContextForApproval(environmentContext),
       sourceCatalog: snapshot.value.catalog,
       targetCatalog: targetCatalog.value,
       project: controls.projectSource,

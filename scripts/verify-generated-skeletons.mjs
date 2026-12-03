@@ -133,6 +133,7 @@ const portfolioFiles = Object.freeze([
   "docs/environments.md",
   "docs/observability.md",
   "package.json",
+  "patches/glob-unbundled-entries.patch",
   "patches/next-eslint-plugin-next.patch",
   "pnpm-lock.yaml",
   "pnpm-workspace.yaml",
@@ -542,7 +543,7 @@ export const generatedFixtureContracts = Object.freeze([
     expectedAnalyticsVersion: null,
     expectedMultilingualVersion: null,
     verifyGlobalError: false,
-    expectedSurfaces: 136,
+    expectedSurfaces: 137,
     visualRegression: true,
   }),
   Object.freeze({
@@ -583,7 +584,7 @@ export const generatedFixtureContracts = Object.freeze([
     expectedAnalyticsVersion: null,
     expectedMultilingualVersion: null,
     verifyGlobalError: false,
-    expectedSurfaces: 145,
+    expectedSurfaces: 146,
     visualRegression: true,
   }),
   Object.freeze({
@@ -621,7 +622,7 @@ export const generatedFixtureContracts = Object.freeze([
     expectedAnalyticsVersion: null,
     expectedMultilingualVersion: null,
     verifyGlobalError: false,
-    expectedSurfaces: 152,
+    expectedSurfaces: 153,
     visualRegression: true,
   }),
   Object.freeze({
@@ -662,7 +663,7 @@ export const generatedFixtureContracts = Object.freeze([
     expectedAnalyticsVersion: null,
     expectedMultilingualVersion: "0.1.1",
     verifyGlobalError: true,
-    expectedSurfaces: 169,
+    expectedSurfaces: 170,
     visualRegression: false,
   }),
   Object.freeze({
@@ -713,7 +714,7 @@ export const generatedFixtureContracts = Object.freeze([
     expectedAnalyticsVersion: "0.2.0",
     expectedMultilingualVersion: "0.1.1",
     verifyGlobalError: true,
-    expectedSurfaces: 211,
+    expectedSurfaces: 212,
     visualRegression: false,
   }),
   Object.freeze({
@@ -745,7 +746,7 @@ export const generatedFixtureContracts = Object.freeze([
     expectedAnalyticsVersion: null,
     expectedMultilingualVersion: null,
     verifyGlobalError: false,
-    expectedSurfaces: 172,
+    expectedSurfaces: 173,
     visualRegression: true,
   }),
   Object.freeze({
@@ -787,7 +788,7 @@ export const generatedFixtureContracts = Object.freeze([
     expectedAnalyticsVersion: "0.2.0",
     expectedMultilingualVersion: "0.1.1",
     verifyGlobalError: true,
-    expectedSurfaces: 215,
+    expectedSurfaces: 216,
     visualRegression: false,
   }),
   Object.freeze({
@@ -816,7 +817,7 @@ export const generatedFixtureContracts = Object.freeze([
     expectedAnalyticsVersion: null,
     expectedMultilingualVersion: null,
     verifyGlobalError: false,
-    expectedSurfaces: 193,
+    expectedSurfaces: 194,
     visualRegression: false,
   }),
   Object.freeze({
@@ -831,7 +832,7 @@ export const generatedFixtureContracts = Object.freeze([
     expectedDeploymentCloudflareVersion: "0.13.0", expectedAppFoundationVersion: "0.3.0",
     expectedTransactionalEmailVersion: "0.2.0", expectedApplicationPersistenceVersion: null,
     expectedSiteRoutingVersion: null, expectedBookingCalendlyVersion: null,
-    expectedAnalyticsVersion: null, expectedMultilingualVersion: null, verifyGlobalError: false, expectedSurfaces: 165, visualRegression: false,
+    expectedAnalyticsVersion: null, expectedMultilingualVersion: null, verifyGlobalError: false, expectedSurfaces: 166, visualRegression: false,
   }),
   Object.freeze({
     identifier: "app-persistence-email", profile: "app", projectName: "acme-app-persistence-email", displayName: "Acme App Persistence Email",
@@ -845,7 +846,7 @@ export const generatedFixtureContracts = Object.freeze([
     expectedDeploymentCloudflareVersion: "0.14.0", expectedAppFoundationVersion: "0.3.0",
     expectedTransactionalEmailVersion: "0.2.0", expectedApplicationPersistenceVersion: "0.2.0",
     expectedSiteRoutingVersion: "0.5.0", expectedBookingCalendlyVersion: null,
-    expectedAnalyticsVersion: null, expectedMultilingualVersion: null, verifyGlobalError: false, expectedSurfaces: 202, visualRegression: false,
+    expectedAnalyticsVersion: null, expectedMultilingualVersion: null, verifyGlobalError: false, expectedSurfaces: 203, visualRegression: false,
   }),
   Object.freeze({
     identifier: "site-contact-form",
@@ -869,7 +870,7 @@ export const generatedFixtureContracts = Object.freeze([
     expectedMultilingualVersion: null,
     verifyGlobalError: false,
     expectedContactFormVersion: "0.2.0",
-    expectedSurfaces: 168,
+    expectedSurfaces: 169,
     visualRegression: false,
   }),
   Object.freeze({
@@ -884,7 +885,7 @@ export const generatedFixtureContracts = Object.freeze([
     expectedDeploymentCloudflareVersion: "0.17.0", expectedAppFoundationVersion: "0.3.0", expectedBackgroundJobVersion: "0.4.0",
     expectedApplicationPersistenceVersion: null, expectedTransactionalEmailVersion: null,
     expectedSiteRoutingVersion: "0.5.0", expectedBookingCalendlyVersion: null,
-    expectedAnalyticsVersion: null, expectedMultilingualVersion: null, verifyGlobalError: false, expectedSurfaces: 185, visualRegression: false,
+    expectedAnalyticsVersion: null, expectedMultilingualVersion: null, verifyGlobalError: false, expectedSurfaces: 186, visualRegression: false,
   }),
   Object.freeze({
     identifier: "app-persistence-jobs-email", profile: "app", projectName: "acme-app-persistence-jobs-email", displayName: "Acme App Persistence Jobs Email",
@@ -898,7 +899,7 @@ export const generatedFixtureContracts = Object.freeze([
     expectedDeploymentCloudflareVersion: "0.18.0", expectedAppFoundationVersion: "0.3.0", expectedBackgroundJobVersion: "0.4.0",
     expectedApplicationPersistenceVersion: "0.2.0", expectedTransactionalEmailVersion: "0.2.0",
     expectedSiteRoutingVersion: "0.5.0", expectedBookingCalendlyVersion: null,
-    expectedAnalyticsVersion: null, expectedMultilingualVersion: null, verifyGlobalError: false, expectedSurfaces: 215, visualRegression: false,
+    expectedAnalyticsVersion: null, expectedMultilingualVersion: null, verifyGlobalError: false, expectedSurfaces: 216, visualRegression: false,
   }),
 ]);
 
@@ -989,9 +990,12 @@ overrides:
   "vite@8.2.4>rolldown": "1.2.5"
   "vite@8.2.4>postcss": "8.5.26"
   "@next/eslint-plugin-next@${pluginVersion}>fast-glob": "-"
-  "@node-minify/core@9.0.2>glob": "14.0.3"
-  "@opennextjs/cloudflare@1.20.12>glob": "14.0.3"
-  "minimatch@>=7.0.0 <11.0.4": "11.0.4"
+  "eslint@9.39.5>cross-spawn": "7.1.0"
+  "@node-minify/core@9.0.2>glob": "14.0.6"
+  "@opennextjs/cloudflare@1.20.12>glob": "14.0.6"
+  "minimatch@>=7.0.0 <11.0.8": "11.0.8"
+  "miniflare@5.20261006.0-alpha>ws": "8.23.0"
+  "terser@>=5.0.0 <5.51.3": "5.51.3"
   "fast-uri@": 3.1.9
   "body-parser@": 2.4.0
   "undici@": 6.29.1
@@ -1016,6 +1020,7 @@ allowBuilds:
 
 patchedDependencies:
   "@next/eslint-plugin-next@${pluginVersion}": "patches/next-eslint-plugin-next.patch"
+  "glob@14.0.6": "patches/glob-unbundled-entries.patch"
 `;
 
 const expectedLockfilePreamble = (pluginVersion) => `lockfileVersion: '9.0'
@@ -1029,9 +1034,12 @@ overrides:
   vite@8.2.4>rolldown: 1.2.5
   vite@8.2.4>postcss: 8.5.26
   '@next/eslint-plugin-next@${pluginVersion}>fast-glob': '-'
-  '@node-minify/core@9.0.2>glob': 14.0.3
-  '@opennextjs/cloudflare@1.20.12>glob': 14.0.3
-  minimatch@>=7.0.0 <11.0.4: 11.0.4
+  eslint@9.39.5>cross-spawn: 7.1.0
+  '@node-minify/core@9.0.2>glob': 14.0.6
+  '@opennextjs/cloudflare@1.20.12>glob': 14.0.6
+  minimatch@>=7.0.0 <11.0.8: 11.0.8
+  miniflare@5.20261006.0-alpha>ws: 8.23.0
+  terser@>=5.0.0 <5.51.3: 5.51.3
   fast-uri@: 3.1.9
   body-parser@: 2.4.0
   undici@: 6.29.1
@@ -1049,6 +1057,7 @@ overrides:
 
 patchedDependencies:
   '@next/eslint-plugin-next@${pluginVersion}': 0d97aaca566ae4a55bd76e0176c30db196d7707e852a9e76deb2eb3668dc55aa
+  glob@14.0.6: d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca
 
 importers:
 `;
@@ -1534,14 +1543,14 @@ async function inspectFixture(root, contract, fixed = false) {
     fail("FIXTURE_EFFECT_BOUNDARY_INVALID");
   }
   const expectedLockFingerprint = persistence
-    ? "e70b7ad107c93d245c32f9f2c7f8424fd1c4a35a2c146679c55f30cc0c977830"
+    ? "ac963ac90d5735a09ddf038ef30b32622e9b5ea0c2593d7122aaccb7ff430590"
     : contract.profile === "portfolio"
       ? contract.expectedAppFoundationVersion === undefined
-        ? "e46a83d2b2fcd45b1368965cc02694cd60d1d9000283341e884287a9df4f3597"
-        : "526c473aa0bac20c39435216ceac88b6daca911367ac16a9a13dd1ad53fc3070"
+        ? "62ee6194af2e1acfab68880ec6c3af15fa207bb99bb427d74aa44b6d8afce9c8"
+        : "aca4fe7bd9bc1aed36bde16dbc42d6ffb90fbe374c54f20f81f6bf962f27f9db"
       : contract.expectedAppFoundationVersion === undefined
-        ? "041c4684a58db5b9e12753ce9f132fd02623cd0d8c87fc6d9a27b9d18a35a6ae"
-        : "17988722d44ecb809a7d73d7eb553b33f422596f7089ab9ee04900242260c10f";
+        ? "9101b5aa2424c605478b5a986c2456a18e271c3c6f890c0b7400bcd3d050950a"
+        : "f4d6328477b11be1cfb1cd1656d7f9751ffe274e272af1a7b11f2a0639d1f523";
   if (fingerprint(lockfile) !== expectedLockFingerprint) {
     fail("FIXTURE_LOCKFILE_INVALID");
   }
@@ -1571,19 +1580,19 @@ function contractForIdentifier(identifier) {
 }
 
 const currentFixtureDigests = Object.freeze({
-  "portfolio": "684a48b27d8d9dca077e6ab4c6ce4cc20b83d98871019ab4659e019ff46d8d9a",
-  "portfolio-calendly": "2d94b373082d905fe87421ed79909c08c3f85612a47dc9f5f2cf8a4859c07a34",
-  "site": "25140802abb24b700bbe36974b4f3f11ee73ae1ad58cc99eff78462f3b08058d",
-  "site-multilingual": "800163d76d4073b2ffd155245bef3c925abe26254b72f1a506bcdcdeec071f22",
-  "site-public-integrations": "5e18a44417ebd5a433998894e60bb4c0b6356ff8ba1630205864dc6e44b2d68e",
-  "app": "13a4ce634a4d6543521c86b8e9cf89e5b1c8e2c5e1f8e30aecb3f82f8e5a9e73",
-  "app-all-optional-integrations": "779c690fe48863485623e9bca14dab7f795d4cf1bdda857818443186db7602d6",
-  "app-persistence": "10ee6e4f5257dd5ba3f1a3e1d0bc9e5cf3b94c61416afcdf6a5e1b192870f86e",
-  "portfolio-email": "8e96559ee693c809b82767d9f6384a3d25a596c5d9321d1bb708177466080ed6",
-  "app-persistence-email": "4e2b9767e24f693f66b32c46d8c68d6bf161a80025338f89b6f9e50a40f5720b",
-  "site-contact-form": "ff6dca7ba0797ae93a1ccb39c5e40fc12a5b96caed68808c2a52cbc93c8bb288",
-  "app-jobs": "1bb947e607d067cd4cf29bea115218b0061726568a3f9f46ddad9ad761af3d46",
-  "app-persistence-jobs-email": "8306f4c02c24bcc30feff07792976e20d0e4039d754a029da277008e389b13a6",
+  "portfolio": "f1fa88bc1ff0ef5c746ed8fa348b66e1f47fea2a4c26bf42d1e37471c4b2cd99",
+  "portfolio-calendly": "6eb9d2a34c85d7437b06fb39f670644a2212bffb0c5ed290d83d183a645cf872",
+  "site": "12c05136492fe18b6fc8006b382ad23ca24bfd5a5133b5894471e8560658d7f0",
+  "site-multilingual": "451926c44a50990448191093d18218927999286ad8f0e8d8d9079dcadf0dc7f2",
+  "site-public-integrations": "6a691f190694b88ff9faf85e65d57626bddb804f306eec1f1413f23c632544b6",
+  "app": "c3cba67986e34e309fbc389b0f6071ebd4aa42438aa887f00c788da95708cb96",
+  "app-all-optional-integrations": "0373d50aab568111995124711935c1685c3af6ad55faf9191bffc130bc62cd69",
+  "app-persistence": "21512cb6e76c4ac245fd4a95f22eb819afa7c6905d8d91bb56359dcd5704dc47",
+  "portfolio-email": "a0b7193201b581cc3cac616c96576b6d6358ad9af49889f24725c3554aaedcc8",
+  "app-persistence-email": "d9fb2eb9c57bf333529ed2d0acc2a5c0c56da64a34c1f9c7fc5c8b89f15ba0d6",
+  "site-contact-form": "e023b2e7c79da1adb76159cd736cda36add374ed6987be38b316a6726bf16042",
+  "app-jobs": "9880db93dde62f04f698829ea375eb2465c0eef9dfd608cc3c3cd35afe9d0d36",
+  "app-persistence-jobs-email": "cc9d549d720bab021b5e6b0928420ae91066e0d018e7f527613efe3347de4d38",
 });
 
 export function contractForGeneratedProject(identifier, expectedProjectName) {

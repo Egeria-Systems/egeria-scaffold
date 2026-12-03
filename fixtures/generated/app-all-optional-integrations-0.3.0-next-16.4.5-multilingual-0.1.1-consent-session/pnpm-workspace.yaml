@@ -43,9 +43,12 @@ overrides:
   "vite@8.2.4>rolldown": "1.2.5"
   "vite@8.2.4>postcss": "8.5.26"
   "@next/eslint-plugin-next@16.3.3>fast-glob": "-"
-  "@node-minify/core@9.0.2>glob": "14.0.3"
-  "@opennextjs/cloudflare@1.20.12>glob": "14.0.3"
-  "minimatch@>=7.0.0 <11.0.4": "11.0.4"
+  "eslint@9.39.5>cross-spawn": "7.1.0"
+  "@node-minify/core@9.0.2>glob": "14.0.6"
+  "@opennextjs/cloudflare@1.20.12>glob": "14.0.6"
+  "minimatch@>=7.0.0 <11.0.8": "11.0.8"
+  "miniflare@5.20261006.0-alpha>ws": "8.23.0"
+  "terser@>=5.0.0 <5.51.3": "5.51.3"
   "fast-uri@": 3.1.9
   "body-parser@": 2.4.0
   "undici@": 6.29.1
@@ -71,3 +74,4 @@ allowBuilds:
 
 patchedDependencies:
   "@next/eslint-plugin-next@16.3.3": "patches/next-eslint-plugin-next.patch"
+  "glob@14.0.6": "patches/glob-unbundled-entries.patch"

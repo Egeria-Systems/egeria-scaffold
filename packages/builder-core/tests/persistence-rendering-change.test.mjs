@@ -17,6 +17,7 @@ async function reader(rendered, modify = (value) => value, lockSource) {
   return createInMemoryRepositoryReader({
     "package.json": decoder.decode(rendered.files.find(({ path }) => path === "package.json").content),
     "apps/web/package.json": JSON.stringify(modify(manifest(rendered))),
+    "pnpm-workspace.yaml": decoder.decode(rendered.files.find(({ path }) => path === "pnpm-workspace.yaml").content),
     "pnpm-lock.yaml": lockSource ?? await lock(rendered === persistent),
   });
 }
@@ -31,6 +32,42 @@ test("persistence switches exact locks and package members while retaining custo
     assert.deepEqual(actual.devDependencies, manifest(desired).devDependencies);
     assert.equal(decoder.decode(result.value.desired.files.find(({ path }) => path === "pnpm-lock.yaml").content), await lock(desired === persistent));
     assert.deepEqual(result.value.desired.surfaces, desired.surfaces);
+  }
+});
+
+test("dependency-changing selections stay within their installed workspace and lock policy", async () => {
+  const readSeed = (family, retained) => readFile(new URL(`../lockfiles/web-recipe-${family}-next-16.4.5/${retained ? "pnpm-lock.glob-14.0.3-cross-spawn-7.0.6.yaml" : "pnpm-lock.yaml"}`, import.meta.url), "utf8");
+  for (const [profile, option, baseFamily, selectedFamily] of [
+    ["app", "applicationPersistence", "app-0.3.0", "app-0.2.7-persistence"],
+    ["site", "transactionalEmailResend", "site-0.13.0", "app-0.2.7"],
+  ]) {
+    for (const retained of [true, false]) {
+      const render = async (selected, keepPolicy) => {
+        const context = createGenerationRenderingContext(selected && option === "applicationPersistence", selected && option === "transactionalEmailResend");
+        const result = await renderSkeleton({ ...request, profile, ...(selected && { [option]: true }) },
+          keepPolicy ? { ...context, retainDependencyPolicy: true } : context);
+        assert.equal(result.ok, true, JSON.stringify(result));
+        return result.value;
+      };
+      const plain = await render(false, retained);
+      const selected = await render(true, retained);
+      for (const [current, desired, from, to] of [[plain, selected, baseFamily, selectedFamily], [selected, plain, selectedFamily, baseFamily]]) {
+        const source = await readSeed(from, retained);
+        const actualReader = await reader(current, value => ({ ...value, description: "Application metadata" }), source);
+        const result = await prepareCapabilityDependencyChange({ current, desired, reader: actualReader });
+        assert.equal(result.ok, true, JSON.stringify(result));
+        const content = path => decoder.decode(result.value.desired.files.find(file => file.path === path).content);
+        assert.equal(content("pnpm-lock.yaml"), await readSeed(to, retained));
+        assert.equal(content("pnpm-workspace.yaml"), decoder.decode(desired.files.find(file => file.path === "pnpm-workspace.yaml").content));
+        assert.equal(JSON.parse(content("apps/web/package.json")).description, "Application metadata");
+        const crossed = await prepareCapabilityDependencyChange({ current, desired: await render(desired === selected, !retained), reader: actualReader });
+        assert.equal(crossed.ok, false);
+        const drift = await prepareCapabilityDependencyChange({ current, desired, reader: {
+          readText: path => path === "pnpm-workspace.yaml" ? Promise.resolve({ kind: "file", content: "modified workspace" }) : actualReader.readText(path),
+        } });
+        assert.equal(drift.ok, false);
+      }
+    }
   }
 });
 test("persistence refuses custom dependency graphs, changed owned scripts, colliding additions and changed lock bytes", async () => {

@@ -17,6 +17,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import test from "node:test";
+import { assertInstalledConsent, consentWitnesses, readConsentView, withPriorConsentSession } from "./helpers/analytics-consent-view.mjs";
 import { createGenerationRenderingContext } from "../dist/catalog/verified-package-versions.js";
 const currentTransitionCohorts = [
   { label: "Current", generation: "current", portfolio: "0.12.0", site: "0.13.0", app: "0.3.0" },
@@ -608,9 +609,12 @@ test("app transitions execute in real linked worktrees through production Git an
 
 test("installed incoming app transitions ignore changed generation defaults", async () => {
   const repository = createRepository(await readArchivedGeneratedFixture("site"));
+  const approval = "sha256:4b114a2c355311bfb3258c6152876dca8e1edd89912c18ca9f104376d96dafc2";
+  assert.equal(core.fingerprintFileContent(repository.files.get("pnpm-lock.yaml")), "sha256:041c4684a58db5b9e12753ce9f132fd02623cd0d8c87fc6d9a27b9d18a35a6ae");
   const recipes = core.profileRecipes.splice(0);
   try {
-    const execution = await runAppTransition(repository);
+    assert.equal((await approvedAppPlan(repository.reader)).planFingerprint, approval);
+    const execution = await invokeApply(repository, { toProfile: "app", approvedPlanFingerprint: approval });
     assert.equal(execution.result.ok, true, JSON.stringify(execution.result));
     const manifest = JSON.parse(decode(repository.files.get("apps/web/package.json")));
     assert.equal(manifest.devDependencies.vitest, "5.0.3");
@@ -618,9 +622,33 @@ test("installed incoming app transitions ignore changed generation defaults", as
     const state = core.parseStateJson(decode(repository.files.get(".egeria/state.json")));
     assert.equal(state.ok, true);
     assert.deepEqual(state.value.origin, { profile: "app", recipeVersion: "0.3.0" });
-    assert.deepEqual(repository.files.get("pnpm-lock.yaml"), bytes(await readFile(resolve(packageRoot, "lockfiles/web-recipe-app-0.3.0-next-16.4.5/pnpm-lock.yaml"))));
+    assert.equal(core.fingerprintFileContent(repository.files.get("pnpm-lock.yaml")), "sha256:17988722d44ecb809a7d73d7eb553b33f422596f7089ab9ee04900242260c10f");
   } finally {
     core.profileRecipes.push(...recipes);
+  }
+});
+
+test("archived site approval refuses changed state bytes and a fresh dependency target before effects", async () => {
+  const original = await readArchivedGeneratedFixture("site");
+  const approval = (await approvedAppPlan(createRepository(original).reader)).planFingerprint;
+  const changed = new Map(original);
+  changed.set(".egeria/state.json", bytes(decode(original.get(".egeria/state.json")) + "\n"));
+  const fresh = await loadEntries(resolve(packageRoot, "../../fixtures/generated/site-0.13.0-next-16.4.5"));
+  for (const source of [changed, fresh]) {
+    const repository = createRepository(source);
+    const replanned = await approvedAppPlan(repository.reader);
+    assert.notEqual(replanned.planFingerprint, approval);
+    const refused = await invokeApply(repository, { toProfile: "app", approvedPlanFingerprint: approval });
+    assertFailure(refused.result, { code: "PROFILE_TRANSITION_PLAN_APPROVAL_INVALID", phase: "precondition", recovery: "not-required" });
+    assert.deepEqual(refused.verifierCalls, []);
+    assert.deepEqual(repository.writes, []);
+    assertUnchanged(repository, snapshotFiles(source));
+    if (source === fresh) {
+      assert.equal(core.fingerprintFileContent(source.get("pnpm-lock.yaml")), "sha256:9101b5aa2424c605478b5a986c2456a18e271c3c6f890c0b7400bcd3d050950a");
+      const applied = await invokeApply(repository, { toProfile: "app", approvedPlanFingerprint: replanned.planFingerprint });
+      assert.equal(applied.result.ok, true, JSON.stringify(applied.result));
+      assert.equal(core.fingerprintFileContent(repository.files.get("pnpm-lock.yaml")), "sha256:f4d6328477b11be1cfb1cd1656d7f9751ffe274e272af1a7b11f2a0639d1f523");
+    }
   }
 });
 
@@ -797,16 +825,20 @@ const consentRuntimePath = "apps/web/src/integrations/analytics/analytics-runtim
 
 test("site-to-app preserves its installed deployment, consent bytes and Next graph", async () => {
   for (const retainDeployment of [false, true]) {
-    for (const retainConsent of [undefined, true]) {
-      const context = createGenerationRenderingContext(false, false, false, retainConsent, retainDeployment);
-      const source = await appTransitionSource("site", 4, "current", context);
+    for (const view of ["preSession", "session", "corrected"]) {
+      const context = createGenerationRenderingContext(false, false, false, view === "preSession" ? true : undefined, retainDeployment);
+      const generated = await appTransitionSource("site", 4, "current", context);
+      const source = view === "session" ? await withPriorConsentSession(generated) : generated;
+      const uiPath = "apps/web/src/presentation/content-page.tsx";
+      source.set(uiPath, bytes(decode(source.get(uiPath)) + "\n// Application customization.\n"));
       const oldState = JSON.parse(decode(source.get(".egeria/state.json")));
       const repository = createRepository(source);
       const plan = await approvedAppPlan(repository.reader);
-      assert.ok(plan.dispositions.some(({ path, kind }) => path === consentRuntimePath && kind === "preserve-file"));
+      for (const witness of consentWitnesses) assert.ok(plan.dispositions.some(({ path, kind }) => path === witness.path && kind === "preserve-file"), witness.path);
       const execution = await runAppTransition(repository);
       assert.equal(execution.result.ok, true, JSON.stringify(execution.result));
-      assert.deepEqual(repository.files.get(consentRuntimePath), source.get(consentRuntimePath));
+      assertInstalledConsent(repository.files, await readConsentView(view));
+      assert.deepEqual(repository.files.get(uiPath), source.get(uiPath));
       const next = JSON.parse(decode(repository.files.get("apps/web/package.json"))).dependencies.next;
       assert.equal(next, "16.4.5");
       assert.deepEqual(repository.files.get("pnpm-lock.yaml"), bytes(await readFile(resolve(packageRoot,
@@ -826,6 +858,8 @@ test("portfolio execution refuses unadmitted retained and fresh visual inputs be
   const sources = [
     await readArchivedGeneratedFixture("portfolio"),
     await appTransitionSource("portfolio"),
+    await withPriorConsentSession(await appTransitionSource("portfolio", 4)),
+    await appTransitionSource("portfolio", 4),
   ];
   for (const source of sources) {
     const repository = createRepository(source);

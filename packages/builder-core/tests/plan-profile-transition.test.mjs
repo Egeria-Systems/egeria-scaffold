@@ -179,6 +179,18 @@ test("site planning binds the current target without mutation or control-file ac
   assert.equal(result.value.target.recipeVersion, "0.3.0");
   assert.equal(result.value.actions.some(({ path }) => path.startsWith(".egeria/")), false);
   assert.deepEqual(result.value.requiredApprovals, ["transform", "verified-final-diff"]);
+  const archived = await readArchivedGeneratedFixture("site");
+  const retained = await planFromEntries(archived);
+  assert.equal(retained.ok, true, JSON.stringify(retained));
+  assert.notEqual(result.value.planFingerprint, retained.value.planFingerprint);
+  for (const plan of [result.value, retained.value]) {
+    assert.deepEqual(plan.actions.filter(action => action.path === "pnpm-lock.yaml"), [{
+      kind: "replace-file", path: "pnpm-lock.yaml", reason: "recognized-source", owner: "builder-kernel", ownership: "managed",
+    }]);
+  }
+  const crossed = cloneEntries(entries);
+  crossed.set("pnpm-lock.yaml", archived.get("pnpm-lock.yaml"));
+  assertFailure(await planFromEntries(crossed), "PROJECT_DRIFT_DETECTED");
 });
 
 test("site transition validates French booking copy in a retained bilingual selection", async context => {

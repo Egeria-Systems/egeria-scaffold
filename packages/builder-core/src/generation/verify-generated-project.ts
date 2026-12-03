@@ -30,10 +30,12 @@ import {
   createRecipeLockfileUrl,
   declaresCurrentNext,
   hasCurrentNextFingerprint,
+  installedRecipeLockfileVersion,
   parsePackageManifest,
   resolveRecipeLockfileVersion,
   type RecipeLockfileIdentity,
 } from "./recipe-lockfiles.js";
+import type { RecipeLockfileVersion } from "./recipe-lockfile-versions.js";
 import {
   classifyLockfileOnlyTransition,
   cleanupOwnedDirectory,
@@ -408,11 +410,12 @@ async function requirePnpmVersion(input: Readonly<{
 
 // Generation verifies before state is persisted. Installed lifecycle verifies while
 // the previous state is still present, before recording the new capability tuple.
-async function supportsNextState(root: string, source: ReadonlyMap<string, unknown>): Promise<boolean> {
+async function supportsNextState(root: string, source: ReadonlyMap<string, unknown>, seed?: RecipeLockfileVersion): Promise<boolean> {
   const path = ".egeria/state.json";
   if (!source.has(path)) return true;
   const state = parseStateJson(await readFile(join(root, path), "utf8"));
-  return state.ok && hasCurrentNextFingerprint(state.value);
+  return state.ok && hasCurrentNextFingerprint(state.value) &&
+    (seed === undefined || (source.has("pnpm-workspace.yaml") && installedRecipeLockfileVersion(state.value) === seed));
 }
 
 export async function prepareLockfile(
@@ -443,8 +446,9 @@ export async function prepareLockfile(
     const lockfileVersion = resolveRecipeLockfileVersion(
       recipeIdentity,
       parsePackageManifest(manifestSource),
+      before.has("pnpm-workspace.yaml") ? await readFile(join(fixedRoot, "pnpm-workspace.yaml")) : undefined,
     );
-    if (lockfileVersion === undefined || !(await supportsNextState(fixedRoot, before))) {
+    if (lockfileVersion === undefined || !(await supportsNextState(fixedRoot, before, lockfileVersion))) {
       return issue(
         "LOCKFILE_PREPARATION_FAILED",
         "recipe-lockfile-unavailable",

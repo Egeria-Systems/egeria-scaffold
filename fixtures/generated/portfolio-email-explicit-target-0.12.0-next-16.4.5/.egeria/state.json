@@ -402,7 +402,7 @@
       "path": "apps/web/.env.example"
     },
     {
-      "fingerprint": "sha256:526c473aa0bac20c39435216ceac88b6daca911367ac16a9a13dd1ad53fc3070",
+      "fingerprint": "sha256:aca4fe7bd9bc1aed36bde16dbc42d6ffb90fbe374c54f20f81f6bf962f27f9db",
       "fingerprintTarget": {
         "kind": "file"
       },
@@ -426,6 +426,19 @@
       },
       "ownership": "application-owned",
       "path": ".gitignore"
+    },
+    {
+      "fingerprint": "sha256:d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca",
+      "fingerprintTarget": {
+        "kind": "file"
+      },
+      "identifier": "builder-glob-module-entries-patch",
+      "mergeStrategy": "replace-file",
+      "owner": {
+        "kind": "builder-kernel"
+      },
+      "ownership": "managed",
+      "path": "patches/glob-unbundled-entries.patch"
     },
     {
       "fingerprint": "sha256:5affb1baee147023b57f32c9947fab4c64de9afe613fe89d28c6ff4e2a2231e8",
@@ -865,7 +878,7 @@
       "path": "apps/web/package.json"
     },
     {
-      "fingerprint": "sha256:5e0c092b271e3322a583c6a9ce037e8f6943c9719e0658ce8bb8e7bae10d4984",
+      "fingerprint": "sha256:1a3a102b7a7d57f608c6701c4c04756e8d90c15b894d049ee6171d6d712719ab",
       "fingerprintTarget": {
         "kind": "file"
       },

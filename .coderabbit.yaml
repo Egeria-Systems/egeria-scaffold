@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+inheritance: true
+reviews:
+  path_filters:
+    # Review globs match relative paths. Git sparse checkout needs root traversal and an anchored lock exclusion.
+    - "/*"
+    - "**/pnpm-lock.yaml"
+    - "**/!(pnpm-lock.yaml)"
+    - "!/**/pnpm-lock.yaml"
+    - "packages/builder-core/lockfiles/web-recipe-app-0.2.7-next-16.4.5/pnpm-lock.yaml"
+    - "packages/builder-core/lockfiles/web-recipe-app-0.2.7-persistence-next-16.4.5/pnpm-lock.yaml"
+    - "packages/builder-core/lockfiles/web-recipe-app-0.3.0-next-16.4.5/pnpm-lock.yaml"
+    - "packages/builder-core/lockfiles/web-recipe-portfolio-0.11.7-foundation-next-16.4.5/pnpm-lock.yaml"
+    - "packages/builder-core/lockfiles/web-recipe-portfolio-0.12.0-next-16.4.5/pnpm-lock.yaml"
+    - "packages/builder-core/lockfiles/web-recipe-site-0.13.0-next-16.4.5/pnpm-lock.yaml"

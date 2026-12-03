@@ -6,6 +6,8 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import test from "node:test";
 
 import { inspectDependencyAuditInputs, runDependencyAudit } from "../../scripts/lib/dependency-audit.mjs";
+import { generatedFixtureContracts } from "../../scripts/verify-generated-skeletons.mjs";
+import { readArchivedGeneratedFixture } from "../helpers/installed-fixture-ancestor.mjs";
 
 const instant = Date.parse("2026-11-18T16:00:00Z");
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -149,6 +151,46 @@ test("known graph counts still reject an otherwise valid audit", async t => {
   await assert.rejects(runDependencyAudit(input, adapters), /DEPENDENCY_AUDIT_FAILED/);
 });
 
+test("current and retained generated graphs bind their counts and reject blocking advisories", async t => {
+  const suffix = "-minimatch-11.0.8-ws-8.23.0-terser-5.51.3";
+  const ids = new Set();
+  for (const [family, dependencies, historicalDev, optionalDependencies, historicalTotal] of [
+    ["portfolio", 321, 453, 180, 876], ["site", 321, 453, 180, 876], ["app", 325, 453, 188, 888],
+    ["portfolio-email", 325, 453, 188, 888], ["app-persistence", 326, 485, 213, 921],
+  ]) {
+    const archived = await readArchivedGeneratedFixture(family);
+    const contract = generatedFixtureContracts.find(row => row.identifier === family);
+    const committed = new URL("../../" + contract.relativeRoot + "/", import.meta.url);
+    for (const retained of [true, false]) {
+      const id = retained ? family : family + suffix;
+      const { directory, input, adapters } = await fixture(t);
+      for (const name of ["pnpm-lock.yaml", "pnpm-workspace.yaml"]) {
+        await writeFile(join(directory, name), retained ? archived.get(name) : await readFile(new URL(name, committed)));
+      }
+      const recognized = await inspectDependencyAuditInputs(directory);
+      assert.equal(recognized.graph.id, id);
+      ids.add(id);
+      const counts = { dependencies, devDependencies: historicalDev - (retained ? 0 : 1),
+        optionalDependencies, totalDependencies: historicalTotal - (retained ? 0 : 1) };
+      assert.deepEqual(recognized.graph.dependencyCounts, counts);
+      for (const [severity, delta] of [[undefined, 0], [undefined, 1], ["moderate", 0], ["high", 0], ["critical", 0]]) {
+        const report = reportFor(severity);
+        Object.assign(report.metadata, counts, { totalDependencies: counts.totalDependencies + delta });
+        const result = raw(severity ? 1 : 0, report);
+        const execution = runDependencyAudit(input, { ...adapters, inspectInputs: inspectDependencyAuditInputs, runProcess: async () => result });
+        if (severity || delta) {
+          await assert.rejects(execution, /DEPENDENCY_AUDIT_FAILED/);
+        } else {
+          const accepted = await execution;
+          assert.equal(accepted.graph, id);
+          assert.equal(accepted.status, "passed");
+        }
+      }
+    }
+  }
+  assert.equal(ids.size, 10);
+});
+
 test("real generated inputs identify a known graph and bind both audit files", async t => {
   const committed = new URL("../../fixtures/generated/portfolio-0.12.0-next-16.4.5/", import.meta.url);
   const directory = await mkdtemp(join(tmpdir(), "egeria-audit-inputs-"));
@@ -156,7 +198,7 @@ test("real generated inputs identify a known graph and bind both audit files", a
   const names = ["pnpm-lock.yaml", "pnpm-workspace.yaml"];
   for (const name of names) await writeFile(join(directory, name), await readFile(new URL(name, committed)));
   const recognized = await inspectDependencyAuditInputs(directory);
-  assert.equal(recognized.graph.id, "portfolio");
+  assert.equal(recognized.graph.id, "portfolio-minimatch-11.0.8-ws-8.23.0-terser-5.51.3");
   for (const name of names) {
     const path = join(directory, name);
     const original = await readFile(path);

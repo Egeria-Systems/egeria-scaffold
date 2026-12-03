@@ -702,10 +702,10 @@ test("fixture inspection accepts only the exact portable generated trees", async
       ["site-public-integrations", "app-all-optional-integrations"].includes(contract.identifier) ? "0.2.0" : null,
     );
     const surfaces = {
-      portfolio: 136, "portfolio-calendly": 145, site: 152, "site-multilingual": 169,
-      "site-public-integrations": 211, app: 172, "app-all-optional-integrations": 215,
-      "app-persistence": 193, "portfolio-email": 165, "app-persistence-email": 202,
-      "site-contact-form": 168, "app-jobs": 185, "app-persistence-jobs-email": 215,
+      portfolio: 137, "portfolio-calendly": 146, site: 153, "site-multilingual": 170,
+      "site-public-integrations": 212, app: 173, "app-all-optional-integrations": 216,
+      "app-persistence": 194, "portfolio-email": 166, "app-persistence-email": 203,
+      "site-contact-form": 169, "app-jobs": 186, "app-persistence-jobs-email": 216,
     };
     assert.equal(contract.expectedSurfaces, surfaces[contract.identifier]);
     assert.equal(contract.visualRegression, ["portfolio", "portfolio-calendly", "site", "app"].includes(contract.identifier));
@@ -735,10 +735,10 @@ test("fixture inspection accepts only the exact portable generated trees", async
   const analyticsSite = generatedFixtureContracts.find(
     ({ identifier }) => identifier === "site-public-integrations",
   );
-  assert.equal(basePortfolio.expectedFiles.length, 82);
-  assert.equal(site.expectedFiles.length, 98);
-  assert.equal(multilingualSite.expectedFiles.length, 115);
-  assert.equal(analyticsSite.expectedFiles.length, 157);
+  assert.equal(basePortfolio.expectedFiles.length, 83);
+  assert.equal(site.expectedFiles.length, 99);
+  assert.equal(multilingualSite.expectedFiles.length, 116);
+  assert.equal(analyticsSite.expectedFiles.length, 158);
   assert.equal(
     calendlyPortfolio.expectedFiles.length,
     basePortfolio.expectedFiles.length - 1 + 10,
@@ -1038,12 +1038,12 @@ test("fixture inspection rejects unapproved dependency and execution policy", as
 
     for (const [name, replacement] of [
       ["missing-glob-override", ""],
-      ["stale-glob-override", '  "@node-minify/core@9.0.2>glob": "10.3.3"\n'],
+      ["stale-glob-override", '  "@node-minify/core@9.0.2>glob": "14.0.3"\n'],
     ]) {
       const root = await copyFixture(owner, "portfolio", name);
       const policyPath = join(root, "pnpm-workspace.yaml");
       const policy = await readFile(policyPath, "utf8");
-      const changed = policy.replace('  "@node-minify/core@9.0.2>glob": "14.0.3"\n', replacement);
+      const changed = policy.replace('  "@node-minify/core@9.0.2>glob": "14.0.6"\n', replacement);
       assert.notEqual(changed, policy);
       await writeFile(policyPath, changed);
       await expectFixtureError(() => inspectGeneratedFixture(root, "portfolio"), "FIXTURE_WORKSPACE_POLICY_INVALID");

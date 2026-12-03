@@ -318,7 +318,7 @@
       "path": "apps/web/tests/unit/analytics-provider-contract.test.ts"
     },
     {
-      "fingerprint": "sha256:34877e6b0fe8a5b9f3c54ef1cf3f60f2edc38e49ccdf081282a09bc2bf068ebb",
+      "fingerprint": "sha256:269223bdd18e103e57ff49a3f6dcd5b8a5c33da26ca6c722646cd2251c290ad3",
       "fingerprintTarget": {
         "kind": "file"
       },
@@ -332,7 +332,7 @@
       "path": "apps/web/src/integrations/analytics/analytics-runtime.ts"
     },
     {
-      "fingerprint": "sha256:a7e01363fbda316107ec335d9d91f1ee6034d405feccdc35bf3b75788403bb6b",
+      "fingerprint": "sha256:d9f8fed9f9072007a61fd40142bcf9db183b68e664f6993ca20c003faaa0cbca",
       "fingerprintTarget": {
         "kind": "file"
       },
@@ -512,7 +512,7 @@
       "path": "apps/web/.env.example"
     },
     {
-      "fingerprint": "sha256:041c4684a58db5b9e12753ce9f132fd02623cd0d8c87fc6d9a27b9d18a35a6ae",
+      "fingerprint": "sha256:9101b5aa2424c605478b5a986c2456a18e271c3c6f890c0b7400bcd3d050950a",
       "fingerprintTarget": {
         "kind": "file"
       },
@@ -536,6 +536,19 @@
       },
       "ownership": "application-owned",
       "path": ".gitignore"
+    },
+    {
+      "fingerprint": "sha256:d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca",
+      "fingerprintTarget": {
+        "kind": "file"
+      },
+      "identifier": "builder-glob-module-entries-patch",
+      "mergeStrategy": "replace-file",
+      "owner": {
+        "kind": "builder-kernel"
+      },
+      "ownership": "managed",
+      "path": "patches/glob-unbundled-entries.patch"
     },
     {
       "fingerprint": "sha256:b14bc2c2db4f19be44ac1f0f1b901844545bb3174862cd0b561eacb03db9e7e1",
@@ -975,7 +988,7 @@
       "path": "apps/web/package.json"
     },
     {
-      "fingerprint": "sha256:25f93c3fceeaa13d129748db36f171706ee5ceef5c55a1e529ffcff762057c6b",
+      "fingerprint": "sha256:a5721a990945f9da970a4c94c8c2868a6733ecc8a7a6e827466047050c03eace",
       "fingerprintTarget": {
         "kind": "file"
       },

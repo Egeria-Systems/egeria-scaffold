@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { parseDocument } from "yaml";
+import { assertInstalledConsent, consentWitnesses, readConsentView } from "./helpers/analytics-consent-view.mjs";
 
 import { createTemplateCatalog } from "../dist/generation/template-catalog.js";
 import {
@@ -133,14 +134,20 @@ test("persistence target views preserve installed bytes independently of public 
     "apps/web/tests/bindings/application-persistence.test.ts",
     "docs/application-persistence.md",
   ]);
-  for (const path of persistencePaths) {
+  const workspacePath = "pnpm-workspace.yaml";
+  for (const path of [...persistencePaths, workspacePath]) {
     const previous = Buffer.from(archivedFiles.get(path));
     const current = await readFile(new URL(path, fixture));
     assert.deepEqual(Buffer.from(installed.files.find(file => file.path === path).content), previous, path);
     assert.deepEqual(Buffer.from(fresh.files.find(file => file.path === path).content), current, path);
     assert.notDeepEqual(current, previous, path);
   }
-  const sharedFiles = ({ files }) => snapshotBytes(files.filter(file => !persistencePaths.has(file.path)));
+  const globPatch = "patches/glob-unbundled-entries.patch";
+  assert.equal(installed.files.some(file => file.path === globPatch), false);
+  assert.equal(createHash("sha256").update(fresh.files.find(file => file.path === globPatch).content).digest("hex"),
+    "d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca");
+  const sharedFiles = ({ files }) => snapshotBytes(files.filter(({ path }) =>
+    path !== workspacePath && path !== globPatch && !persistencePaths.has(path)));
   assert.deepEqual(sharedFiles(fresh), sharedFiles(installed));
 
   const mappingPath = "apps/web/src/configuration/application-database.ts";
@@ -190,6 +197,64 @@ test("installed persistence requires one eligible canonical mapping declaration"
       assert.equal(createVerifiedProjectSnapshot(candidateProject, candidateState).ok, false);
     });
   }
+});
+
+test("installed rendering binds the workspace policy to its family and recognized lock", async () => {
+  const core = await import("../dist/index.js");
+  const { createVerifiedProjectSnapshot } = await import("../dist/catalog/verified-package-versions.js");
+  const { readArchivedGeneratedFixture } = await import("../../../tests/helpers/installed-fixture-ancestor.mjs");
+  const files = await readArchivedGeneratedFixture("site");
+  const project = assertSuccess(core.parseProjectYaml(Buffer.from(files.get(".egeria/project.yaml")).toString()));
+  const state = JSON.parse(Buffer.from(files.get(".egeria/state.json")).toString());
+  const workspace = state.managedSurfaces.find(s => s.path === "pnpm-workspace.yaml");
+  const lock = state.managedSurfaces.find(s => s.path === "pnpm-lock.yaml");
+  const others = state.managedSurfaces.filter(s => s !== lock && s !== workspace);
+  const select = (...declarations) => createVerifiedProjectSnapshot(project, { ...state, managedSurfaces: [...others, ...declarations] });
+  for (const result of [select(workspace, lock), select(workspace), select(workspace, { ...lock, fingerprint: core.fingerprintFileContent(Buffer.from("verifier-provided lock")) })]) {
+    const snapshot = assertSuccess(result);
+    const reconstructed = assertSuccess(await core.renderSkeleton({ profile: "site", projectName: project.project.name, displayName: project.project.displayName,
+      packageVersions: core.verifiedCapabilityPackageVersions }, snapshot.renderingContext));
+    assert.deepEqual(reconstructed.files.find(f => f.path === workspace.path).content, files.get(workspace.path));
+  }
+  for (const result of [
+    select(lock), select(workspace, workspace, lock), select({ ...workspace, identifier: "other-workspace" }, lock),
+    select({ ...workspace, ownership: "application-owned" }, lock), select({ ...workspace, owner: { kind: "capability", identifier: "analytics" } }, lock),
+    select({ ...workspace, fingerprint: "sha256:" + "0".repeat(64) }, lock), select(workspace, { ...lock, path: "other-lock.yaml" }),
+    select(workspace, { ...lock, fingerprint: "sha256:9101b5aa2424c605478b5a986c2456a18e271c3c6f890c0b7400bcd3d050950a" }),
+    select(workspace, { ...lock, fingerprint: "sha256:17988722d44ecb809a7d73d7eb553b33f422596f7089ab9ee04900242260c10f" }),
+    createVerifiedProjectSnapshot(project, { ...state, ejections: [workspace.path] }),
+    createVerifiedProjectSnapshot({ ...project, ejectedAreas: [lock.path] }, state),
+  ]) assert.equal(result.ok, false);
+});
+
+test("installed dependency views bind the current managed glob patch to its workspace", async () => {
+  const core = await import("../dist/index.js");
+  const { createVerifiedProjectSnapshot } = await import("../dist/catalog/verified-package-versions.js");
+  const request = { profile: "site", projectName: "installed-patch", displayName: "Installed Patch",
+    packageVersions: core.verifiedCapabilityPackageVersions };
+  const path = "patches/glob-unbundled-entries.patch";
+  const expected = {
+    identifier: "builder-glob-module-entries-patch", path, owner: { kind: "builder-kernel" }, ownership: "managed",
+    fingerprintTarget: { kind: "file" }, mergeStrategy: "replace-file", fingerprint: "sha256:d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca",
+  };
+  const current = assertSuccess(await core.renderSkeleton(request));
+  const state = renderingState(core, current);
+  const neighbors = state.managedSurfaces.filter(surface => surface.path !== path);
+  assert.deepEqual(state.managedSurfaces.filter(surface => surface.path === path), [expected]);
+  assert.equal(createVerifiedProjectSnapshot(current.project, state).ok, true);
+  for (const declarations of [
+    [], [expected, expected], [{ ...expected, identifier: "another-patch" }], [{ ...expected, path: "other.patch" }],
+    [{ ...expected, fingerprint: core.fingerprintFileContent(Buffer.from("changed patch")) }],
+    [{ ...expected, owner: { kind: "capability", identifier: "analytics" } }], [{ ...expected, ownership: "application-owned" }],
+  ]) assert.equal(createVerifiedProjectSnapshot(current.project, { ...state, managedSurfaces: [...neighbors, ...declarations] }).ok, false);
+  assert.equal(createVerifiedProjectSnapshot({ ...current.project, ejectedAreas: [path] }, state).ok, false);
+  assert.equal(createVerifiedProjectSnapshot(current.project, { ...state, ejections: [path] }).ok, false);
+  const archived = assertSuccess(await core.renderSkeleton(request, { ...core.createApplicationEnvironmentRenderingContext(), retainDependencyPolicy: true }));
+  const archivedState = renderingState(core, archived);
+  assert.equal(archived.files.some(file => file.path === path), false);
+  assert.equal(archivedState.managedSurfaces.some(surface => surface.path === path), false);
+  assert.equal(createVerifiedProjectSnapshot(archived.project, archivedState).ok, true);
+  assert.equal(createVerifiedProjectSnapshot(archived.project, { ...archivedState, managedSurfaces: [...archivedState.managedSurfaces, expected] }).ok, false);
 });
 
 test("installed rendering requires a supported Next fingerprint", async (t) => {
@@ -464,6 +529,7 @@ const portfolioPaths = [
   "apps/web/vitest.config.ts",
   "apps/web/wrangler.jsonc",
   "package.json",
+  "patches/glob-unbundled-entries.patch",
   "patches/next-eslint-plugin-next.patch",
   "pnpm-workspace.yaml",
   "apps/web/.dev.vars.example",
@@ -560,6 +626,7 @@ const sitePaths = [
   "apps/web/vitest.config.ts",
   "apps/web/wrangler.jsonc",
   "package.json",
+  "patches/glob-unbundled-entries.patch",
   "patches/next-eslint-plugin-next.patch",
   "pnpm-workspace.yaml",
   "apps/web/.dev.vars.example",
@@ -5755,8 +5822,8 @@ test("profiles remain narrow and exclude later capabilities and surfaces", async
 test("ownership descriptors cover every generated surface without overlap", async () => {
   const renderSkeleton = await loadRenderSkeleton();
   for (const [profile, expectedCount] of [
-    ["portfolio", 133],
-    ["site", 149],
+    ["portfolio", 134],
+    ["site", 150],
   ]) {
     const rendered = assertSuccess(
       await renderSkeleton({
@@ -5903,7 +5970,7 @@ test("ownership descriptors cover every generated surface without overlap", asyn
       packageVersions,
     }),
   );
-  assert.equal(selected.surfaces.length, 142);
+  assert.equal(selected.surfaces.length, 143);
   assert.deepEqual(
     selected.surfaces
       .filter(
@@ -6410,7 +6477,10 @@ test("rendering context factories preserve positional choices and refuse the ret
   const core = await import("../dist/index.js");
   for (const factory of [core.createGenerationRenderingContext, core.createApplicationEnvironmentRenderingContext]) {
     const defaults = factory();
-    const retained = factory(true, true, false, true, true, true, true, true);
+    const positionalChoices = [true, true, false, true, true, true, true, true];
+    const retained = factory(...positionalChoices);
+    assert.equal(Object.hasOwn(retained, "retainDependencyPolicy"), false);
+    assert.deepEqual(factory(...positionalChoices, true), retained);
     assert.equal(retained.catalogSnapshot.deploymentCloudflare, "0.10.0");
     for (const choice of ["retainAppFoundation", "retainAnalyticsConsent", "retainSections", "retainPublicContentRouting", "retainPersistenceTarget"]) {
       assert.equal(retained[choice], true, choice);
@@ -6424,46 +6494,76 @@ test("rendering context factories preserve positional choices and refuse the ret
   }
 });
 
-test("current Next projects preserve exact installed and fresh consent bytes", async () => {
+test("current Next projects reconstruct each complete installed consent view", async () => {
   const core = await import("../dist/index.js");
-  const { createVerifiedProjectSnapshot } = await import("../dist/catalog/verified-package-versions.js");
-  const paths = [
-    "apps/web/src/integrations/analytics/analytics-runtime.ts",
-    "apps/web/src/integrations/analytics/analytics-consent.tsx",
-    "apps/web/tests/unit/analytics-runtime.test.ts",
-    "apps/web/tests/component/analytics-consent.test.tsx",
-    "apps/web/tests/e2e/analytics-consent.spec.ts",
-  ];
-  const templateRoot = new URL("../templates/analytics/application-environments/", import.meta.url);
-  const baseline = await Promise.all(paths.map(path => readFile(new URL(path, templateRoot))));
+  const { createVerifiedProjectSnapshot, isApplicationEnvironmentRenderingContext } = await import("../dist/catalog/verified-package-versions.js");
+  const freshContext = core.createApplicationEnvironmentRenderingContext();
+  const contexts = {
+    preSession: core.createApplicationEnvironmentRenderingContext(false, false, false, true),
+    session: { ...freshContext, retainAnalyticsConsentSession: true },
+    corrected: freshContext,
+  };
+  assert.equal(isApplicationEnvironmentRenderingContext({ ...contexts.preSession, retainAnalyticsConsentSession: true }), false);
+  assert.equal(isApplicationEnvironmentRenderingContext({ ...freshContext, retainAnalyticsConsentSession: "unknown" }), false);
   for (const profile of ["portfolio", "site", "app"]) {
     for (const multilingual of [false, true]) {
       const request = { profile, projectName: "consent-rendering", displayName: "Consent rendering",
-        packageVersions: core.verifiedCapabilityPackageVersions, analytics: analyticsSettings, ...(multilingual ? { multilingual: true } : {}) };
-      const currentContext = core.createApplicationEnvironmentRenderingContext();
-      const priorContext = core.createApplicationEnvironmentRenderingContext(false, false, false, true);
-      const current = assertSuccess(await core.renderSkeleton(request, currentContext));
-      const prior = assertSuccess(await core.renderSkeleton(request, priorContext));
-      assert.deepEqual(prior.files.map(({ path }) => path), current.files.map(({ path }) => path));
-      assert.deepEqual(prior.surfaces, current.surfaces);
-      const next = parseGeneratedJson(current.files, "apps/web/package.json").dependencies.next;
-      assert.equal(next, "16.4.5");
-      const currentFiles = new Map(current.files.map(({ path, content }) => [path, Buffer.from(content)]));
-      const priorFiles = new Map(prior.files.map(({ path, content }) => [path, Buffer.from(content)]));
-      assert.deepEqual([...currentFiles.keys()].filter(path => !currentFiles.get(path).equals(priorFiles.get(path))).sort(), [...paths].sort());
-      for (const [index, path] of paths.entries()) assert.deepEqual(priorFiles.get(path), baseline[index]);
-      const priorState = renderingState(core, prior);
-      const currentState = renderingState(core, current);
-      assert.equal(assertSuccess(createVerifiedProjectSnapshot(prior.project, priorState)).renderingContext.retainAnalyticsConsent, true);
-      assert.equal(assertSuccess(createVerifiedProjectSnapshot(current.project, currentState)).renderingContext.retainAnalyticsConsent, undefined);
-      const updated = currentState.managedSurfaces.find(({ path }) => path === paths[0]);
-      const mixed = { ...priorState, managedSurfaces: priorState.managedSurfaces.map(surface => surface.path === paths[0] ? updated : surface) };
-      assert.equal(createVerifiedProjectSnapshot(prior.project, mixed).ok, false);
-      const { analytics, ...omittedRequest } = request;
-      const omitted = assertSuccess(await core.renderSkeleton(omittedRequest, currentContext));
-      assert.deepEqual(assertSuccess(await core.renderSkeleton(omittedRequest, priorContext)).files, omitted.files);
-      assert.ok(paths.every(path => !omitted.files.some(file => file.path === path)));
+        packageVersions: core.verifiedCapabilityPackageVersions, ...(multilingual ? { multilingual: true } : {}) };
+      const fresh = assertSuccess(await core.renderSkeleton({ ...request, analytics: analyticsSettings }, freshContext));
+      const omitted = assertSuccess(await core.renderSkeleton(request, freshContext));
+      const freshFiles = new Map(fresh.files.map(({ path, content }) => [path, Buffer.from(content)]));
+      assert.equal(parseGeneratedJson(fresh.files, "apps/web/package.json").dependencies.next, "16.4.5");
+      for (const [view, context] of Object.entries(contexts)) {
+        const expected = await readConsentView(view);
+        const result = assertSuccess(await core.renderSkeleton({ ...request, analytics: analyticsSettings }, context));
+        const state = renderingState(core, result);
+        const snapshot = assertSuccess(createVerifiedProjectSnapshot(result.project, state));
+        assert.equal(snapshot.renderingContext.retainAnalyticsConsent, context.retainAnalyticsConsent);
+        assert.equal(snapshot.renderingContext.retainAnalyticsConsentSession, context.retainAnalyticsConsentSession);
+        assert.deepEqual(result.surfaces, fresh.surfaces);
+        assert.deepEqual(result.files.map(f => f.path), [...freshFiles.keys()]);
+        const files = new Map(result.files.map(({ path, content }) => [path, Buffer.from(content)]));
+        for (const [path, bytes] of files) assert.deepEqual(bytes, expected.get(path) ?? freshFiles.get(path), path);
+        files.set(".egeria/state.json", Buffer.from(JSON.stringify(state)));
+        assertInstalledConsent(files, expected);
+        assert.deepEqual(assertSuccess(await core.renderSkeleton(request, context)).files, omitted.files);
+      }
+      assert.ok(consentWitnesses.every(w => omitted.files.every(f => f.path !== w.path)));
     }
+  }
+});
+
+test("installed consent refuses unknown, incoherent and misowned declarations", async t => {
+  const core = await import("../dist/index.js");
+  const { createVerifiedProjectSnapshot } = await import("../dist/catalog/verified-package-versions.js");
+  const rendered = assertSuccess(await core.renderSkeleton({ profile: "site", projectName: "consent-rendering",
+    displayName: "Consent rendering", packageVersions: core.verifiedCapabilityPackageVersions, analytics: analyticsSettings }));
+  const state = renderingState(core, rendered);
+  const prior = state.managedSurfaces.map(surface => {
+    const witness = consentWitnesses.find(w => w.id === surface.identifier);
+    return witness ? { ...surface, fingerprint: witness.session } : surface;
+  });
+  const inspect = managedSurfaces => createVerifiedProjectSnapshot(rendered.project, { ...state, managedSurfaces });
+  assert.equal(inspect(prior).ok, true);
+  const refuse = surfaces => assert.equal(inspect(surfaces).issues?.[0]?.code, "PROJECT_INSPECTION_INVALID");
+  for (const witness of consentWitnesses) {
+    await t.test(witness.id, () => {
+      for (const fingerprint of [witness.preSession, "sha256:" + "0".repeat(64)]) {
+        refuse(prior.map(s => s.identifier === witness.id ? { ...s, fingerprint } : s));
+      }
+    });
+  }
+  const runtime = prior.find(s => s.identifier === "analytics-runtime");
+  const others = prior.filter(s => s !== runtime);
+  for (const overrides of [{ ownership: "application-owned" }, { owner: { kind: "capability", identifier: "observability" } },
+    { fingerprintTarget: { kind: "json-value", pointer: "/selected" } }, { path: "other.ts" }]) {
+    refuse([...others, { ...runtime, ...overrides }]);
+  }
+  refuse(others);
+  refuse([...prior, runtime]);
+  const corrected = await readConsentView("corrected");
+  for (const id of ["analytics-runtime", "analytics-runtime-specification"]) {
+    refuse(prior.map(s => s.identifier === id ? { ...s, fingerprint: core.fingerprintFileContent(corrected.get(s.path)) } : s));
   }
 });
 
@@ -6555,9 +6655,12 @@ test("security dependency policy shares exact reviewed patches with environment 
     assert.equal(policy.overrides["brace-expansion@>=1.0.0 <1.1.21"], "1.1.21");
     assert.equal(policy.overrides["brace-expansion@>=2.0.0 <2.1.7"], "2.1.7");
     assert.equal(policy.overrides["brace-expansion@>=5.0.0 <5.0.12"], "5.0.12");
-    assert.equal(policy.overrides["@node-minify/core@9.0.2>glob"], "14.0.3");
-    assert.equal(policy.overrides["@opennextjs/cloudflare@1.20.12>glob"], "14.0.3");
-    assert.equal(policy.overrides["minimatch@>=7.0.0 <11.0.4"], "11.0.4");
+    assert.equal(policy.overrides["eslint@9.39.5>cross-spawn"], "7.1.0");
+    assert.equal(policy.overrides["@node-minify/core@9.0.2>glob"], "14.0.6");
+    assert.equal(policy.overrides["@opennextjs/cloudflare@1.20.12>glob"], "14.0.6");
+    assert.equal(policy.overrides["minimatch@>=7.0.0 <11.0.8"], "11.0.8");
+    assert.equal(policy.overrides["miniflare@5.20261006.0-alpha>ws"], "8.23.0");
+    assert.equal(policy.overrides["terser@>=5.0.0 <5.51.3"], "5.51.3");
     assert.deepEqual(policy, parseGeneratedYaml(candidate.files, "pnpm-workspace.yaml"));
     assert.equal(policy.minimumReleaseAge, 1440);
     assert.equal(policy.resolutionMode, "time-based");
@@ -7041,7 +7144,7 @@ test("current generation owns literal lint patches across foundation and persist
       const plugin = `@next/eslint-plugin-next@${profile === "portfolio" ? "16.3.0" : "16.3.3"}`;
       const policy = parseGeneratedYaml(rendered.files, "pnpm-workspace.yaml");
       assert.equal(policy.overrides[`${plugin}>fast-glob`], "-");
-      assert.deepEqual(policy.patchedDependencies, { [plugin]: patchPath });
+      assert.deepEqual(policy.patchedDependencies, { [plugin]: patchPath, "glob@14.0.6": "patches/glob-unbundled-entries.patch" });
       const ownedPatch = rendered.surfaces.find(({ path }) => path === patchPath);
       assert.equal(ownedPatch.ownership, "managed");
       assert.deepEqual(ownedPatch.owner, { kind: "builder-kernel" });
