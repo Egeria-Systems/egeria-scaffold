@@ -6,7 +6,7 @@ For the user's bounded local capability-repair request, latest-main selection an
 
 This permits only current-generation jobs recovery and event-bound composition plus directly necessary email, generation, verification and documentation. Serialize shared-owner changes; do not claim acceptance of the intervening environment stream. Preserve historical artifacts, other worktrees, visual inputs and pending certification/evidence state; renew changed subjects as pending. Apply the user's instructions-based Ponytail substitution and the required three fresh independent reviews. The roadmap owns the exact limits and later current-main/shared-subject reconciliation boundary. Jobs final-diff approval remains mandatory before localization; accepted localization precedes observability investigation. There is no inherited environment-stream delegation or external-action authority.
 
-**Current applicability:** [ADR-0020](../adr/0020-application-environments.md#early-retirement-of-unused-public-generations) retires unused public generations, historical upgrade commands and portfolio-to-site execution. Current public recipes are `portfolio@0.11.7`, `site@0.12.7` and `app@0.2.7`; exact supported contexts, refusal rules and remaining incoming edges follow the [capability model](../architecture/capability-model.md#accepted-app-architecture-boundary). Earlier acceptance and certification statements below remain historical evidence for their recorded subjects. Retirement does not activate schema 2, certify successors or transfer visual approval.
+**Current applicability:** [ADR-0020](../adr/0020-application-environments.md#early-retirement-of-unused-public-generations) retires unused public generations, historical upgrade commands and portfolio-to-site execution. The [current environment generation](../architecture/capability-model.md#current-environment-generation) owns the exact schema-2 source candidate, installed contexts and remaining incoming edges. Earlier acceptance and certification statements below retain their historical subjects. Source activation, runtime and visual acceptance, separate certification and release require their own evidence.
 
 **Status:** Controlling architecture after final conflict reconciliation  
 **Date:** 2026-08-04  
@@ -17,6 +17,8 @@ This permits only current-generation jobs recovery and event-bound composition p
 Accepted ADRs own individual architecture decisions. The [capability model](../architecture/capability-model.md) owns descriptor vocabulary and the initial catalog. The [review and contribution protocol](../governance/review-and-contribution.md) owns the implementation lifecycle, approvals, and action authority. The [program roadmap](program-roadmap.md) owns current implementation and certification status. This source plan owns durable product outcomes, sequencing, and gaps not yet materialized in those canonical owners.
 
 ## 1. Authoritative decisions
+
+**Approved pre-CMS foundation planning amendment, 1 December 2026.** The selected [foundation outcomes and sequencing](#pre-cms-foundations) bring complete Better Auth authenticated-app, TOTP and passkeys delivery ahead of Payload CMS. Portal has selected Better Auth. WorkOS opt-in and its separate certification follow the [17 selected foundations](2026-09-16-remaining-program-delivery-plan.md#pre-cms-foundations-coverage) as the final pre-CMS checkpoint.
 
 **2026-09-24 scheduling amendment:** The [contact and portability deferral](program-roadmap.md#contact-and-portability-work-deferred) removes P5F and P10-4 from active delivery and completion scope while preserving their original requirements below. Every other increment and applicable certification gate remains required; the delivery plan assigns retained site-payment persistence work to P8C-1.
 
@@ -216,6 +218,10 @@ Explicitly excluded by default:
 - marketplace or payout behavior;
 - generic administrative CRUD;
 - regulated or unusually sensitive data.
+
+The first complete recipe keeps customer uploads outside its scope. After the accepted identity and lifecycle boundary, the inbox and private-document starter are separately selected. Static public Help and scheduled work have independent entry conditions. See the [scoped foundation outcomes](#pre-cms-foundations).
+
+The later WorkOS option resolves an explicit fresh `app` tuple. The complete `authenticated-app` recipe defined in [ADR-0001](../adr/0001-materialized-profile-recipes.md) continues to select Better Auth.
 
 ## 3. Capability model
 
@@ -874,11 +880,17 @@ ContentRepository -> PayloadContentAdapter
 
 Payload becomes the sole authority for client-editable editorial content only after staging import, parity verification, approval, and authority cutover. Payload staff identities remain separate from application-customer identities.
 
+The program enters P6 after the [pre-CMS delivery checkpoint](program-roadmap.md#pre-cms-foundations-and-delivery-order), including the separate WorkOS certification. Generated CMS keeps its own staff identity and data. Private documents provide the first private-object and paired-restore consumer. CMS separately proves its own staff authorization, database, media target, exact bytes and restore before cutover and exit acceptance. File-backed Help publication remains under its publisher's authority.
+
 ## 15. Identity and support console
 Apply the [application environment acceptance clauses](2026-09-16-remaining-program-delivery-plan.md#application-environment-acceptance) and their owning delivery/certification cards to this section. [ADR-0020](../adr/0020-application-environments.md) owns shared rules; service-specific target, guide/example, negative-case and recovery obligations arrive with first executable delivery, not final hardening.
 
 
 `authenticated-app` begins with a deployed Better Auth/Next.js/OpenNext/D1/Drizzle compatibility and security spike.
+
+In the first internal working slice, define a small application-owned boundary for verified current sessions and stable local principals before connecting Better Auth. Prove it through the actual protected page, protected server operation and My Account. Keep resource authorization at those consumers and credential/session storage, callbacks, auth mail and credential/factor lifecycle at their provider or feature owners. Share application guards and equivalent behavioral cases within the generated application as real consumers need them.
+
+The complete first recipe delivers account recovery, session revocation and bounded export/deletion. D7 and D8 remain the concrete identity and factor policy decisions. Portal's selection of Better Auth supersedes its prior WorkOS-first direction. Portal owns tenant mapping, invitations, permissions, assurance and recovery. Its actual adapter, environment and tenant isolation, required factors, independent backup and recovery require separate deployed proof.
 
 The [program roadmap](program-roadmap.md#initial-authenticated-composition-staging) owns its approved first-delivery sequence; the [review protocol](../governance/review-and-contribution.md#initial-authenticated-composition-exception) owns the bounded implementation/certification ordering exception. Capability identifiers, dependencies, security outcomes and separate certification obligations below remain unchanged.
 
@@ -928,6 +940,10 @@ It is not:
 - arbitrary CRUD over application tables;
 - a replacement for Cloudflare, Better Stack, Stripe, or Payload administration;
 - a generic business-domain admin framework.
+
+### Separate WorkOS AuthKit option
+
+After the selected foundations and their applicable certification, offer explicit fresh `app` generation with one exact WorkOS identity selection. Reuse the application-owned session and local-principal contract. The [WorkOS delivery card](2026-09-16-remaining-program-delivery-plan.md#workos-authkit-opt-in) defines the initial individual-account features, trusted admission, incompatible selections, exact lifecycle and recovery, and separately accepted provider evidence. Existing installations keep their installed provider. A replacement is a distinct identity migration decision covering principal continuity, credential and factor portability, session invalidation, cutover and recovery. The complete Better Auth recipe and independent factor opt-ins retain their existing gates.
 
 ## 16. Stripe payments
 Apply the [application environment acceptance clauses](2026-09-16-remaining-program-delivery-plan.md#application-environment-acceptance) and their owning delivery/certification cards to this section. [ADR-0020](../adr/0020-application-environments.md) owns shared rules; service-specific target, guide/example, negative-case and recovery obligations arrive with first executable delivery, not final hardening.
@@ -1225,6 +1241,8 @@ Release gates include:
 
 Preview URLs are protected where necessary. Persistent staging is required for CMS, identity, billing, and other stateful applications.
 
+The [staging-only delivery card](2026-09-16-remaining-program-delivery-plan.md#staging-only-deployment) adds protected stateless staging before production configuration. Production promotion keeps separately prepared artifacts and approval under ADR-0011 and ADR-0020. D1-bearing staging-only deployment remains gated on a narrow clarification or successor to ADR-0016. Queue-bearing tuples retain their own release and target checks.
+
 ## 20. AI-agent governance
 
 Every implementation increment requires:
@@ -1281,13 +1299,22 @@ P4  App profile/app-foundation
 ├─ P5D Transactional email with Resend
 └─ P5E Background job delivery
  ↓
-P6  Payload CMS
+    Installed app and data checks, routing and staging, controls, Help, tenant context, branding
  ↓
-P7  authenticated-app + support console
+P7  Compatibility and security spike, complete fresh recipe, separate certifications,
+    existing-project migration, lifecycle renewal and closure
  ↓
-├─ P8A TOTP two-factor
-├─ P8B Passkeys
-└─ P8C Stripe payments
+P8A TOTP and recovery (separate opt-in and certification)
+ ↓
+P8B Passkeys and recovery (separate opt-in and certification)
+ ↓
+    Signed-in branding, inbox, scheduled work, private storage, documents and paired restore
+ ↓
+    WorkOS AuthKit opt-in and separate certification
+ ↓
+P6  Payload CMS after the pre-CMS program checkpoint
+ ↓
+P8C Stripe payments (independent track, shown in its default serial position)
  ↓
 P9  Booking webhooks
  ↓
@@ -1321,10 +1348,10 @@ Deferred outside this active sequence: P5F durable contact and its certification
 - P5C introduces the approved Vitest 5 host/Wrangler harness binding lane with direct D1 evidence. P5E, P6, and P7 select a compatible binding runner at their own implementation gates and establish only the binding behavior they own.
 - They merge sequentially, rerunning generated-project and migration fixtures after every merge.
 - P5F is deferred under the [contact and portability deferral](program-roadmap.md#contact-and-portability-work-deferred). On reactivation, its P5C prerequisite and P5D/P5E optional-integration prerequisites remain, with reuse of accepted persistence widening.
-- P6 follows stable content and multilingual contracts.
-- P7 requires P5C and P5D; it does not require P5E or P5F.
+- WorkOS opt-in delivery and its separate certification follow all 17 foundation outcomes. P6 follows that program checkpoint and retains stable content and multilingual entry conditions. Generated CMS uses its own identity and data contracts.
+- P7 enters with accepted P5C, P5D and applicable shared subjects and proceeds with CMS pending. The adopted order also preserves P7's existing independence from P5E and P5F.
 - P8C retains site/app one-time mode with app foundation/persistence/job capabilities; [P8C-1](2026-09-16-remaining-program-delivery-plan.md#p8c-1--deliver-reconciled-one-time-payments) owns site persistence admission and separate certification without a contact prerequisite or gate waiver. Subscription validation uses P7's `BillingSubjectProvider`.
-- P8A, P8B, and P8C may proceed independently after their prerequisites stabilize, with explicit cross-capability testing.
+- P8A and P8B each require the accepted P7 closure and applicable D8 policy. The default sequence schedules both before P6; they retain independent eligibility and selection. P8C retains its independent schedule, with explicit testing of selected combinations.
 - P9 reuses application persistence and optional job delivery but does not create a CRM.
 
 ### One-time 2026-09-24 job lifecycle and operator safety exception
@@ -1504,18 +1531,21 @@ The [Queue topology proof exception](#one-time-2026-09-23-queue-topology-proof-e
 
 The [certification-only sequencing amendment](program-roadmap.md#one-time-2026-09-17-persistence-certification-sequencing-amendment) owns the limited reconciliation for already-merged persistence before formal P4 closure. Each capability implementation is followed by its separately planned and approved capability-certification task. Each capability completes its base fresh-project certification journey. Capabilities with provider, persistent-data, privileged, or security-sensitive behavior also complete a separately approved deployed certification plan before their phase is accepted.
 
-#### P6 — Payload CMS
+#### Pre-CMS foundations
 
-- separate CMS D1/R2;
-- explicit Payload adapters;
-- file import and parity;
-- drafts/preview;
-- authority cutover;
-- export/recovery.
+The [program roadmap](program-roadmap.md#pre-cms-foundations-and-delivery-order) owns the concise schedule and the [delivery plan](2026-09-16-remaining-program-delivery-plan.md#pre-cms-foundations-coverage) owns the 17-item crosswalk, implementation cards, exact boundaries and certification sequence. Preserve accepted and active maintenance, environment and backend work. The selected foundations provide the following outcomes.
+
+- An installed runnable app with effective dependency checks, optional named D1 targets with verified migrations and reliable-write examples, precise public/private route precedence and a protected staging-only release path.
+- Accessible application controls with a development gallery, selectable static public Help, a tenant-context isolation example, and validated branding in public and signed-in UI.
+- The existing guarded Resend transport, followed by complete P7 and independently selected P8A/P8B with their certification, migration and recovery obligations.
+- A protected in-app inbox in one store with a concrete producer, independently selectable scheduled work, private storage and an owner-scoped document starter with immutable exact versions and a matched database and file restore. Private documents supply the first use of private storage and paired recovery.
+
+Keep public Help usable without sign-in or persistence, the inbox usable without mail or a scheduler, and scheduled work independently selectable. The adopting project defines its business and tenant rules, content and branding, authorization and notification policies, file custody and recovery decisions. These outcomes require applicable separate subject certification before P6. They describe planned behavior and preserve the generated-project defaults until each supported selection is admitted.
 
 #### P7 — Authenticated app
 
 - Better Auth compatibility/security spike;
+- application-owned session and local-principal boundary first, then the working Better Auth slice with its protected and account consumers;
 - individual accounts;
 - verified email/password and Google;
 - account/profile domain;
@@ -1523,11 +1553,26 @@ The [certification-only sequencing amendment](program-roadmap.md#one-time-2026-0
 - narrow support console;
 - account export/delete and operational runbooks.
 
-#### P8A/P8B/P8C — Identity assurance and payments
+#### P8A/P8B — Identity assurance
 
 - independently migratable 2FA;
-- independently migratable passkeys;
-- independent Stripe payments with one-time, subscription, and combined modes.
+- independently migratable passkeys.
+
+#### WorkOS AuthKit opt-in
+
+Deliver and separately certify the [fresh WorkOS option](2026-09-16-remaining-program-delivery-plan.md#workos-authkit-opt-in) immediately before P6. Provider replacement in an existing project retains its own migration gate.
+
+#### P6 — Payload CMS
+
+- separate CMS D1 and private R2;
+- explicit Payload adapters;
+- file import, parity and protected drafts/preview;
+- approved sole-authority cutover;
+- export and paired recovery.
+
+#### P8C — Stripe payments
+
+Independent Stripe payments retain one-time, subscription and combined modes.
 
 #### P9 — Booking webhooks
 
@@ -1554,7 +1599,7 @@ Active order: P10-1 → evidence-selected P10-2 repairs/renewals → P10-3 → P
 
 ## 22. Program acceptance principles
 
-Final acceptance covers every retained active obligation under the [contact and portability deferral](program-roadmap.md#contact-and-portability-work-deferred), with P5F/contact certification and P10-4 explicitly left deferred. It does not complete the original entire program, certify deferred work or excuse any pending executable subject. Existing `all-certified`, predecessor and human acceptance gates remain unchanged.
+Final acceptance covers every retained active obligation, including all 17 pre-CMS foundations, the WorkOS opt-in and their applicable exact-subject evidence. P5F/contact certification and P10-4 stay [deferred](program-roadmap.md#contact-and-portability-work-deferred). Apply existing `all-certified`, predecessor and human acceptance gates.
 
 Within that amended scope, a phase is complete only when:
 
@@ -1572,7 +1617,7 @@ Within that amended scope, a phase is complete only when:
 
 1. **Customized-repository migrations:** hybrid ownership must remain clear and enforceable.
 2. **Capability composition:** optional integrations must not create hidden dependencies or partial installations.
-3. **Framework/provider churn:** Next.js, OpenNext, Cloudflare, Payload, Better Auth, Stripe, and testing integrations require phase-entry compatibility spikes.
+3. **Framework/provider churn:** Next.js, OpenNext, Cloudflare, Payload, Better Auth, Stripe, and testing integrations require phase-entry compatibility spikes. WorkOS has its own planned provider and runtime checks.
 4. **Persistent-data semantics:** source rollback must never be confused with D1, R2, queue, identity, or Stripe reversal.
 5. **Authentication assurance:** Google, password, TOTP, and passkeys require explicit cross-method security policy.
 6. **Payment synchronization:** webhook idempotency, local projections, entitlements, refunds, and reconciliation require focused testing and operations.

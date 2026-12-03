@@ -4,13 +4,13 @@
 
 The [current environment generation](../architecture/capability-model.md#current-environment-generation) owns the schema-2 source candidate and exact runtime/acceptance limits. Its current tuple and lifecycle definitions supersede only earlier executable generation/edge statements below under [ADR-0020](../adr/0020-application-environments.md#public-environment-generation-activation). Historical accepted decisions and evidence retain their original identities. This candidate is not complete or releasable; source integration, complete generated runtime/security admission, four exact visual approvals, hosted consumer reconciliation and fourteen separate certification renewals remain open.
 
-This is the concise execution sequence. It does not supersede the [full approved source plan](2026-08-04-nextjs-boilerplate-builder-best-reconciled-plan.md) or an accepted ADR.
+This is the concise execution sequence. It does not supersede the [full approved source plan](2026-08-04-nextjs-boilerplate-builder-best-reconciled-plan.md) or an accepted ADR. The [pre-CMS foundation amendment](#pre-cms-foundations-and-delivery-order) records the approved planning order. Delivery remains subject to its implementation and certification gates.
 
 ## Contact and portability work deferred
 
 **User decision — 2026-09-24:** Defer durable contact submissions (P5F-1–4 and contact certification tasks P5F-C0, P5F-CP and P5F-C) and the alternate-adapter/package-support experiment (P10-4) until separately reactivated. Their original requirements and identifiers remain available in the [delivery plan](2026-09-16-remaining-program-delivery-plan.md). They are outside the active delivery sequence and its completion obligations, not implemented, certified, cancelled or deleted.
 
-Every other increment remains required: existing P4 and P5C/D/E acceptance and certification duties; P6; the complete P7 recipe including Google and support-console; P8A/B and every P8C mode and migration; P9-1/2; and P10-1/2/3/5. Web3Forms, the environment stream and ADR-0020 activation gates, existing deferrals, and capability-owned security, privacy, deployment and recovery requirements are unchanged. Keep conditional contact views dormant until a supported, certified contact capability exists; the retained account/support baseline and later billing views remain required.
+The retained scope covers P4 and P5C/D/E acceptance and certification, the selected pre-CMS foundations including complete P7 and P8A/P8B, the final WorkOS opt-in and its certification, P6, every P8C mode and migration, P9-1/2, and P10-1/2/3/5. Web3Forms, the environment stream and ADR-0020 activation gates, and capability-owned security, privacy, deployment and recovery requirements still apply. Keep conditional contact views dormant until a supported, certified contact capability exists. The retained account/support baseline and later billing views remain required.
 
 The site dependency-only persistence extension still needed by retained payments transfers to [P8C-1](2026-09-16-remaining-program-delivery-plan.md#p8c-1--deliver-reconciled-one-time-payments), with separate exact-subject acceptance and its strict future admission gate. Portfolio widening for contact stays deferred. This transfers planning ownership, grants no certification or composition exception, and does not restart P5C. [ADR-0004](../adr/0004-cloudflare-isolation.md) isolation and in-memory/contract tests, [ADR-0005](../adr/0005-evidence-driven-package-extraction.md) extraction controls, and measured package reassessment in P10-1/2 remain required; only the alternate-adapter experiment and its contingent support/extraction decisions are deferred.
 
@@ -288,13 +288,13 @@ Observability renewal remains pending for `observability@0.4.0` and the changed 
 
 During internal assembly public defaults remain byte-identical to the last complete generation. Apart from ADR-0020's explicitly approved early retirements, the final checkpoint activates only a coherent generation and retires related unused support; it does not erase historical evidence or create migration paths for nonexistent clients. “Complete and releasable” additionally requires all required release certification and acceptance outcomes. Source activation does not authorize package publication, live certification, deployment or P4 closure. Stop at each scoped approval gate and before any separately gated operation.
 
-The [future environment acceptance clauses](2026-09-16-remaining-program-delivery-plan.md#application-environment-acceptance), all 28 delivery cards and every certification row own later service, guide, composed-flow and recovery obligations. Existing detailed private persistence/email/jobs handoffs remain exact historical-subject inputs and must be rebound before later certification; they cannot carry contradictory old environment assumptions into active work. The remaining decisions preserve D1–D12, all dependencies, policy gates and phase statuses.
+The [future environment acceptance clauses](2026-09-16-remaining-program-delivery-plan.md#application-environment-acceptance), delivery cards and certification rows own later service, guide, composed-flow and recovery obligations. Existing detailed private persistence/email/jobs handoffs remain exact historical-subject inputs and must be rebound before later certification; they cannot carry contradictory old environment assumptions into active work. The remaining decisions preserve D1–D12, all dependencies, policy gates and phase statuses.
 
 ## P5 — Remaining independent backend capabilities
 
 The [owning delivery cards and certification rows](2026-09-16-remaining-program-delivery-plan.md#application-environment-acceptance) include environment configuration, composed guide/examples, negative cases and recovery at first executable delivery; existing prerequisites and phase closure remain.
 
-The [remaining-program delivery plan](2026-09-16-remaining-program-delivery-plan.md) decomposes P5D through P10 into outcome increments, dependency and requirement coverage, and separate certification tasks. Its [historical email contract handoff](2026-09-16-email-delivery-contract-plan.md) preserves the original planning record; [recorded decisions](2026-09-16-remaining-program-decisions.md) explain the approved directions. Current sequencing follows the [integrated delivery status](#hosted-contact-form--next-two-increments). These plans do not change current phase acceptance or authorize runtime work.
+The [remaining-program delivery plan](2026-09-16-remaining-program-delivery-plan.md) supplies delivery increments, dependency and requirement coverage, and separate certification tasks. Its [historical email contract handoff](2026-09-16-email-delivery-contract-plan.md) preserves the original planning record. The [recorded decisions](2026-09-16-remaining-program-decisions.md) explain the approved directions. Current sequencing preserves the [integrated delivery status](#hosted-contact-form--next-two-increments) and the [environment stream](#lean-application-environments).
 
 P5A and P5B are relocated intact to P3B; they are not deleted and not renumbered. P5C through P5F retain their identifiers and requirements here, subject to the [contact deferral](#contact-and-portability-work-deferred):
 
@@ -377,19 +377,26 @@ P4 certification, its required closure evidence and explicit phase acceptance mu
 
 The user's delivery authorization permits routine in-scope commits, pushes, pull-request work and an eligible merge, successful applicable post-merge checks and clean-main reconciliation. Separate procedural Gate 2 and Gate 3 pauses are prospectively waived for this run after material design choices are resolved; the exact-file plan, frozen comparison, independent reviews and final packet remain required. This records prospective authorization, not personal inspection of an unseen final diff. Live sends, provider/account/DNS changes, credentials, deployment, spending, persistent-data operations and capability certification remain separate work. This exception creates no precedent for another capability.
 
-## P6 — Payload CMS
+## Pre-CMS foundations and delivery order
 
-The [owning delivery cards and certification rows](2026-09-16-remaining-program-delivery-plan.md#application-environment-acceptance) include environment configuration, composed guide/examples, negative cases and recovery at first executable delivery; existing prerequisites and phase closure remain.
+Use this planning order for the [17 selected foundations](2026-09-16-remaining-program-delivery-plan.md#pre-cms-foundations-coverage) and the final WorkOS opt-in. Each new or materially changed executable subject follows its separate certification gate. Preserve the existing maintenance order for installed choices, analytics consent withdrawal and lazy health composition. Reuse accepted standards maintenance when connecting the installed generated checks. The environment stream, existing P4 and P5C/P5D reconciliation and certifications, and separately gated P5E work continue under their own rules.
 
-Add separate CMS D1/R2, explicit Payload adapters, file import and parity, drafts/preview, authority cutover, localization integration, export, and recovery. P6 follows stable content and multilingual contracts.
+1. Installed architecture checks → named database targets and reliable writes → locale routing precedence → staging-only deployment → accessible controls and development gallery → static public Help → tenant-bound data access → validated branding.
+2. Reuse the integrated Resend sender under P5D with its separate certification. Complete P7 from the deployed security spike through complete fresh recipe, shared- and per-subject certification, incoming migration, lifecycle renewal and explicit closure.
+3. Complete P8A TOTP/recovery and P8B passkeys/recovery, each with its own certification. The default serial order places TOTP first. Either factor remains independently selectable after the accepted P7 boundary.
+4. Verify branding in the real signed-in baseline. Deliver the single-store protected inbox → scheduled application work → private R2 → private documents with exact versions and a paired restore.
+5. Confirm all 17 outcomes and applicable certification and closure. Deliver the [WorkOS AuthKit opt-in](#workos-authkit-opt-in) and accept its separate certification as the last pre-P6 checkpoint.
+6. Enter P6 after that checkpoint and its existing content prerequisites. Stripe retains independent eligibility in P8C and its default position after P6. See the [full sequence and dependency map](2026-09-16-remaining-program-delivery-plan.md#5-complete-proposed-order-and-dependency-map).
 
-**Stop gate:** Staging parity, cutover, export, and recovery evidence is approved.
+The pre-P6 checkpoint governs program delivery. Help works as a standalone static site. Inbox selection uses trusted identity, persistence and an event producer independently of mail or scheduling. Private documents are a separate opt-in after the initial authenticated recipe and use independently certified private storage. CMS retains its own content, staff and data boundaries.
 
 ## P7 — Authenticated app
 
 The [owning delivery cards and certification rows](2026-09-16-remaining-program-delivery-plan.md#application-environment-acceptance) include environment configuration, composed guide/examples, negative cases and recovery at first executable delivery; existing prerequisites and phase closure remain.
 
-After accepted certification of P5C, P5D and the required existing shared subjects, run the separately authorized deployed Better Auth/Next.js/OpenNext/D1/Drizzle compatibility and security spike. Implement individual accounts, verified email/password, Google sign-in, sessions, protected use cases, account profile, export/delete hooks, roles, audit events, abuse controls, and the narrow support console. P7 does not require jobs or durable contact submissions.
+After accepted certification of P5C, P5D and the required existing shared subjects, run the separately authorized deployed Better Auth/Next.js/OpenNext/D1/Drizzle compatibility and security spike. First define the small application-owned contract for a verified current session and stable local principal, then connect Better Auth to the real protected page, server operation and My Account consumers in the first internal working slice. Deliver individual accounts, verified email/password, Google sign-in, sessions, self-service recovery, export/delete hooks, roles, audit events, abuse controls and the narrow support console in the complete first recipe. Customer uploads begin with a later opt-in. P7 can proceed with CMS, jobs and durable contact still pending.
+
+Portal has selected Better Auth. Its tenant mapping, invitations, permissions, assurance and recovery remain Portal-owned, with separate deployed, tenant-isolation, factor and recovery proof.
 
 ### Initial authenticated-composition staging
 
@@ -397,7 +404,7 @@ The user approved this bounded first-delivery sequence on 2026-09-16. The [revie
 
 The named composition consists only of `identity-core`, `identity-google`, `protected-area`, `account-profile` and `support-console`, plus the shared changes essential to their first complete authenticated-app recipe. The capability model continues to own identifiers, dependencies, support and removal policies. Existing shared capability implementations remain predecessors; this does not restart them.
 
-Deliver the accepted compatibility/security proof, then the complete fresh recipe through focused internal work packages. Separately certify changed shared prerequisite subjects first, identity-core next, protected-area/identity-google/account-profile after their declared dependencies, and support-console after its declared dependencies. Conclude with the complete fresh-baseline checkpoint. Shared generated scenarios may supply causal assertions for several subjects, but there is no composite certificate.
+Deliver the accepted compatibility/security proof, then the complete fresh recipe through focused internal work packages. The first working slice proves the session contract through its real consumers. Public generation opens at the complete recipe. Separately certify changed shared prerequisite subjects first, identity-core next, protected-area/identity-google/account-profile after their declared dependencies, and support-console after its declared dependencies. Conclude with the complete fresh-baseline checkpoint. Shared generated scenarios may supply causal assertions for several subjects, with separate subject acceptance.
 
 Only after that checkpoint, deliver the exact supported app-to-authenticated-app migration and applicable capability lifecycle, followed by separate renewal of every materially changed subject. P7 closes at its existing stop gate. TOTP, passkeys, payments and broader product scope remain later work.
 
@@ -411,9 +418,23 @@ The [owning delivery cards and certification rows](2026-09-16-remaining-program-
 - P8B: independently migratable passkeys and recovery.
 - P8C: independent Stripe payments with `one-time`, `subscriptions`, or `both`.
 
-These tracks may proceed separately after their prerequisites stabilize. One-time payments may resolve app-foundation, persistence, and jobs; subscription validation uses a stable `BillingSubjectProvider` supplied initially by authenticated-app.
+The two factor tracks precede P6 in the delivery program. Either begins after accepted P7 closure and its applicable D8 decision. P8C retains independent scheduling after its own prerequisites. One-time payments may resolve app-foundation, persistence and jobs. Subscription validation uses a stable `BillingSubjectProvider` supplied initially by authenticated-app.
 
 **Stop gate:** Each selected track completes its implementation task and separate certification task, then passes cross-capability, security, persistent-data/provider, reconciliation, and recovery review.
+
+## WorkOS AuthKit opt-in
+
+After the other pre-CMS outcomes and their applicable certification, add one exact, explicitly selected fresh `app` recipe with WorkOS AuthKit. Better Auth stays the provider in `authenticated-app`. The WorkOS option reuses the P7 application-owned session and principal boundary with a bounded, separately proved account and protected-use baseline. Its [delivery card](2026-09-16-remaining-program-delivery-plan.md#workos-authkit-opt-in) owns the support matrix, provider exclusivity, installed refusals and recovery. Provider replacement in an existing project requires a separate identity migration decision.
+
+**Stop gate:** Accept the exact WorkOS opt-in implementation and its separate provider certification, including any affected shared subjects, before program entry to P6.
+
+## P6 — Payload CMS
+
+Enter P6 only after the [pre-CMS program checkpoint](#pre-cms-foundations-and-delivery-order), including separate WorkOS certification, and the certified content and multilingual prerequisites. This order governs program delivery. CMS selection and operation use their own staff identity and data contracts. Verify separate CMS D1 and private R2, explicit Payload adapters, protected staff/draft/media access and localization. Reuse applicable storage and restore evidence from private documents and prove the CMS-specific pair and access path separately.
+
+Keep files authoritative through shadow import, normalized parity and export. An explicit, consistent cutover makes Payload the sole authority for the approved editable content. Keep Help publication, customer identity, private documents and application data with their owners.
+
+**Stop gate:** Obtain staging parity, approved cutover, export/ejection, paired recovery and separate P6-C certification. See the [P6 cards](2026-09-16-remaining-program-delivery-plan.md#p6--cms-payload).
 
 ## P9 — Booking webhooks
 
