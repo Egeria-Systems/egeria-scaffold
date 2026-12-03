@@ -1,14 +1,12 @@
-import { Cause, Effect, Exit, type Layer } from "effect";
-import {
-  type BuildInformationReader,
-  BuildInformationUnavailable,
-} from "@/src/application/build-information-reader";
-import { createRequestContext } from "@/src/application/request-context";
-import { ApplicationEnvironmentInvalid, composeHealth } from "@/src/composition/server-health";
+import { Cause, Effect, Exit } from "effect";
+import { BuildInformationUnavailable } from "@/src/application/build-information-reader";
+import { ApplicationEnvironmentInvalid, type HealthReport } from "@/src/application/health";
+import { createRequestContext, type RequestContext } from "@/src/application/request-context";
+import { parseBuildInformation } from "@/src/domain/build-information";
 
 type HealthRouteDependencies = Readonly<{
-  readerLayer: Layer.Layer<BuildInformationReader>;
-  readRuntimeEnvironment: () => Promise<unknown>;
+  readHealth: (context: RequestContext) =>
+    Effect.Effect<HealthReport, BuildInformationUnavailable | ApplicationEnvironmentInvalid>;
   randomUUID: () => string;
   now: () => Date;
   reportError: (error: unknown) => void | Promise<void>;
@@ -24,21 +22,35 @@ function jsonResponse(status: number, body: unknown): Response {
   });
 }
 
+function buildInformationUnavailableResponse(requestId: string): Response {
+  return jsonResponse(503, {
+    status: "unavailable",
+    requestId,
+    error: { code: "build-information-unavailable" },
+  });
+}
+
 export function createHealthRoute(dependencies: HealthRouteDependencies) {
   return async (request: Request): Promise<Response> => {
     // The pinned runtime may finish synchronous work before checking its signal.
     if (request.signal.aborted) throw new DOMException("Request aborted", "AbortError");
     const context = createRequestContext(dependencies);
     const exit = await Effect.runPromiseExit(
-      composeHealth(context, dependencies.readerLayer, dependencies.readRuntimeEnvironment),
+      Effect.suspend(() => dependencies.readHealth(context)).pipe(
+        Effect.map((report) => {
+          const { releaseId } = report.build;
+          return parseBuildInformation(releaseId === undefined ? undefined : { id: releaseId });
+        }),
+      ),
       { signal: request.signal },
     );
     if (Exit.isSuccess(exit)) {
-      const releaseId = exit.value.build.releaseId;
+      const build = exit.value;
+      if (!build.valid) return buildInformationUnavailableResponse(context.requestId);
       return jsonResponse(200, {
         status: "ok",
         requestId: context.requestId,
-        build: releaseId === undefined ? {} : { releaseId },
+        build: build.value,
       });
     }
 
@@ -60,11 +72,7 @@ export function createHealthRoute(dependencies: HealthRouteDependencies) {
       if (reasons.length > 0 && reasons.every(
         (reason) => Cause.isFailReason(reason) && reason.error instanceof BuildInformationUnavailable,
       )) {
-        return jsonResponse(503, {
-          status: "unavailable",
-          requestId: context.requestId,
-          error: { code: "build-information-unavailable" },
-        });
+        return buildInformationUnavailableResponse(context.requestId);
       }
     }
 

@@ -73,6 +73,45 @@ const commonTemplateSources = textTemplateSources([
   "common/apps/web/vitest.config.ts",
 ] as const);
 
+export const healthDeliveryTemplates = [
+  {
+    identifier: "app-foundation-health-route-entry",
+    path: "apps/web/app/api/health/route.ts",
+    retained: "sha256:a27bd1e2c97624c9a86d8415a9f7b093486d8c825c1c3c6f71fa6aa4ed85e790",
+    current: "sha256:f4846c113dcf82ec0ef9e4cc6c84059bc26af1b7e4a2052e42cfd2579f24f2c3",
+  },
+  {
+    identifier: "app-foundation-health-application",
+    path: "apps/web/src/application/health.ts",
+    retained: "sha256:c9c0bb42e519e438c5252c32bc9525e9b7f0b9272ab5b9f51285a97598cf0caa",
+    current: "sha256:c3947e74c9f77622eb5fadc509e9fced596f88e8fb2e95c26c99bb59ff43db03",
+  },
+  {
+    identifier: "app-foundation-server-health-composition",
+    path: "apps/web/src/composition/server-health.ts",
+    retained: "sha256:e74ae05952c40745e06140759a1e19c097877dbb4b296f9a5352172335cc99f9",
+    current: "sha256:644ebb0916e5d5fbde9b2399676f5ac435f00729689f13e21c4ef3c1368d0c87",
+  },
+  {
+    identifier: "app-foundation-health-route-delivery",
+    path: "apps/web/src/delivery/health-route.ts",
+    retained: "sha256:a7b4f14c2b99277b56d4a5ed4d0ec017480365ae2e17d600f159d5db5ffdb71b",
+    current: "sha256:47a65edcdf50e703a56db5c80604a57f40ee0063327bd72a2b558992bf61dbfa",
+  },
+  {
+    identifier: "app-foundation-whole-worker-specification",
+    path: "apps/web/tests/integration/health-worker.test.ts",
+    retained: "sha256:c93e70c1e53ad431d0d43b36cfd506f4dbf7f6ef4bd9ca2f6276ce2720208a27",
+    current: "sha256:eaf2dc332f63b91714e185e2f4d4eda38ce5d89f6b9c9f1257f27236c127345c",
+  },
+  {
+    identifier: "app-foundation-health-route-specification",
+    path: "apps/web/tests/unit/health-route.test.ts",
+    retained: "sha256:4179dde3712ef350b92c501dc737f9806a998c6d29acca90a5de9f6eb05f637a",
+    current: "sha256:5e3fa8c66472869f26ec114c0b34c76dbbee9a832a0e2cff8d3468213424a1ad",
+  },
+] as const;
+
 const appFoundationTemplateSources = textTemplateSources([
   "app-foundation/apps/web/app/api/health/route.ts",
   "app-foundation/apps/web/src/domain/build-information.ts",
@@ -435,6 +474,7 @@ export function createTemplateCatalog(
   retainPublicContentRouting?: true,
   retainPersistenceTarget?: true,
   retainDependencyPolicy?: true,
+  retainHealthDelivery?: true,
 ): ValidationResult<readonly TemplateCatalogEntry[]> {
   if (recipeVersion !== applicationEnvironmentRecipeVersions[profile]) {
     return { ok: false, issues: [{ code: "TEMPLATE_CATALOG_INVALID", path: ["recipeVersion"], context: { reason: "unsupported-recipe" } }] };
@@ -720,14 +760,17 @@ export function createTemplateCatalog(
       "common/apps/web/src/infrastructure/observability/server-reporter.ts",
       "common/apps/web/src/infrastructure/observability/browser-reporter.ts",
     ].includes(entry.source);
-    const foundation = [
-      "app-foundation/apps/web/src/composition/server-health.ts",
-      "app-foundation/apps/web/src/delivery/health-route.ts",
-      "app-foundation/apps/web/app/api/health/route.ts",
-      "app-foundation/apps/web/tests/unit/health-route.test.ts",
-      "app-foundation/apps/web/tests/integration/health-worker.test.ts",
-      "app-foundation/apps/web/docs/application-boundaries.md",
-    ].includes(entry.source);
+    const health = healthDeliveryTemplates.find(({ path }) => entry.source === `app-foundation/${path}`);
+    if (health !== undefined) {
+      if (retainHealthDelivery && health.path === "apps/web/src/application/health.ts") return entry;
+      const source = retainHealthDelivery ? health.path : `health-operation/${health.path}`;
+      return {
+        ...entry,
+        source: `app-foundation/application-environments/${source}`,
+        destinationSource: entry.source,
+      };
+    }
+    const foundation = entry.source === "app-foundation/apps/web/docs/application-boundaries.md";
     return common || foundation
       ? { ...entry, source: entry.source.replace(common ? "common/" : "app-foundation/", common ? "common/application-environments/" : "app-foundation/application-environments/"), destinationSource: entry.source }
       : entry;

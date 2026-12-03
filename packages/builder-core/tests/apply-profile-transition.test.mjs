@@ -607,14 +607,22 @@ test("app transitions execute in real linked worktrees through production Git an
   }
 });
 
-test("installed incoming app transitions ignore changed generation defaults", async () => {
+test("an archived site needs a new approval for fresh health and retains the installed dependency policy", async () => {
   const repository = createRepository(await readArchivedGeneratedFixture("site"));
   const approval = "sha256:4b114a2c355311bfb3258c6152876dca8e1edd89912c18ca9f104376d96dafc2";
   assert.equal(core.fingerprintFileContent(repository.files.get("pnpm-lock.yaml")), "sha256:041c4684a58db5b9e12753ce9f132fd02623cd0d8c87fc6d9a27b9d18a35a6ae");
   const recipes = core.profileRecipes.splice(0);
   try {
-    assert.equal((await approvedAppPlan(repository.reader)).planFingerprint, approval);
-    const execution = await invokeApply(repository, { toProfile: "app", approvedPlanFingerprint: approval });
+    const replanned = await approvedAppPlan(repository.reader);
+    assert.notEqual(replanned.planFingerprint, approval);
+    const before = snapshotFiles(repository.files);
+    const stale = await invokeApply(repository, { toProfile: "app", approvedPlanFingerprint: approval });
+    assertFailure(stale.result, { code: "PROFILE_TRANSITION_PLAN_APPROVAL_INVALID", phase: "precondition", recovery: "not-required" });
+    assert.deepEqual(stale.verifierCalls, []);
+    assert.deepEqual(repository.writes, []);
+    assertUnchanged(repository, before);
+
+    const execution = await invokeApply(repository, { toProfile: "app", approvedPlanFingerprint: replanned.planFingerprint });
     assert.equal(execution.result.ok, true, JSON.stringify(execution.result));
     const manifest = JSON.parse(decode(repository.files.get("apps/web/package.json")));
     assert.equal(manifest.devDependencies.vitest, "5.0.3");
@@ -623,6 +631,25 @@ test("installed incoming app transitions ignore changed generation defaults", as
     assert.equal(state.ok, true);
     assert.deepEqual(state.value.origin, { profile: "app", recipeVersion: "0.3.0" });
     assert.equal(core.fingerprintFileContent(repository.files.get("pnpm-lock.yaml")), "sha256:17988722d44ecb809a7d73d7eb553b33f422596f7089ab9ee04900242260c10f");
+    assert.deepEqual(execution.verifierCalls, [root]);
+    assert.deepEqual(repository.writes.slice(-2).map(batch => batch.map(({ path }) => path)), [
+      [".egeria/migrations.jsonl"], [".egeria/state.json"],
+    ]);
+    const fresh = new URL("../../../fixtures/generated/app-0.3.0-next-16.4.5/", import.meta.url);
+    const historicalHealth = await readArchivedGeneratedFixture("app");
+    for (const path of [
+      "apps/web/app/api/health/route.ts",
+      "apps/web/src/application/health.ts",
+      "apps/web/src/composition/server-health.ts",
+      "apps/web/src/delivery/health-route.ts",
+      "apps/web/tests/integration/health-worker.test.ts",
+      "apps/web/tests/unit/health-route.test.ts",
+    ]) {
+      const expected = new Uint8Array(await readFile(new URL(path, fresh)));
+      assert.deepEqual(repository.files.get(path), expected, path);
+      assert.notDeepEqual(repository.files.get(path), historicalHealth.get(path), path);
+      assert.equal(state.value.managedSurfaces.find(surface => surface.path === path)?.fingerprint, core.fingerprintFileContent(expected), path);
+    }
   } finally {
     core.profileRecipes.push(...recipes);
   }

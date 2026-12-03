@@ -6,7 +6,7 @@ import { installedStateSchema, type InstalledState } from "../contracts/state.js
 import type { ApplicationEnvironmentRenderingContext } from "../generation/render-skeleton.js";
 import { declaresCurrentNext, globModuleEntriesPatch, hasCurrentNextFingerprint, installedRecipeLockfileVersion, parsePackageManifest } from "../generation/recipe-lockfiles.js";
 import { usesRetainedDependencies } from "../generation/recipe-lockfile-versions.js";
-import { analyticsConsentTemplates, retainedSectionTemplates, type AnalyticsConsentView } from "../generation/template-catalog.js";
+import { analyticsConsentTemplates, healthDeliveryTemplates, retainedSectionTemplates, type AnalyticsConsentView } from "../generation/template-catalog.js";
 import { createApplicationEnvironmentProfileRecipes } from "../profiles/profile-recipes.js";
 import { createCachingRepositoryReader } from "../repository/cache-reader.js";
 import type { RepositoryReader } from "../repository/repository-reader.js";
@@ -47,11 +47,13 @@ function withInstalledChoices(
   context: ApplicationEnvironmentRenderingContext,
   priorConsentSession: boolean,
   retainDependencyPolicy: boolean,
+  retainHealthDelivery: boolean,
 ): ApplicationEnvironmentRenderingContext {
   return {
     ...context,
     ...(priorConsentSession ? { retainAnalyticsConsentSession: true } : {}),
     ...(retainDependencyPolicy ? { retainDependencyPolicy: true } : {}),
+    ...(retainHealthDelivery ? { retainHealthDelivery: true } : {}),
   };
 }
 
@@ -75,6 +77,7 @@ export function renderingContextForApproval(context: ApplicationEnvironmentRende
   const approvalContext = { ...context };
   delete approvalContext.retainAnalyticsConsentSession;
   delete approvalContext.retainDependencyPolicy;
+  delete approvalContext.retainHealthDelivery;
   return approvalContext;
 }
 
@@ -100,6 +103,7 @@ export function createCapabilityChangeRenderingContext(
     context,
     target.preserveInstalledAnalyticsConsent && installed.retainAnalyticsConsentSession === true,
     installed.retainDependencyPolicy === true,
+    installed.retainHealthDelivery === true,
   );
 }
 
@@ -172,6 +176,23 @@ function installedPersistenceTarget(
   return undefined;
 }
 
+function installedHealthDeliveryView(state: InstalledState): "retained" | "current" | undefined {
+  let view: "retained" | "current" | undefined;
+  for (const { identifier, path, retained, current } of healthDeliveryTemplates) {
+    const declarations = state.managedSurfaces.filter(surface => surface.identifier === identifier || surface.path === path);
+    const [surface] = declarations;
+    // Lifecycle owns the ejection verdict independently of the recorded source identity.
+    if (declarations.length !== 1 || surface?.identifier !== identifier || surface.path !== path ||
+      surface.owner.kind !== "capability" || surface.owner.identifier !== "app-foundation" ||
+      (surface.ownership !== "managed" && surface.ownership !== "ejected") ||
+      surface.fingerprintTarget.kind !== "file" || surface.mergeStrategy !== "replace-file") return undefined;
+    const selected = surface.fingerprint === retained ? "retained" : surface.fingerprint === current ? "current" : undefined;
+    if (selected === undefined || (view !== undefined && selected !== view)) return undefined;
+    view = selected;
+  }
+  return view;
+}
+
 export function createVerifiedProjectSnapshot(
   project: ProjectConfiguration | undefined,
   state: InstalledState | undefined,
@@ -224,15 +245,20 @@ export function createVerifiedProjectSnapshot(
     publicContentRouting === "retained" ? true : undefined,
     persistenceTarget === "retained" ? true : undefined,
   );
-  const renderingContext = withInstalledChoices(context, consentView === "session", usesRetainedDependencies(lockfileVersion));
-  const catalog = createCapabilityCatalogSnapshot(verifiedCapabilityPackageVersions, renderingContext.catalogSnapshot);
+  const catalog = createCapabilityCatalogSnapshot(verifiedCapabilityPackageVersions, context.catalogSnapshot);
   if (!catalog.ok) return catalog;
-  const resolved = resolveCapabilities({ profile: projectValue.originProfile, requestedCapabilities: projectValue.selectedCapabilities }, catalog.value, renderingContext.profiles);
+  const resolved = resolveCapabilities({ profile: projectValue.originProfile, requestedCapabilities: projectValue.selectedCapabilities }, catalog.value, context.profiles);
   if (!resolved.ok) return invalidProjectSnapshot();
   const expectedManifest = createInstalledManifest(resolved.value);
   if (canonicalInstalledManifest(expectedManifest) !== canonicalInstalledManifest(stateValue.installedCapabilities)) {
     return invalidProjectSnapshot();
   }
+  const hasInstalledFoundation = stateValue.installedCapabilities.some(({ identifier }) => identifier === "app-foundation");
+  const healthDelivery = hasInstalledFoundation ? installedHealthDeliveryView(stateValue) : "current";
+  if (healthDelivery === undefined) return invalidProjectSnapshot();
+  const renderingContext = withInstalledChoices(
+    context, consentView === "session", usesRetainedDependencies(lockfileVersion), healthDelivery === "retained",
+  );
   return { ok: true, value: { catalog: catalog.value, profiles: renderingContext.profiles, renderingContext } };
 }
 
@@ -301,6 +327,8 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
       "retainPersistenceTarget" in value && value.retainPersistenceTarget === true ? true : undefined;
     const retainDependencyPolicy = typeof value === "object" && value !== null &&
       "retainDependencyPolicy" in value && value.retainDependencyPolicy === true;
+    const retainHealthDelivery = typeof value === "object" && value !== null &&
+      "retainHealthDelivery" in value && value.retainHealthDelivery === true;
     const serialized = stringifyCanonicalJson(value);
     return [false, true].some((persistence) =>
       [false, true].some((retainFoundation) =>
@@ -309,7 +337,7 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
             persistence, retainFoundation, jobs, retainAnalyticsConsent, retainDeployment,
             retainSections, retainPublicContentRouting, retainPersistenceTarget,
           );
-          return serialized === stringifyCanonicalJson(withInstalledChoices(context, priorSession, retainDependencyPolicy));
+          return serialized === stringifyCanonicalJson(withInstalledChoices(context, priorSession, retainDependencyPolicy, retainHealthDelivery));
         }))),
     );
   } catch {
