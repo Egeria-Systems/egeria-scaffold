@@ -32,6 +32,7 @@ const exactRevision = "0123456789abcdef0123456789abcdef01234567";
 const exactDigest =
   "sha256:5a8ac0ab5ae5b7adbd020c96f209c05d7ebe084215393a5a1f4293fe0480184b";
 const exactHostname = "integration-test-deploy.qa.example.com";
+const workersDevHostname = "integration-test-deploy.qa-account.workers.dev";
 const exactSiteTag = "site-tag-0123456789abcdef";
 const exactSiteTokenDigest = "a".repeat(64);
 const exactDeploymentId = "11111111-2222-4333-8444-555555555555";
@@ -72,10 +73,210 @@ test("analytics protected staging admission refuses invalid origins and incomple
     assert.equal(result.status, expected, JSON.stringify(overrides));
   };
   verify({}, 0);
+  verify({ DEPLOY_URL: `https://${workersDevHostname}` }, 0);
   for (const value of ["", "http://qa.example.com", `https://${exactHostname}/`, "https://qa.example.com/path", "https://qa.example.com?query=1", "https://qa.example.com#fragment", "https://user:password@qa.example.com", "https://qa.example.com:8443", "https://localhost", "https://qa.local", "https://127.0.0.1", "https://[::1]", "https://worker.account.workers.dev", " https://qa.example.com"]) verify({ DEPLOY_URL: value }, 1);
+  verify({ DEPLOY_URL: `https://${workersDevHostname}/` }, 1);
+  verify({ DEPLOY_URL: `https://preview-${workersDevHostname}` }, 1);
   for (const name of ["CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET"]) {
     verify({ [name]: "" }, 1);
     verify({ [name]: " " }, 1);
+  }
+});
+
+test("the Workers hostname must belong to the authorized deployment account", async () => {
+  const workflow = parseYaml(await readFile(workflowPath, "utf8"));
+  const step = workflow.jobs.certify.steps.find(({ name }) => name === "Verify Worker hostname ownership");
+  assert.ok(step, "verify account ownership before any provider mutation");
+  const program = /node --input-type=module -e '\n([\s\S]*?)\n\s*'/u.exec(step.run)?.[1];
+  assert.equal(typeof program, "string");
+  const directory = await mkdtemp(join(tmpdir(), "analytics-worker-host-"));
+  try {
+    const githubEnv = join(directory, "github-env");
+    const accountId = "a".repeat(32);
+    const env = { PATH: process.env.PATH, DEPLOY_URL: `https://${workersDevHostname}`, GITHUB_ENV: githubEnv, CLOUDFLARE_ACCOUNT_ID: accountId, CLOUDFLARE_DEPLOY_API_TOKEN: "synthetic-deploy-token" };
+    for (const [subdomain, status] of [["other-account", 1], ["qa-account", 0]]) {
+      const stub = `import assert from "node:assert/strict";
+        globalThis.fetch = async (url, options) => {
+          assert.equal(String(url), "https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/subdomain");
+          assert.equal(options.method ?? "GET", "GET");
+          assert.equal(options.redirect, "error");
+          assert.ok(options.signal instanceof AbortSignal);
+          assert.equal(options.headers.Authorization, "Bearer synthetic-deploy-token");
+          return Response.json({ success: true, result: { subdomain: ${JSON.stringify(subdomain)} } });
+        };\n`;
+      const result = spawnSync(process.execPath, ["--input-type=module", "--eval", stub + program], { cwd: repositoryRoot, env, encoding: "utf8", timeout: 5000 });
+      assert.equal(result.status, status, result.stderr);
+      if (status === 1) await assert.rejects(readFile(githubEnv), { code: "ENOENT" });
+    }
+    assert.equal(await readFile(githubEnv, "utf8"), "ANALYTICS_WORKERS_DEV_ROUTE=true\n");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("Workers hostname readiness requires separate authenticated access and anonymous denial", async () => {
+  const workflow = parseYaml(await readFile(workflowPath, "utf8"));
+  const step = workflow.jobs.certify.steps.find(({ name }) => name === "Wait for dedicated Worker readiness");
+  const program = /node --input-type=module -e '\n([\s\S]*?)\n\s*'/u.exec(step.run)?.[1];
+  assert.equal(typeof program, "string");
+  for (const anonymousStatus of [200, 302, 403]) {
+    const directory = await mkdtemp(join(tmpdir(), "analytics-workers-readiness-"));
+    try {
+      const env = {
+        PATH: process.env.PATH, EVIDENCE_DIRECTORY: directory, HEAD_SHA: exactRevision,
+        DEPLOY_URL: `https://${workersDevHostname}`, CF_ACCESS_CLIENT_ID: "synthetic-client.access",
+        CF_ACCESS_CLIENT_SECRET: "cfast_synthetic-secret", MAXIMUM_ATTEMPTS: "20",
+        INTERVAL_MILLISECONDS: "15000", REQUEST_TIMEOUT_MILLISECONDS: "5000", MAXIMUM_ELAPSED_MILLISECONDS: "300000",
+      };
+      const stub = `import assert from "node:assert/strict";
+        import { writeFileSync as recordCalls } from "node:fs";
+        const calls = [];
+        process.on("exit", () => recordCalls(process.env.EVIDENCE_DIRECTORY + "/calls.json", JSON.stringify(calls)));
+        globalThis.fetch = async (url, options) => {
+          assert.equal(String(url), "https://${workersDevHostname}/en-CA");
+          assert.notEqual(options.redirect, "follow");
+          assert.ok(options.signal instanceof AbortSignal);
+          const headers = new Headers(options.headers);
+          const authenticated = headers.has("cf-access-client-id");
+          assert.equal(headers.has("cf-access-client-secret"), authenticated);
+          assert.equal(headers.has("cookie"), false);
+          calls.push(authenticated);
+          return new Response(null, { status: authenticated ? 200 : ${anonymousStatus} });
+        };\n`;
+      const result = spawnSync(process.execPath, ["--input-type=module", "--eval", stub + program], { cwd: repositoryRoot, env, encoding: "utf8", timeout: 5000 });
+      assert.equal(result.status, anonymousStatus === 403 ? 0 : 1, result.stderr);
+      const calls = JSON.parse(await readFile(join(directory, "calls.json"), "utf8"));
+      assert.deepEqual(calls, [true, false]);
+      const receipt = join(directory, "readiness.json");
+      if (anonymousStatus === 403) {
+        assert.equal(JSON.parse(await readFile(receipt, "utf8")).anonymousStatus, 403);
+      } else {
+        await assert.rejects(readFile(receipt), { code: "ENOENT" });
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+});
+
+test("Workers hostname evidence excludes live Clarity and full deployed certification", async () => {
+  const { createAnalyticsCertificationProviderReceiptForTesting: createReceipt } = await import(receiptBuilderPath);
+  const evidence = measuredEvidence();
+  for (const value of [evidence.context.resources, evidence.siteIdentity, evidence.workerIdentity, evidence.siteReadback, evidence.deploymentReadback, evidence.readiness]) {
+    value.hostname = workersDevHostname;
+  }
+  evidence.readiness.anonymousStatus = 403;
+  const browser = evidence.browserJourney;
+  browser.providers.microsoftClarity = { scriptRequests: 0, collectionRequests: 0 };
+  browser.totalExternalRequests = 4;
+  browser.persistedDenialReload.deniedPurposeCount = 2;
+  browser.fullGrant.providerRequests = 4;
+  browser.withdrawalReload.deniedPurposeCount = 2;
+  browser.withdrawalReload.providerCookiesBeforeWithdrawal = 1;
+  browser.providerSourceBoundary.classifiedProviderRequests = 4;
+  const receipt = createReceipt(evidence);
+  assert.deepEqual(receipt.outcomes, []);
+  assert.equal(receipt.measurements.liveClarity, "deferred");
+  assert.equal(receipt.measurements.anonymousStatus, 403);
+  assert.throws(() => createReceipt({ ...evidence, readiness: { ...evidence.readiness, anonymousStatus: 200 } }), { code: "ANALYTICS_PROVIDER_EVIDENCE_INVALID" });
+  browser.providers.microsoftClarity.scriptRequests = 1;
+  browser.totalExternalRequests += 1;
+  browser.fullGrant.providerRequests += 1;
+  browser.providerSourceBoundary.classifiedProviderRequests += 1;
+  assert.throws(() => createReceipt(evidence), { code: "ANALYTICS_PROVIDER_EVIDENCE_INVALID" });
+});
+
+test("candidate generation leaves Clarity unselected on the Workers hostname even with a saved ID", async () => {
+  const workflow = parseYaml(await readFile(workflowPath, "utf8"));
+  const step = workflow.jobs.certify.steps.find(({ name }) => name === "Generate exact analytics candidate");
+  const directory = await mkdtemp(join(tmpdir(), "analytics-provider-selection-"));
+  try {
+    const command = join(directory, "node");
+    const argsPath = join(directory, "args");
+    await writeFile(command, '#!/bin/sh\nprintf "%s\\n" "$@" > "$CAPTURED_ARGS"\n', { mode: 0o700 });
+    await writeFile(join(directory, "analytics-certification-site-token"), "synthetic-token");
+    for (const workersDev of [true, false]) {
+      const result = spawnSync("bash", ["-e", "-c", step.run], {
+        cwd: repositoryRoot, encoding: "utf8", timeout: 5000,
+        env: {
+          PATH: `${directory}:${process.env.PATH}`, CAPTURED_ARGS: argsPath,
+          RUNNER_TEMP: directory, CERTIFICATION_ROOT: join(directory, "candidate"),
+          GOOGLE_ANALYTICS_MEASUREMENT_ID: "G-SYNTHETIC123", MICROSOFT_CLARITY_PROJECT_ID: "synthetic-clarity",
+          GOOGLE_SEARCH_CONSOLE_VERIFICATION_TOKEN: "synthetic-verification", ANALYTICS_WORKERS_DEV_ROUTE: String(workersDev),
+        },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      const args = (await readFile(argsPath, "utf8")).trimEnd().split("\n");
+      assert.ok(args.includes("--cloudflare-web-analytics"));
+      assert.ok(args.includes("--google-analytics-4"));
+      assert.equal(args.includes("--microsoft-clarity"), !workersDev);
+      assert.equal(args.includes("--microsoft-clarity-audience"), !workersDev);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("Workers hostname activation and failure closure affect only the recorded deployment", async () => {
+  const workflow = parseYaml(await readFile(workflowPath, "utf8"));
+  const steps = workflow.jobs.certify.steps;
+  const opening = steps.find(({ name }) => name === "Enable dedicated protected Worker hostname");
+  const closing = steps.find(({ name }) => name === "Close dedicated Worker hostname after exercise failure");
+  assert.ok(steps.indexOf(opening) > steps.findIndex(({ name }) => name === "Upload Worker identity"));
+  assert.ok(steps.indexOf(opening) < steps.findIndex(({ name }) => name === "Wait for dedicated Worker readiness"));
+  assert.match(closing.if, /failure\(\).*steps\.open_workers_dev\.outcome/u);
+
+  for (const scenario of [
+    { step: opening, enabled: false, previews: false, mutations: [true], status: 0 },
+    { step: opening, enabled: false, previews: true, mutations: [], status: 1 },
+    { step: opening, enabled: false, previews: false, staleReadback: true, mutations: [true], status: 1 },
+    { step: closing, enabled: true, previews: false, mutations: [false], status: 0 },
+    { step: closing, enabled: true, previews: false, replaced: true, mutations: [], status: 1 },
+  ]) {
+    const directory = await mkdtemp(join(tmpdir(), "analytics-workers-route-"));
+    try {
+      const workerIdentity = { ...measuredEvidence().workerIdentity, hostname: workersDevHostname };
+      await writeFile(join(directory, "worker-identity.json"), JSON.stringify(workerIdentity), { mode: 0o600 });
+      const env = {
+        PATH: process.env.PATH, EVIDENCE_DIRECTORY: directory, HEAD_SHA: exactRevision,
+        DEPLOY_URL: `https://${workersDevHostname}`, CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
+        CLOUDFLARE_DEPLOY_API_TOKEN: "synthetic-deploy-token",
+      };
+      const stub = `import assert from "node:assert/strict";
+        import { writeFileSync as recordCalls } from "node:fs";
+        const mutations = [];
+        let enabled = ${scenario.enabled};
+        let previews = ${scenario.previews};
+        const expectedEndpoint = "https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/scripts/integration-test-deploy";
+        process.on("exit", () => recordCalls(process.env.EVIDENCE_DIRECTORY + "/mutations.json", JSON.stringify(mutations)));
+        globalThis.fetch = async (url, options) => {
+          assert.equal(options.redirect, "error");
+          assert.ok(options.signal instanceof AbortSignal);
+          assert.equal(options.headers.Authorization, "Bearer synthetic-deploy-token");
+          if (url === expectedEndpoint) return Response.json({ success: true });
+          if (url === expectedEndpoint + "/deployments") return Response.json({ success: true, result: [{
+            id: "${exactDeploymentId}", created_on: "2026-09-01T00:00:00Z",
+            versions: [{ version_id: "${scenario.replaced ? "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee" : exactVersionId}", percentage: 100 }],
+          }] });
+          assert.equal(url, expectedEndpoint + "/subdomain");
+          if (options.method === "POST") {
+            const body = JSON.parse(options.body);
+            assert.deepEqual(Object.keys(body), ["enabled", "previews_enabled"]);
+            assert.equal(body.previews_enabled, false);
+            mutations.push(body.enabled);
+            if (!${Boolean(scenario.staleReadback)}) enabled = body.enabled;
+            previews = false;
+          }
+          return Response.json({ success: true, result: { enabled, previews_enabled: previews } });
+        };\n`;
+      const program = /node --input-type=module -e '\n([\s\S]*?)\n\s*'/u.exec(scenario.step.run)?.[1];
+      assert.equal(typeof program, "string");
+      const result = spawnSync(process.execPath, ["--input-type=module", "--eval", stub + program], { cwd: repositoryRoot, env, encoding: "utf8", timeout: 5000 });
+      assert.equal(result.status, scenario.status, result.stderr);
+      assert.deepEqual(JSON.parse(await readFile(join(directory, "mutations.json"), "utf8")), scenario.mutations);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   }
 });
 
@@ -541,7 +742,7 @@ test("the manual workflow is main-only, revision-bound, pinned, and step-secret-
   assert.match(steps["Create and read back Web Analytics site"].run, /false/u);
   assert.match(
     steps["Prepare private identity envelopes"].run,
-    /target\.protocol !== "https:" \|\| target\.origin !== process\.env\.DEPLOY_URL/u,
+    /requireAnalyticsStagingOrigin\(process\.env\.DEPLOY_URL\)/u,
   );
   assert.match(
     steps["Create and read back Web Analytics site"].run,

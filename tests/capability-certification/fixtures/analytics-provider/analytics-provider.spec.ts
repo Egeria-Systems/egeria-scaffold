@@ -203,6 +203,11 @@ test("bounded synthetic consent journey reaches each provider collection only af
 
   const applicationRoot = new URL(deployedUrl);
   expect(applicationRoot.pathname).toBe("/");
+  const exerciseClarity = !applicationRoot.hostname.endsWith(".workers.dev");
+  const activeProviders = exerciseClarity ? providerIdentifiers : providerIdentifiers.filter(
+    (provider) => provider !== "microsoftClarity",
+  );
+  const scriptIdentifiers = ["cloudflare-web-analytics", "google-analytics-4", "microsoft-clarity"];
   const target = process.env.APPLICATION_ENVIRONMENT;
   expect(["staging", "production"]).toContain(target);
   const googleCookiePrefix = target === "production" ? "egeria_production" : "egeria_nonproduction";
@@ -215,7 +220,8 @@ test("bounded synthetic consent journey reaches each provider collection only af
     const request = route.request();
     const external = classifyRequest(request, applicationRoot.origin);
     if (external === undefined) return route.fallback();
-    if (external.provider === "unexpected" || request.isNavigationRequest() || requests.length > requestEnvelopeLimit) {
+    if (external.provider === "unexpected" || (!exerciseClarity && external.provider === "microsoftClarity") ||
+        request.isNavigationRequest() || requests.length > requestEnvelopeLimit) {
       return route.abort("blockedbyclient");
     }
     await relayProviderRequest(route);
@@ -246,7 +252,7 @@ test("bounded synthetic consent journey reaches each provider collection only af
   expect(persistedDenialRecord).not.toBeNull();
   if (persistedDenialRecord === null) return;
   expect(persistedDenialRecord.schemaVersion).toBe(3);
-  expect(deniedPurposeCount(persistedDenialRecord)).toBe(3);
+  expect(deniedPurposeCount(persistedDenialRecord)).toBe(activeProviders.length);
   const persistedDenialReload = {
     providerRequests: 0,
     unexpectedExternalRequests: 0,
@@ -299,7 +305,7 @@ test("bounded synthetic consent journey reaches each provider collection only af
     .poll(
       () => {
         const counts = providerCounts(providerRequests(requests.slice(grantStartIndex)));
-        return providerIdentifiers.every(
+        return activeProviders.every(
           (provider) =>
             counts[provider].scriptRequests > 0 &&
             counts[provider].collectionRequests > 0,
@@ -309,21 +315,17 @@ test("bounded synthetic consent journey reaches each provider collection only af
     )
     .toBe(true);
   await page.waitForLoadState("networkidle");
-  for (const identifier of [
-    "cloudflare-web-analytics",
-    "google-analytics-4",
-    "microsoft-clarity",
-  ]) {
-    await expect(page.locator(`#analytics-${identifier}`)).toHaveCount(1);
+  for (const identifier of scriptIdentifiers) {
+    await expect(page.locator(`#analytics-${identifier}`)).toHaveCount(!exerciseClarity && identifier === "microsoft-clarity" ? 0 : 1);
   }
   expect(unexpectedRequestCount(requests)).toBe(0);
   expect(requests.length).toBeLessThanOrEqual(requestEnvelopeLimit);
-  await page.evaluate((prefix) => {
+  await page.evaluate(({ prefix, exerciseClarity }) => {
     document.cookie = `${prefix}_ga=synthetic-certification; Path=/; SameSite=Lax; Secure`;
-    document.cookie = "_clck=synthetic-certification; Path=/; SameSite=Lax";
-  }, googleCookiePrefix);
+    if (exerciseClarity) document.cookie = "_clck=synthetic-certification; Path=/; SameSite=Lax";
+  }, { prefix: googleCookiePrefix, exerciseClarity });
   const providerCookiesBeforeWithdrawal = await providerCookieCount(page);
-  expect(providerCookiesBeforeWithdrawal).toBeGreaterThanOrEqual(2);
+  expect(providerCookiesBeforeWithdrawal).toBeGreaterThanOrEqual(exerciseClarity ? 2 : 1);
 
   await action(page, "manage").click();
   const reloaded = page.waitForEvent("framenavigated", {
@@ -333,11 +335,7 @@ test("bounded synthetic consent journey reaches each provider collection only af
   await reloaded;
   await expect(action(page, "manage")).toBeVisible();
   await page.waitForLoadState("networkidle");
-  for (const identifier of [
-    "cloudflare-web-analytics",
-    "google-analytics-4",
-    "microsoft-clarity",
-  ]) {
+  for (const identifier of scriptIdentifiers) {
     await expect(page.locator(`#analytics-${identifier}`)).toHaveCount(0);
   }
   const withdrawalRequests: ExternalRequest[] = [];
@@ -354,11 +352,13 @@ test("bounded synthetic consent journey reaches each provider collection only af
   const withdrawalRecord = await readConsentRecord(page);
   expect(withdrawalRecord).not.toBeNull();
   if (withdrawalRecord === null) return;
-  expect(deniedPurposeCount(withdrawalRecord)).toBe(3);
+  expect(deniedPurposeCount(withdrawalRecord)).toBe(activeProviders.length);
   const providerCookiesAfterWithdrawal = await providerCookieCount(page);
   expect(providerCookiesAfterWithdrawal).toBe(0);
 
   const grantRequests = providerRequests(requests.slice(grantStartIndex));
+  const providers = providerCounts(grantRequests);
+  if (!exerciseClarity) expect(providers.microsoftClarity).toEqual({ scriptRequests: 0, collectionRequests: 0 });
   writeFileSync(
     receiptPath,
     `${JSON.stringify({
@@ -374,7 +374,7 @@ test("bounded synthetic consent journey reaches each provider collection only af
         "positive-grant",
         "complete-withdrawal-reload",
       ],
-      providers: providerCounts(grantRequests),
+      providers,
       freshDenial,
       persistedDenialReload,
       partialGrant,
