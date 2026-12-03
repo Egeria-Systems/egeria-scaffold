@@ -2767,7 +2767,6 @@ test("the shared deployment lease is limited to eligible manual jobs", async (co
 
   for (const [source, subject] of [
     [calendlySource, "booking-calendly@0.2.0"],
-    [observabilitySource, "observability@0.4.0"],
     [web3formsSource, "contact-form-web3forms@0.2.0"],
   ]) {
     await context.test(subject, async () => {
@@ -2798,7 +2797,7 @@ test("the shared deployment lease is limited to eligible manual jobs", async (co
     });
   }
 
-  for (const source of [compatibilitySource, calendlySource, observabilitySource, web3formsSource]) {
+  for (const source of [compatibilitySource, calendlySource, web3formsSource]) {
     const workflow = parse(source);
     assert.deepEqual(workflow.jobs["verify-and-deploy"].environment, {
       name: "test-deploy",
@@ -2819,17 +2818,15 @@ test("the shared deployment lease is limited to eligible manual jobs", async (co
     /opennextjs-cloudflare deploy --name test-deploy/u,
   );
   assert.match(
-    observabilitySource,
-    /opennextjs-cloudflare deploy --name test-deploy/u,
-  );
-  assert.match(
-    observabilitySource,
-    /wrangler secret bulk "\$SECRET_FILE" --name test-deploy/u,
-  );
-  assert.match(
     web3formsSource,
     /opennextjs-cloudflare deploy --name test-deploy/u,
   );
+
+  const observability = parse(observabilitySource);
+  assert.deepEqual(observability.concurrency, { ...sharedLease, group: "integration-test-deploy" });
+  assert.equal(observability.jobs["verify-and-deploy"].environment.name, "integration-test-deploy");
+  assert.doesNotMatch(observabilitySource, /secrets\.CLOUDFLARE_API_TOKEN|--name test-deploy|group: test-deploy/u);
+  assert.match(policy, /Protected Better Stack staging[\s\S]+BETTER_STACK_INGESTING_HOST[\s\S]+BETTER_STACK_SOURCE_TOKEN/u);
 
   assert.match(
     policy,
