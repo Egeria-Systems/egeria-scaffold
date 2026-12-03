@@ -1,9 +1,12 @@
 import { multilingualCapabilityVersion } from "../contracts/capability.js";
 import { createHash } from "node:crypto";
 
-import { createCapabilityCatalogSnapshot, retainsDeploymentConfiguration } from "../catalog/capability-catalog.js";
+import { createCapabilityCatalogSnapshot } from "../catalog/capability-catalog.js";
 import {
-  createApplicationEnvironmentRenderingContext, createGenerationRenderingContext, isApplicationEnvironmentRenderingContext,
+  createApplicationEnvironmentRenderingContext,
+  createCapabilityChangeRenderingContext,
+  createGenerationRenderingContext,
+  isApplicationEnvironmentRenderingContext,
   readVerifiedProjectSnapshot,
   verifiedCapabilityPackageVersions,
 } from "../catalog/verified-package-versions.js";
@@ -987,16 +990,11 @@ export async function planCapabilityRemoval(input: Readonly<{
       ...(capabilityValue !== "analytics" && environmentAnalyticsSettings !== undefined ? { analytics: environmentAnalyticsSettings } : {}),
       ...(capabilityValue !== "booking-calendly" && environmentBookingSettings !== undefined ? { bookingCalendly: environmentBookingSettings } : {}),
       ...(capabilityValue !== "contact-form-web3forms" && project.selectedCapabilities.includes("contact-form-web3forms") ? { contactFormWeb3Forms: true as const } : {}),
-    }, createApplicationEnvironmentRenderingContext(
-      capabilityValue !== "application-persistence" && project.selectedCapabilities.includes("application-persistence"),
-      project.selectedCapabilities.includes("app-foundation"),
-      false,
-      capabilityValue === "analytics" ? undefined : environmentContext.retainAnalyticsConsent,
-      retainsDeploymentConfiguration(environmentContext.catalogSnapshot),
-      environmentContext.retainSections,
-      environmentContext.retainPublicContentRouting,
-      environmentContext.retainPersistenceTarget,
-    )),
+    }, createCapabilityChangeRenderingContext(environmentContext, {
+      applicationPersistence: capabilityValue !== "application-persistence" && project.selectedCapabilities.includes("application-persistence"),
+      retainAppFoundation: project.selectedCapabilities.includes("app-foundation"),
+      retainAnalyticsConsent: capabilityValue === "analytics" ? undefined : environmentContext.retainAnalyticsConsent,
+    })),
   ]);
 
   if (!currentRender.ok || !desiredRender.ok) {

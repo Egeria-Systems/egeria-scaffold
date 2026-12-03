@@ -1,8 +1,14 @@
 import { multilingualCapabilityVersion } from "../contracts/capability.js";
 import { createHash } from "node:crypto";
 
-import { createApplicationEnvironmentRenderingContext, createGenerationRenderingContext, isApplicationEnvironmentRenderingContext, readVerifiedProjectSnapshot, verifiedCapabilityPackageVersions } from "../catalog/verified-package-versions.js";
-import { createCapabilityCatalogSnapshot, retainsDeploymentConfiguration } from "../catalog/capability-catalog.js";
+import {
+  createApplicationEnvironmentRenderingContext,
+  createCapabilityChangeRenderingContext,
+  isApplicationEnvironmentRenderingContext,
+  readVerifiedProjectSnapshot,
+  verifiedCapabilityPackageVersions,
+} from "../catalog/verified-package-versions.js";
+import { createCapabilityCatalogSnapshot } from "../catalog/capability-catalog.js";
 import { fingerprintFileContent, fingerprintJsonValue } from "../ownership/fingerprint.js";
 import { prepareCapabilityDependencyChange } from "./prepare-capability-dependency-change.js";
 import { readControlSnapshot } from "./lifecycle-control-snapshot.js";
@@ -574,16 +580,11 @@ async function planCapabilityAdditionUnchecked(input: Readonly<{
   }
 
   const environmentContext = snapshot.value.renderingContext;
-  const environmentTargetContext = createGenerationRenderingContext(
-    capabilityValue === "application-persistence" || project.selectedCapabilities.includes("application-persistence"),
-    project.selectedCapabilities.includes("app-foundation"),
-    false,
-    environmentContext.retainAnalyticsConsent,
-    retainsDeploymentConfiguration(environmentContext.catalogSnapshot),
-    environmentContext.retainSections,
-    environmentContext.retainPublicContentRouting,
-    environmentContext.retainPersistenceTarget,
-  );
+  const environmentTargetContext = createCapabilityChangeRenderingContext(environmentContext, {
+    applicationPersistence: capabilityValue === "application-persistence" || project.selectedCapabilities.includes("application-persistence"),
+    retainAppFoundation: project.selectedCapabilities.includes("app-foundation"),
+    retainAnalyticsConsent: environmentContext.retainAnalyticsConsent,
+  });
   const targetCatalog = createCapabilityCatalogSnapshot(verifiedCapabilityPackageVersions, environmentTargetContext.catalogSnapshot);
   if (!targetCatalog.ok) return planningFailure("PROJECT_INSPECTION_INVALID");
   const commonRenderRequest = {
