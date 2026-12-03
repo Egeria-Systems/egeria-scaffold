@@ -134,8 +134,16 @@ test("persistence target views preserve installed bytes independently of public 
     "apps/web/tests/bindings/application-persistence.test.ts",
     "docs/application-persistence.md",
   ]);
+  const healthPaths = new Set([
+    "apps/web/app/api/health/route.ts",
+    "apps/web/src/application/health.ts",
+    "apps/web/src/composition/server-health.ts",
+    "apps/web/src/delivery/health-route.ts",
+    "apps/web/tests/unit/health-route.test.ts",
+    "apps/web/tests/integration/health-worker.test.ts",
+  ]);
   const workspacePath = "pnpm-workspace.yaml";
-  for (const path of [...persistencePaths, workspacePath]) {
+  for (const path of [...persistencePaths, ...healthPaths, workspacePath]) {
     const previous = Buffer.from(archivedFiles.get(path));
     const current = await readFile(new URL(path, fixture));
     assert.deepEqual(Buffer.from(installed.files.find(file => file.path === path).content), previous, path);
@@ -147,7 +155,7 @@ test("persistence target views preserve installed bytes independently of public 
   assert.equal(createHash("sha256").update(fresh.files.find(file => file.path === globPatch).content).digest("hex"),
     "d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca");
   const sharedFiles = ({ files }) => snapshotBytes(files.filter(({ path }) =>
-    path !== workspacePath && path !== globPatch && !persistencePaths.has(path)));
+    path !== workspacePath && path !== globPatch && !persistencePaths.has(path) && !healthPaths.has(path)));
   assert.deepEqual(sharedFiles(fresh), sharedFiles(installed));
 
   const mappingPath = "apps/web/src/configuration/application-database.ts";
@@ -165,6 +173,41 @@ test("persistence target views preserve installed bytes independently of public 
       assert.equal(generated.files.some(file => file.path === path), persist);
       assert.equal(state.managedSurfaces.some(surface => surface.path === path), persist);
     }
+  }
+});
+
+test("installed health requires one coherent set of owned file fingerprints", async (context) => {
+  const core = await import("../dist/index.js");
+  const { createVerifiedProjectSnapshot } = await import("../dist/catalog/verified-package-versions.js");
+  const { readArchivedGeneratedFixture } = await import("../../../tests/helpers/installed-fixture-ancestor.mjs");
+  const fresh = assertSuccess(await core.renderSkeleton({
+    profile: "app", projectName: "health-source-example", displayName: "Health Source Example",
+    packageVersions: core.verifiedCapabilityPackageVersions,
+  }));
+  const currentState = renderingState(core, fresh);
+  const archive = await readArchivedGeneratedFixture("app");
+  const archivedProject = assertSuccess(core.parseProjectYaml(decoder.decode(archive.get(".egeria/project.yaml"))));
+  const archivedState = assertSuccess(core.parseStateJson(decoder.decode(archive.get(".egeria/state.json"))));
+  assert.equal(assertSuccess(createVerifiedProjectSnapshot(fresh.project, currentState)).renderingContext.retainHealthDelivery, undefined);
+  assert.equal(assertSuccess(createVerifiedProjectSnapshot(archivedProject, archivedState)).renderingContext.retainHealthDelivery, true);
+
+  const path = "apps/web/src/delivery/health-route.ts";
+  const surface = currentState.managedSurfaces.find(row => row.path === path);
+  const other = archivedState.managedSurfaces.find(row => row.path === path);
+  assert.ok(surface && other);
+  const remaining = currentState.managedSurfaces.filter(row => row !== surface);
+  for (const [label, declarations] of [
+    ["missing declaration", remaining],
+    ["competing declaration", [...remaining, surface, { ...surface, identifier: "duplicate-health-delivery" }]],
+    ["unrecognized fingerprint", [...remaining, { ...surface, fingerprint: core.fingerprintFileContent(Buffer.from("unknown health")) }]],
+    ["mixed health view", [...remaining, { ...surface, fingerprint: other.fingerprint }]],
+    ["wrong owner", [...remaining, { ...surface, owner: { kind: "builder-kernel" } }]],
+  ]) {
+    await context.test(label, () => {
+      const snapshot = createVerifiedProjectSnapshot(fresh.project, { ...currentState, managedSurfaces: declarations });
+      assert.equal(snapshot.ok, false);
+      assert.equal(snapshot.issues[0].code, "PROJECT_INSPECTION_INVALID");
+    });
   }
 });
 

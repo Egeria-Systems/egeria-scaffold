@@ -52,6 +52,10 @@ async function repository(options = {}) {
     lastSuccessfulVerification: { kind: "generation", checks: ["contracts", "pre-state-inference", ...persistenceGenerationVerificationChecks, "post-state-inference"] },
   };
   files.set(".egeria/state.json", encoder.encode(`${stringifyCanonicalJson(state)}\n`));
+  return { ...inMemoryRepository(files, options.afterWrite), rendered: rendered.value, renderingContext };
+}
+
+function inMemoryRepository(files, afterWrite) {
   const writes = [];
   const reader = {
     async readBytes(path) { return files.has(path) ? { kind: "file", content: files.get(path) } : { kind: "missing" }; },
@@ -72,13 +76,13 @@ async function repository(options = {}) {
       else files.set(change.path, change.content);
     }
     writes.push(changes.map(({ path }) => path));
-    await options.afterWrite?.({ files, writes });
+    await afterWrite?.({ files, writes });
     return { ok: true };
   } };
   const inventory = async () => ({ ok: true, value: {
     entries: [...files.keys()].filter((path) => !path.startsWith(".wrangler/")).sort().map((path) => ({ path, kind: "file", source: "tracked" })), truncated: false,
   } });
-  return { files, writes, reader, writer, inventory, rendered: rendered.value, renderingContext };
+  return { files, writes, reader, writer, inventory };
 }
 
 function removalEvidence(repository) {
@@ -568,6 +572,213 @@ test(`${applicationEnvironments ? "environment " : ""}changed user migration byt
 });
 }
 
+
+test("eligible archived app operations retain their health source and invalidate stale approvals on a coherent source change", async (context) => {
+  const { readArchivedGeneratedFixture } = await import("../../../tests/helpers/installed-fixture-ancestor.mjs");
+  const archive = await readArchivedGeneratedFixture("app-all-optional-integrations");
+  const fixture = new URL("../../../fixtures/generated/app-all-optional-integrations-0.3.0-next-16.4.5-multilingual-0.1.1-consent-session/", import.meta.url);
+  const healthPaths = [
+    "apps/web/app/api/health/route.ts",
+    "apps/web/src/application/health.ts",
+    "apps/web/src/composition/server-health.ts",
+    "apps/web/src/delivery/health-route.ts",
+    "apps/web/tests/integration/health-worker.test.ts",
+    "apps/web/tests/unit/health-route.test.ts",
+  ];
+  const statePath = ".egeria/state.json";
+  const projectPath = ".egeria/project.yaml";
+  const deliveryPath = "apps/web/src/delivery/health-route.ts";
+  const freshBytes = new Map(await Promise.all(healthPaths.map(async path =>
+    [path, new Uint8Array(await readFile(new URL(path, fixture)))],
+  )));
+  const freshState = JSON.parse(await readFile(new URL(statePath, fixture), "utf8"));
+  const approvalGit = { ok: true, identity: {
+    root: "/generated/project", revision: "abcdef0123456789abcdef0123456789abcdef01",
+    attachedRef: "refs/heads/portfolio-to-site-transition",
+    gitDirectory: "/generated/common/.git/worktrees/portfolio-to-site-transition",
+    commonDirectory: "/generated/common/.git",
+  } };
+  const cases = [
+    ["contact addition", "contact-form-web3forms", core.planCapabilityAddition, core.applyCapabilityAddition,
+      "sha256:be739c8c00a236d5acad0fceac4607995e5fa447ef6a79857b025b42ce88b4da",
+      "sha256:1832e79c320c9a9369df801813b90985d668d829db6afa0f323888cf583d2ce1"],
+    ["booking removal", "booking-calendly", core.planCapabilityRemoval, core.applyCapabilityRemoval,
+      "sha256:960031778a1651ba383ece13ed41679ba899b9322de806fd1930e3cbf39fb18a",
+      "sha256:1f54677280d3584d009a793bb4f9317422af915342b7144902e0f24054894438"],
+  ];
+  const stateOf = repo => JSON.parse(decoder.decode(repo.files.get(statePath)));
+  const saveState = (repo, state) => repo.files.set(statePath, encoder.encode(JSON.stringify(state, null, 2) + "\n"));
+  const repoOf = () => inMemoryRepository(new Map(archive));
+  function omitDesiredFoundation(repo) {
+    const project = core.parseProjectYaml(decoder.decode(repo.files.get(projectPath)));
+    assert.equal(project.ok, true);
+    assert.ok(project.value.selectedCapabilities.includes("app-foundation"));
+    const projectBytes = encoder.encode(core.serializeProjectYaml({
+      ...project.value,
+      selectedCapabilities: project.value.selectedCapabilities.filter(capability => capability !== "app-foundation"),
+    }));
+    repo.files.set(projectPath, projectBytes);
+    const state = stateOf(repo);
+    assert.ok(state.installedCapabilities.some(({ identifier }) => identifier === "app-foundation"));
+    state.managedSurfaces.find(({ path }) => path === projectPath).fingerprint = core.fingerprintFileContent(projectBytes);
+    saveState(repo, state);
+    return repo;
+  }
+  const common = (repo, capability) => ({
+    reader: repo.reader, git: approvalGit, capability, inspectRepositoryInventory: repo.inventory,
+  });
+  async function execute(repo, capability, apply, approvedPlanFingerprint, expectedFailure, expectedBytes) {
+    const before = new Map(repo.files);
+    let verificationCalls = 0;
+    let lockPreparationCalls = 0;
+    let writerCalls = 0;
+    const result = await apply({
+      ...common(repo, capability), root: approvalGit.identity.root, approvedPlanFingerprint,
+      writer: { async write(changes) { writerCalls++; return repo.writer.write(changes); } },
+      inspectWorktree: async () => approvalGit, inspectCreateTargets: async () => ({ ok: true }),
+      inspectExpectedChanges: async () => ({ ok: true }),
+      verifier: {
+        async prepareLockfile() { lockPreparationCalls++; throw new Error("Unexpected lock preparation"); },
+        async verifyInIsolatedCopy() {
+          verificationCalls++;
+          assert.deepEqual(repo.files.get(statePath), before.get(statePath));
+          assert.deepEqual(repo.files.get(".egeria/migrations.jsonl"), before.get(".egeria/migrations.jsonl"));
+          return { ok: true, value: { checks: core.appGenerationVerificationChecks } };
+        },
+      },
+    });
+    assert.equal(lockPreparationCalls, 0);
+    if (expectedFailure !== undefined) {
+      assert.deepEqual(result, { ok: false, code: expectedFailure, phase: "precondition", recovery: "not-required" });
+      assert.deepEqual(repo.files, before);
+      assert.deepEqual(repo.writes, []);
+      assert.equal(writerCalls, 0);
+      assert.equal(verificationCalls, 0);
+      return;
+    }
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.value.status, "verified-final-diff-approval-required");
+    assert.equal(verificationCalls, 1);
+    assert.deepEqual(repo.writes.slice(-2), [[".egeria/migrations.jsonl"], [statePath]]);
+    assert.deepEqual(repo.files.get("pnpm-lock.yaml"), archive.get("pnpm-lock.yaml"));
+    const state = stateOf(repo);
+    for (const path of healthPaths) {
+      assert.deepEqual(repo.files.get(path), expectedBytes.get(path), path);
+      assert.equal(state.managedSurfaces.find(surface => surface.path === path)?.fingerprint,
+        core.fingerprintFileContent(expectedBytes.get(path)), path);
+    }
+  }
+
+  for (const [label, capability, plan, apply, originalApproval] of cases) {
+    await context.test(label, async () => {
+      const retained = repoOf();
+      const original = await plan(common(retained, capability));
+      assert.equal(original.ok, true, JSON.stringify(original));
+      assert.equal(original.value.planFingerprint, originalApproval);
+      await execute(retained, capability, apply, originalApproval, undefined, archive);
+
+      const edited = repoOf();
+      edited.files.set(statePath, encoder.encode(decoder.decode(edited.files.get(statePath)) + "\n"));
+      const editedPlan = await plan(common(edited, capability));
+      assert.equal(editedPlan.ok, true, JSON.stringify(editedPlan));
+      assert.notEqual(editedPlan.value.planFingerprint, originalApproval);
+      await execute(edited, capability, apply, originalApproval, "CAPABILITY_PLAN_APPROVAL_INVALID");
+
+      const mixed = repoOf();
+      const mixedState = stateOf(mixed);
+      mixedState.managedSurfaces.find(surface => surface.path === deliveryPath).fingerprint =
+        freshState.managedSurfaces.find(surface => surface.path === deliveryPath).fingerprint;
+      saveState(mixed, mixedState);
+      const refused = await plan(common(mixed, capability));
+      assert.equal(refused.ok, false);
+      assert.equal(refused.issues[0].code, "PROJECT_INSPECTION_INVALID");
+      await execute(mixed, capability, apply, originalApproval, "PROJECT_INSPECTION_INVALID");
+
+      const current = repoOf();
+      const currentState = stateOf(current);
+      for (const path of healthPaths) {
+        current.files.set(path, freshBytes.get(path));
+        const slot = currentState.managedSurfaces.findIndex(surface => surface.path === path);
+        currentState.managedSurfaces[slot] = freshState.managedSurfaces.find(surface => surface.path === path);
+      }
+      saveState(current, currentState);
+      const replanned = await plan(common(current, capability));
+      assert.equal(replanned.ok, true, JSON.stringify(replanned));
+      assert.notEqual(replanned.value.planFingerprint, originalApproval);
+      await execute(current, capability, apply, originalApproval, "CAPABILITY_PLAN_APPROVAL_INVALID");
+      await execute(current, capability, apply, replanned.value.planFingerprint, undefined, freshBytes);
+    });
+  }
+
+  await context.test("recognizes the retained health view when the app recipe supplies foundation", async () => {
+    const snapshot = await core.readVerifiedProjectSnapshot(omitDesiredFoundation(repoOf()).reader);
+    assert.equal(snapshot.ok, true, JSON.stringify(snapshot.issues));
+    assert.equal(snapshot.value.renderingContext.retainAppFoundation, undefined);
+    assert.equal(snapshot.value.renderingContext.retainHealthDelivery, true);
+  });
+
+  await context.test("recognizes the current health view when the app recipe supplies foundation", async () => {
+    const files = new Map(await Promise.all([projectPath, statePath, "apps/web/package.json"].map(async path =>
+      [path, new Uint8Array(await readFile(new URL(path, fixture)))],
+    )));
+    const snapshot = await core.readVerifiedProjectSnapshot(omitDesiredFoundation(inMemoryRepository(files)).reader);
+    assert.equal(snapshot.ok, true, JSON.stringify(snapshot.issues));
+    assert.equal(snapshot.value.renderingContext.retainAppFoundation, undefined);
+    assert.equal(snapshot.value.renderingContext.retainHealthDelivery, undefined);
+  });
+
+  for (const [label, capability, plan, apply, , omittedApproval] of cases) {
+    await context.test(`${label} preserves the historical approval when the app recipe supplies foundation`, async () => {
+      const omitted = omitDesiredFoundation(repoOf());
+      const planned = await plan(common(omitted, capability));
+      assert.equal(planned.ok, true, JSON.stringify(planned));
+      assert.equal(planned.value.planFingerprint, omittedApproval);
+      await execute(omitted, capability, apply, omittedApproval, undefined, archive);
+    });
+
+    await context.test(`${label} refuses mixed implicit foundation before lifecycle ports`, async () => {
+      const mixed = omitDesiredFoundation(repoOf());
+      mixed.files.set(deliveryPath, freshBytes.get(deliveryPath));
+      const state = stateOf(mixed);
+      state.managedSurfaces.find(({ path }) => path === deliveryPath).fingerprint =
+        core.fingerprintFileContent(mixed.files.get(deliveryPath));
+      saveState(mixed, state);
+      const before = new Map(mixed.files);
+      let inventoryCalls = 0;
+      const inventory = mixed.inventory;
+      mixed.inventory = async () => { inventoryCalls++; return inventory(); };
+
+      const planned = await plan(common(mixed, capability));
+      assert.equal(planned.ok, false, JSON.stringify({ code: planned.issues?.[0]?.code, inventoryCalls }));
+      assert.equal(planned.issues[0].code, "PROJECT_INSPECTION_INVALID");
+      assert.equal(inventoryCalls, 0);
+      assert.deepEqual(mixed.files, before);
+      await execute(mixed, capability, apply, omittedApproval, "PROJECT_INSPECTION_INVALID");
+      assert.equal(inventoryCalls, 0);
+    });
+  }
+
+  for (const [label, capability, plan, apply, originalApproval] of cases) {
+    const controls = label === "booking removal" ? ["ejected", "managed"] : ["ejected"];
+    for (const ownership of controls) {
+      await context.test(`${label} with ${ownership} ownership and ejection markers`, async () => {
+        const subject = repoOf();
+        const project = core.parseProjectYaml(decoder.decode(subject.files.get(projectPath)));
+        assert.equal(project.ok, true);
+        subject.files.set(projectPath, encoder.encode(core.serializeProjectYaml({ ...project.value, ejectedAreas: [deliveryPath] })));
+        const state = stateOf(subject);
+        state.ejections = [deliveryPath];
+        state.managedSurfaces.find(surface => surface.path === deliveryPath).ownership = ownership;
+        saveState(subject, state);
+        const code = ownership === "ejected" ? "PROJECT_DRIFT_DETECTED" : "PROJECT_EJECTION_INVALID";
+        const planned = await plan(common(subject, capability));
+        assert.equal(planned.ok, false);
+        assert.equal(planned.issues[0].code, code);
+        await execute(subject, capability, apply, originalApproval, code);
+      });
+    }
+  }
+});
 
 test("environment persistence neighbors preserve database ownership and enforce the binding lane", async () => {
   const renderingContext = core.createApplicationEnvironmentRenderingContext();

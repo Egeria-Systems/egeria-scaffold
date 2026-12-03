@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { copyFile, readFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import test from "node:test";
+import { readArchivedGeneratedFixture } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
 import { createSyntheticAppTransitionAdmission } from "../../../tests/helpers/synthetic-app-transition-admission.mjs";
 import { createGenerationRenderingContext } from "../dist/catalog/verified-package-versions.js";
 import { createApplicationEnvironmentProfileRecipes } from "../dist/profiles/profile-recipes.js";
@@ -721,14 +722,40 @@ test("current preparation fingerprints and canonical admission protect exact bas
     "apps/web/src/content/content-schema.ts",
     "apps/web/src/sections/section-registry.tsx",
   ];
-  async function prepare(request, renderingContext) {
+  const archivedHealth = await readArchivedGeneratedFixture("app");
+  const healthInfluences = [
+    "apps/web/app/api/health/route.ts",
+    "apps/web/src/application/health.ts",
+    "apps/web/src/composition/server-health.ts",
+    "apps/web/src/delivery/health-route.ts",
+  ];
+  const healthPaths = new Set([
+    ...healthInfluences,
+    "apps/web/tests/integration/health-worker.test.ts",
+    "apps/web/tests/unit/health-route.test.ts",
+  ]);
+  async function prepare(request, renderingContext, historicalHealth = false) {
     const validators = await loadAppTransitionContentValidators(renderingContext.retainPublicContentRouting);
     const source = await core.renderSkeleton({ ...request, profile: "portfolio" }, renderingContext);
     const target = await core.renderSkeleton({ ...request, profile: "app" }, renderingContext);
     assert.equal(source.ok, true); assert.equal(target.ok, true);
     const currentFiles = new Map(source.value.files.map(({ path, content }) => [path, content]));
     const before = [...currentFiles].map(([path, content]) => [path, Buffer.from(content)]);
-    const prepared = policy.prepareAppProfileTransition({ source: source.value, target: target.value, currentFiles, validators });
+    const preparedTarget = historicalHealth ? {
+      ...target.value,
+      files: target.value.files.map(file => {
+        if (!healthPaths.has(file.path)) return file;
+        const content = archivedHealth.get(file.path);
+        assert.ok(content, file.path);
+        return { ...file, content };
+      }),
+    } : target.value;
+    const prepared = policy.prepareAppProfileTransition({ source: source.value, target: preparedTarget, currentFiles, validators });
+    if (historicalHealth && prepared.ok) {
+      for (const path of healthPaths) {
+        assert.deepEqual(prepared.value.files.find(file => file.path === path)?.content, archivedHealth.get(path), path);
+      }
+    }
     assert.equal(prepared.ok, true, JSON.stringify(prepared));
     assert.deepEqual([...currentFiles].map(([path, content]) => [path, Buffer.from(content)]), before);
     return { source: source.value, prepared: prepared.value };
@@ -746,13 +773,14 @@ test("current preparation fingerprints and canonical admission protect exact bas
       ...(subset & 4 ? { analytics: policy.appTransitionVisualAnalyticsSettings } : {}),
     };
     const prepareWithRetainedDependencies = renderingContext =>
-      prepare(request, { ...renderingContext, retainDependencyPolicy: true });
+      prepare(request, { ...renderingContext, retainDependencyPolicy: true }, true);
     const retained = await prepareWithRetainedDependencies(retainedContext);
     const predecessor = await prepareWithRetainedDependencies(predecessorContext);
     const preSection = await prepareWithRetainedDependencies(preSectionContext);
     const section = await prepareWithRetainedDependencies(sectionContext);
     const priorSession = await prepareWithRetainedDependencies(priorSessionContext);
     const priorDependencies = await prepareWithRetainedDependencies(context);
+    const historicalHealth = await prepare(request, context, true);
     const current = await prepare(request, context);
     const optionalCapabilities = current.source.project.selectedCapabilities.filter(identifier => ["analytics", "booking-calendly", "multilingual"].includes(identifier));
     const priorFingerprints = retained.prepared.influencingFingerprints;
@@ -781,7 +809,17 @@ test("current preparation fingerprints and canonical admission protect exact bas
     assert.deepEqual(currentFingerprints.filter(entry => entry.path === globPatch), [
       { path: globPatch, fingerprint: "sha256:d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca" },
     ]);
-    const sharedFingerprints = currentFingerprints.filter(entry => entry.path !== globPatch);
+    const historicalHealthFingerprints = historicalHealth.prepared.influencingFingerprints;
+    assert.deepEqual(currentFingerprints.map(entry => entry.path), historicalHealthFingerprints.map(entry => entry.path));
+    assert.deepEqual(currentFingerprints.filter((entry, i) => entry.fingerprint !== historicalHealthFingerprints[i].fingerprint)
+      .map(entry => entry.path), healthInfluences);
+    for (const path of healthInfluences) {
+      assert.equal(historicalHealthFingerprints.find(entry => entry.path === path)?.fingerprint,
+        core.fingerprintFileContent(archivedHealth.get(path)), path);
+      assert.equal(currentFingerprints.find(entry => entry.path === path)?.fingerprint,
+        core.fingerprintFileContent(current.prepared.files.find(file => file.path === path).content), path);
+    }
+    const sharedFingerprints = historicalHealthFingerprints.filter(entry => entry.path !== globPatch);
     assert.deepEqual(sharedFingerprints.map(entry => entry.path), priorDependencyFingerprints.map(entry => entry.path));
     assert.deepEqual(sharedFingerprints.filter((entry, i) => entry.fingerprint !== priorDependencyFingerprints[i].fingerprint).map(entry => entry.path),
       ["pnpm-workspace.yaml"]);
@@ -807,6 +845,10 @@ test("current preparation fingerprints and canonical admission protect exact bas
       baselines,
     };
     assert.equal(policy.selectAppTransitionVisuals({ ...retained, evidence: retainedEvidence }).ok, true);
+    const oldHealthEvidence = { ...retainedEvidence, targetLockfileFingerprint, influencingFingerprints: historicalHealthFingerprints };
+    assert.equal(policy.selectAppTransitionVisuals({ ...historicalHealth, evidence: oldHealthEvidence }).ok, true);
+    assert.equal(policy.selectAppTransitionVisuals({ ...current, evidence: oldHealthEvidence }).issues?.[0]?.code,
+      "PROFILE_TRANSITION_VISUAL_EVIDENCE_REQUIRED");
     const usingRetainedEvidence = policy.selectAppTransitionVisuals({ ...current, evidence: retainedEvidence });
     assert.equal(usingRetainedEvidence.issues?.[0]?.code, "PROFILE_TRANSITION_VISUAL_EVIDENCE_REQUIRED");
   }

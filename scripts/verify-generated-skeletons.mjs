@@ -1585,14 +1585,14 @@ const currentFixtureDigests = Object.freeze({
   "site": "12c05136492fe18b6fc8006b382ad23ca24bfd5a5133b5894471e8560658d7f0",
   "site-multilingual": "451926c44a50990448191093d18218927999286ad8f0e8d8d9079dcadf0dc7f2",
   "site-public-integrations": "6a691f190694b88ff9faf85e65d57626bddb804f306eec1f1413f23c632544b6",
-  "app": "c3cba67986e34e309fbc389b0f6071ebd4aa42438aa887f00c788da95708cb96",
-  "app-all-optional-integrations": "0373d50aab568111995124711935c1685c3af6ad55faf9191bffc130bc62cd69",
-  "app-persistence": "21512cb6e76c4ac245fd4a95f22eb819afa7c6905d8d91bb56359dcd5704dc47",
-  "portfolio-email": "a0b7193201b581cc3cac616c96576b6d6358ad9af49889f24725c3554aaedcc8",
-  "app-persistence-email": "d9fb2eb9c57bf333529ed2d0acc2a5c0c56da64a34c1f9c7fc5c8b89f15ba0d6",
+  "app": "0c276ddc203b45b286d3309a12808bfa92fb774025e7d71ad9c5902198f560a2",
+  "app-all-optional-integrations": "0081a1c3cf3495ba9caef24a8b8fc670b476a78747aeda1d3e29a07f38dad7d9",
+  "app-persistence": "2a85949af5b3c619c7b291d05ed81eae31fb785d7b5a8b7edd306ea656c34ac4",
+  "portfolio-email": "813d40039e026a60143fe1ba84bcced0d7a041616504a4ad6903aed07a5ea4af",
+  "app-persistence-email": "c8c72aff89e2d829c72362b5cf3bc74694bcb6c9e2d9574740d2186f0229d5e6",
   "site-contact-form": "e023b2e7c79da1adb76159cd736cda36add374ed6987be38b316a6726bf16042",
-  "app-jobs": "9880db93dde62f04f698829ea375eb2465c0eef9dfd608cc3c3cd35afe9d0d36",
-  "app-persistence-jobs-email": "cc9d549d720bab021b5e6b0928420ae91066e0d018e7f527613efe3347de4d38",
+  "app-jobs": "a4fe5d318659623bb6eafc2d6ff07367c6834acba09dd7e8077d3bf452d3e840",
+  "app-persistence-jobs-email": "9032345b4fe19824c3064b5189dbc2567550f8103851898b01f65449134b408c",
 });
 
 export function contractForGeneratedProject(identifier, expectedProjectName) {

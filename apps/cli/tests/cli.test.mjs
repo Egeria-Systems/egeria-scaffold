@@ -5646,16 +5646,53 @@ for (const generation of [
 }
 
 
+const healthFoundationPaths = [
+  "apps/web/app/api/health/route.ts",
+  "apps/web/src/application/health.ts",
+  "apps/web/src/composition/server-health.ts",
+  "apps/web/src/delivery/health-route.ts",
+  "apps/web/tests/integration/health-worker.test.ts",
+  "apps/web/tests/unit/health-route.test.ts",
+];
+
+async function readFoundationHealth(root) {
+  return new Map(await Promise.all(healthFoundationPaths.map(async path => [path, await readFile(join(root, path))])));
+}
+
+async function assertFoundationHealth(root, expected, state) {
+  for (const [path, bytes] of expected) {
+    assert.deepEqual(await readFile(join(root, path)), bytes, path);
+    assert.equal(state.managedSurfaces.find(surface => surface.path === path)?.fingerprint,
+      core.fingerprintFileContent(bytes), path);
+  }
+}
+
+async function assertCompiledFoundationChanges(root, identity, plan, result) {
+  const expectedPaths = [...new Set([
+    ...plan.actions.filter(({ kind }) => kind !== "preserve-file-and-eject").map(({ path }) => path),
+    ".egeria/migrations.jsonl", ".egeria/state.json",
+  ])].sort();
+  assert.deepEqual(result.changedPaths, expectedPaths);
+  assert.equal(result.baseRevision, identity.revision);
+  assert.deepEqual(await core.inspectGitExpectedChanges({ root, identity, expectedPaths }), { ok: true });
+}
+
 for (const cohort of lifecycleCohorts) for (const profile of ["portfolio", "site"].filter(profile => Object.hasOwn(cohort, profile))) {
   testForScope("foundation-optionals", `compiled ${cohort.label} email lifecycle on ${profile} verifies and retains its foundation`, { timeout: 1_200_000 }, async () => {
     await withGitFixture(profile, async ({ linked, primary }) => {
       const primaryBefore = await gitRepositorySnapshot(primary);
       const initialProject = assertSuccess(core.parseProjectYaml(await readFile(join(linked, ".egeria/project.yaml"), "utf8")));
+      assert.equal(initialProject.selectedCapabilities.includes("app-foundation"), false);
+      for (const path of healthFoundationPaths) await assert.rejects(readFile(join(linked, path)), { code: "ENOENT" });
+      const appFixture = generatedFixtureContracts.find(({ identifier }) => identifier === "app");
+      const freshHealth = await readFoundationHealth(join(repositoryRoot, appFixture.relativeRoot));
       const renderingContext = createGenerationRenderingContext(false, true);
       const capability = "transactional-email-resend";
       const migrations = [];
       for (const operation of ["add", "remove", "add"]) {
         const before = await gitRepositorySnapshot(linked);
+        const inspected = await core.inspectGitWorktree({ root: linked });
+        assert.equal(inspected.ok, true);
         const retainedRuntimeExample = operation === "remove"
           ? await readFile(join(linked, "apps/web/.dev.vars.example")) : undefined;
         const arguments_ = ["--directory", linked, "--capability", capability];
@@ -5688,6 +5725,8 @@ for (const cohort of lifecycleCohorts) for (const profile of ["portfolio", "site
         migrations.push(`${operation}-${capability}-0-2-0`);
         assert.deepEqual(state.appliedMigrations, migrations);
         assert.deepEqual(assertSuccess(core.parseMigrationLog(await readFile(join(linked, ".egeria/migrations.jsonl"), "utf8"))).map(({ identifier }) => identifier), migrations);
+        await assertCompiledFoundationChanges(linked, inspected.identity, plan, result);
+        await assertFoundationHealth(linked, freshHealth, state);
         await assertExactInstalledAgreement(linked);
         const rendered = assertSuccess(await core.renderSkeleton({
           profile, projectName: initialProject.project.name, displayName: initialProject.project.displayName,
@@ -5718,6 +5757,55 @@ for (const cohort of lifecycleCohorts) for (const profile of ["portfolio", "site
   });
 }
 
+
+for (const [fixture, capability, operations] of [
+  ["portfolio-email", "transactional-email-resend", ["remove", "add"]],
+  ["app-all-optional-integrations", "contact-form-web3forms", ["add", "remove"]],
+]) {
+  testForScope("foundation-optionals", `compiled ${fixture} ${capability} lifecycle keeps installed health files`, { timeout: 1_200_000 }, async () => {
+    await withGitFixture(fixture, async ({ linked, primary }) => {
+      const primaryBefore = await gitRepositorySnapshot(primary);
+      const health = await readFoundationHealth(primary);
+      const dependencyLock = await readFile(join(primary, "pnpm-lock.yaml"));
+      const migrations = [];
+      for (const operation of operations) {
+        const before = await gitRepositorySnapshot(linked);
+        const inspected = await core.inspectGitWorktree({ root: linked });
+        assert.equal(inspected.ok, true);
+        const args = ["--directory", linked, "--capability", capability];
+        const planned = await executeBuilt([`plan-${operation}`, ...args]);
+        assert.equal(planned.exitCode, 0, planned.stderr);
+        assert.equal(planned.stderr, "");
+        assert.deepEqual(await gitRepositorySnapshot(linked), before);
+        const envelope = JSON.parse(planned.stdout);
+        const plan = operation === "add" ? envelope.result : envelope.plan;
+        const applied = await executeBuilt([`apply-${operation}`, ...args, "--approved-plan", plan.planFingerprint]);
+        assert.equal(applied.exitCode, 0, applied.stderr);
+        assert.equal(applied.stderr, "");
+        const result = JSON.parse(applied.stdout).result;
+        assert.equal(result.status, "verified-final-diff-approval-required");
+        assert.deepEqual(result.verificationChecks, operation === "add"
+          ? core.appCapabilityAdditionVerificationChecks : core.appCapabilityRemovalVerificationChecks);
+        const state = assertSuccess(core.parseStateJson(await readFile(join(linked, ".egeria/state.json"), "utf8")));
+        const project = assertSuccess(core.parseProjectYaml(await readFile(join(linked, ".egeria/project.yaml"), "utf8")));
+        assert.deepEqual(state.lastSuccessfulVerification.checks, operation === "add"
+          ? core.appCapabilityAdditionPersistedVerificationChecks : core.appCapabilityRemovalPersistedVerificationChecks);
+        assert.equal(project.selectedCapabilities.includes("app-foundation"), true);
+        assert.equal(project.selectedCapabilities.includes(capability), operation === "add");
+        migrations.push(`${operation}-${capability}-0-2-0`);
+        assert.deepEqual(state.appliedMigrations, migrations);
+        assert.deepEqual(assertSuccess(core.parseMigrationLog(await readFile(join(linked, ".egeria/migrations.jsonl"), "utf8")))
+          .map(({ identifier }) => identifier), migrations);
+        await assertCompiledFoundationChanges(linked, inspected.identity, plan, result);
+        await assertFoundationHealth(linked, health, state);
+        assert.deepEqual(await readFile(join(linked, "pnpm-lock.yaml")), dependencyLock);
+        await assertExactInstalledAgreement(linked);
+        await commitAll(linked, `${operation} ${capability}`);
+      }
+      assert.deepEqual(withoutSharedRefs(await gitRepositorySnapshot(primary)), withoutSharedRefs(primaryBefore));
+    }, { archivedFixture: true, branch: "installed-health-lifecycle-test" });
+  });
+}
 
 test("Web3Forms options strictly select contact and keep settings out of errors", () => {
   const directory = "/private/tmp/contact-example";

@@ -4,8 +4,9 @@ import {
   BuildInformationReader,
   BuildInformationUnavailable,
 } from "@/src/application/build-information-reader";
-import { ApplicationEnvironmentInvalid, composeHealth } from "@/src/composition/server-health";
-import { createRequestContext } from "@/src/application/request-context";
+import { ApplicationEnvironmentInvalid, type HealthReport } from "@/src/application/health";
+import { createRequestContext, type RequestContext } from "@/src/application/request-context";
+import { composeHealth } from "@/src/composition/server-health";
 import { createHealthRoute } from "@/src/delivery/health-route";
 import type { BuildInformation } from "@/src/domain/build-information";
 import { buildInformationReaderLayer } from "@/src/infrastructure/memory/build-information-reader";
@@ -17,9 +18,11 @@ const request = () => new Request("https://example.com/api/health", {
 });
 
 function dependencies(readerLayer: Layer.Layer<BuildInformationReader>) {
+  const readRuntimeEnvironment = vi.fn(async (): Promise<unknown> => "staging");
   return {
     readerLayer,
-    readRuntimeEnvironment: vi.fn(async (): Promise<unknown> => "staging"),
+    readRuntimeEnvironment,
+    readHealth: (context: RequestContext) => composeHealth(context, readerLayer, readRuntimeEnvironment),
     randomUUID: vi.fn(() => requestId),
     now: vi.fn(() => new Date("2026-09-05T12:34:56.789Z")),
     reportError: vi.fn<(error: unknown) => void | Promise<void>>(),
@@ -45,6 +48,26 @@ async function expectResponse(response: Response, status: number, body: unknown)
   expect(text).not.toContain("untrusted-client-identity");
   expect(text).not.toContain("stack");
   expect(text).not.toContain("cause");
+}
+
+function completionSignal() {
+  let resolve: () => void = () => { throw new Error("Completion signal is not initialized"); };
+  const promise = new Promise<void>((complete) => { resolve = complete; });
+  return { promise, resolve };
+}
+
+async function withinDeadline<Value>(observation: Promise<Value>, description: string): Promise<Value> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      observation,
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new Error(`Timed out waiting for ${description}`)), 1_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 beforeEach(() => { vi.stubEnv("NEXT_PUBLIC_APPLICATION_ENVIRONMENT", "staging"); });
@@ -150,14 +173,17 @@ describe("health delivery", () => {
     expect(options.reportError).not.toHaveBeenCalled();
   });
 
-  it("accepts multiple recognized typed reasons as unavailable", async () => {
+  it.each([
+    new ApplicationEnvironmentInvalid(),
+    new BuildInformationUnavailable(),
+  ])("accepts repeated `$code` typed reasons as unavailable", async (failure) => {
     const options = dependencies(failureLayer([
-      Cause.makeFailReason(new BuildInformationUnavailable()),
-      Cause.makeFailReason(new BuildInformationUnavailable()),
+      Cause.makeFailReason(failure),
+      Cause.makeFailReason(failure),
     ]));
 
     await expectResponse(await createHealthRoute(options)(request()), 503, {
-      status: "unavailable", requestId, error: { code: "build-information-unavailable" },
+      status: "unavailable", requestId, error: { code: failure.code },
     });
     expect(options.reportError).not.toHaveBeenCalled();
   });
@@ -238,8 +264,16 @@ describe("health delivery", () => {
   it("does no context or reader work for an already-aborted request", async () => {
     const controller = new AbortController();
     controller.abort();
-    const read = vi.fn(() => Effect.succeed({}));
-    const options = dependencies(Layer.succeed(BuildInformationReader, { read }));
+    const execute = vi.fn();
+    const options = {
+      readHealth: vi.fn(() => Effect.sync(() => {
+        execute();
+        return { status: "ok" as const, requestId, build: {} };
+      })),
+      randomUUID: vi.fn(() => requestId),
+      now: vi.fn(() => new Date("2026-09-05T12:34:56.789Z")),
+      reportError: vi.fn<(error: unknown) => void | Promise<void>>(),
+    };
     const abortedRequest = new Request("https://example.com/api/health", { signal: controller.signal });
 
     const result = await createHealthRoute(options)(abortedRequest).catch((error: unknown) => error);
@@ -248,26 +282,139 @@ describe("health delivery", () => {
     expect(result).toHaveProperty("name", "AbortError");
     expect(options.randomUUID).not.toHaveBeenCalled();
     expect(options.now).not.toHaveBeenCalled();
-    expect(read).not.toHaveBeenCalled();
+    expect(options.readHealth).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
     expect(options.reportError).not.toHaveBeenCalled();
   });
 
-  it("interrupts an active Effect through the supplied request signal without reporting", async () => {
-    let markStarted: () => void = () => { throw new Error("Reader signal not initialized"); };
-    const started = new Promise<void>((resolve) => { markStarted = resolve; });
-    const read = vi.fn(() => Effect.sync(markStarted).pipe(Effect.flatMap(() => Effect.never)));
-    const options = dependencies(Layer.succeed(BuildInformationReader, { read }));
+  it("interrupts one running health Effect through the supplied Request signal", async () => {
+    const started = completionSignal();
+    const held = completionSignal();
+    const finalized = completionSignal();
+    const execute = vi.fn(started.resolve);
+    const finalize = vi.fn(finalized.resolve);
+    const complete = vi.fn(() => ({ status: "ok" as const, requestId, build: {} }));
+    const options = {
+      readHealth: vi.fn(() => Effect.sync(execute).pipe(
+        Effect.andThen(Effect.promise(() => held.promise)),
+        Effect.map(complete),
+        Effect.onInterrupt(() => Effect.sync(finalize)),
+      )),
+      randomUUID: () => requestId,
+      now: () => new Date("2026-09-05T12:34:56.789Z"),
+      reportError: vi.fn<(error: unknown) => void | Promise<void>>(),
+    };
     const controller = new AbortController();
     const activeRequest = new Request("https://example.com/api/health", { signal: controller.signal });
     const outcome = createHealthRoute(options)(activeRequest).catch((error: unknown) => error);
 
-    await started;
-    controller.abort();
-    const result = await outcome;
+    try {
+      await withinDeadline(started.promise, "health Effect start");
+      controller.abort();
+      const result = await withinDeadline(outcome, "request abort");
+      expect(result).toBeInstanceOf(DOMException);
+      expect(result).toHaveProperty("name", "AbortError");
 
-    expect(result).toBeInstanceOf(DOMException);
-    expect(result).toHaveProperty("name", "AbortError");
-    expect(read).toHaveBeenCalledOnce();
+      await withinDeadline(finalized.promise, "health Effect interruption finalizer");
+      expect(options.readHealth).toHaveBeenCalledOnce();
+      expect(execute).toHaveBeenCalledOnce();
+      expect(finalize).toHaveBeenCalledOnce();
+      expect(complete).not.toHaveBeenCalled();
+      expect(options.reportError).not.toHaveBeenCalled();
+    } finally {
+      held.resolve();
+    }
+  });
+});
+
+describe("supplied lazy health operation", () => {
+  it("calls the supplied factory once and executes its Effect once for the generated request", async () => {
+    const execute = vi.fn();
+    const readHealth = vi.fn((context: RequestContext) => Effect.sync(() => {
+      execute(context);
+      return { status: "ok" as const, requestId: "private-operation-id", build: { releaseId, internal: "private-build-field" } };
+    }));
+    const options = {
+      readHealth,
+      randomUUID: vi.fn(() => requestId),
+      now: vi.fn(() => new Date("2026-09-05T12:34:56.789Z")),
+      reportError: vi.fn<(error: unknown) => void | Promise<void>>(),
+    };
+    const response = await createHealthRoute(options)(request());
+
+    expect(readHealth).toHaveBeenCalledOnce();
+    expect(execute).toHaveBeenCalledExactlyOnceWith({
+      requestId, operation: "health.read", startedAt: "2026-09-05T12:34:56.789Z",
+    });
+    expect(readHealth.mock.calls[0]?.[0]).toBe(execute.mock.calls[0]?.[0]);
+    expect(Object.isFrozen(readHealth.mock.calls[0]?.[0])).toBe(true);
+    expect(options.randomUUID).toHaveBeenCalledOnce();
+    expect(options.now).toHaveBeenCalledOnce();
     expect(options.reportError).not.toHaveBeenCalled();
+    await expectResponse(response, 200, { status: "ok", requestId, build: { releaseId } });
+  });
+
+  it("withholds a malformed release identifier from a supplied health operation", async () => {
+    const execute = vi.fn((): HealthReport => ({
+      status: "ok", requestId: "private-operation-id", build: { releaseId: "private-invalid-release-id" },
+    }));
+    const options = {
+      readHealth: vi.fn(() => Effect.sync(execute)),
+      randomUUID: () => requestId,
+      now: () => new Date("2026-09-05T12:34:56.789Z"),
+      reportError: vi.fn<(error: unknown) => void | Promise<void>>(),
+    };
+
+    const response = await createHealthRoute(options)(request());
+
+    expect(options.readHealth).toHaveBeenCalledOnce();
+    expect(execute).toHaveBeenCalledOnce();
+    expect(options.reportError).not.toHaveBeenCalled();
+    await expectResponse(response, 503, {
+      status: "unavailable", requestId, error: { code: "build-information-unavailable" },
+    });
+  });
+
+  it.each(["build", "releaseId"] as const)("contains a throwing supplied %s getter as one reported defect", async (property) => {
+    const defect = new Error("private-build-projection-defect");
+    const readProperty = vi.fn((): never => { throw defect; });
+    const execute = vi.fn((): HealthReport => {
+      const report = { status: "ok" as const, requestId: "private-operation-id" };
+      return property === "build"
+        ? { ...report, get build() { return readProperty(); } }
+        : { ...report, build: { get releaseId() { return readProperty(); } } };
+    });
+    const options = {
+      readHealth: vi.fn(() => Effect.sync(execute)),
+      randomUUID: () => requestId,
+      now: () => new Date("2026-09-05T12:34:56.789Z"),
+      reportError: vi.fn<(error: unknown) => void | Promise<void>>(),
+    };
+
+    try {
+      const response = await createHealthRoute(options)(request());
+
+      expect(options.reportError).toHaveBeenCalledExactlyOnceWith(defect);
+      await expectResponse(response, 500, { status: "error", requestId, error: { code: "unexpected" } });
+    } finally {
+      expect(options.readHealth).toHaveBeenCalledOnce();
+      expect(execute).toHaveBeenCalledOnce();
+      expect(readProperty).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("reports a synchronous factory defect once and returns a bounded failure", async () => {
+    const defect = new Error("private-factory-defect");
+    const options = {
+      readHealth: vi.fn(() => { throw defect; }),
+      randomUUID: () => requestId,
+      now: () => new Date("2026-09-05T12:34:56.789Z"),
+      reportError: vi.fn<(error: unknown) => void | Promise<void>>(),
+    };
+    const response = await createHealthRoute(options)(request());
+
+    expect(options.readHealth).toHaveBeenCalledOnce();
+    expect(options.reportError).toHaveBeenCalledExactlyOnceWith(defect);
+    await expectResponse(response, 500, { status: "error", requestId, error: { code: "unexpected" } });
   });
 });

@@ -102,6 +102,24 @@ async function priorConsentFixture(testContext, identifier) {
     restored.set(path, content);
     state.managedSurfaces.find(surface => surface.path === path).fingerprint = "sha256:" + digest(content);
   }
+  const healthPaths = identifier === "app-all-optional-integrations" ? [
+    "apps/web/app/api/health/route.ts",
+    "apps/web/src/application/health.ts",
+    "apps/web/src/composition/server-health.ts",
+    "apps/web/src/delivery/health-route.ts",
+    "apps/web/tests/integration/health-worker.test.ts",
+    "apps/web/tests/unit/health-route.test.ts",
+  ] : [];
+  const archivedState = JSON.parse(Buffer.from(archived.get(statePath)).toString());
+  for (const path of healthPaths) {
+    const content = archived.get(path);
+    const surface = archivedState.managedSurfaces.find(entry => entry.path === path);
+    const slot = state.managedSurfaces.findIndex(entry => entry.path === path);
+    assert.ok(content && surface && slot >= 0, path);
+    assert.equal(surface.fingerprint, "sha256:" + digest(content), path);
+    restored.set(path, content);
+    state.managedSurfaces[slot] = surface;
+  }
   restored.set(statePath, Buffer.from(JSON.stringify(state, null, 2) + "\n"));
   const inventory = paths.map(path => ({ path, fingerprint: digest(restored.get(path)) }));
   const fixtureDigests = {
@@ -109,7 +127,9 @@ async function priorConsentFixture(testContext, identifier) {
     "site-public-integrations": "5e18a44417ebd5a433998894e60bb4c0b6356ff8ba1630205864dc6e44b2d68e",
   };
   assert.equal(digest(JSON.stringify(inventory)), fixtureDigests[identifier]);
-  for (const path of [statePath, ...dependencyPaths, ...consentWitnesses.map(w => w.path)]) await writeFile(join(root, path), restored.get(path));
+  for (const path of [statePath, ...dependencyPaths, ...healthPaths, ...consentWitnesses.map(w => w.path)]) {
+    await writeFile(join(root, path), restored.get(path));
+  }
   return { root, paths };
 }
 

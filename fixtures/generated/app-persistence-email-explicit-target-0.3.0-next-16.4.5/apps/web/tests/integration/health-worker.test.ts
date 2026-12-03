@@ -36,12 +36,15 @@ it.each([
   const server = createTestHarness({ workers: [{ configPath }] });
   try {
     await server.listen();
-    const response = await server.fetch("/api/health");
+    const response = await server.fetch("/api/health", {
+      headers: { "x-request-id": "untrusted-client-identity" },
+    });
     expect(response.status).toBe(status);
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(response.headers.get("content-type")).toBe("application/json; charset=utf-8");
     const text = await response.text();
     expect(text).not.toContain("private-");
+    expect(text).not.toContain("untrusted-client-identity");
     expect(JSON.parse(text)).toEqual(status === 200 ? {
       status: "ok", requestId: expect.stringMatching(uuid), build: expect.any(Object),
     } : {
