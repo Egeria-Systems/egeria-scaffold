@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { requireAppRuntimeEvidence } from "./certify-app-local.mjs";
+import { isAnalyticsStagingHostname, isAnalyticsWorkersDevHostname } from "./lib/analytics-staging-origin.mjs";
 
 const exactRepository = "Egeria-Systems/egeria-scaffold";
 const exactHeadRef = "refs/heads/main";
@@ -11,8 +12,6 @@ const exactWorker = "integration-test-deploy";
 const exactDigest =
   "sha256:5a8ac0ab5ae5b7adbd020c96f209c05d7ebe084215393a5a1f4293fe0480184b";
 const exactRevisionPattern = /^[0-9a-f]{40}$/u;
-const dedicatedStagingHostnamePattern =
-  /^(?=.{1,253}$)(?!.*(?:^|\.)workers\.dev$)(?!.*\.(?:localhost|local|internal)$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
 const uuidPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const sha256HexPattern = /^[0-9a-f]{64}$/u;
@@ -62,7 +61,7 @@ function requireCleanupContext(context) {
     !hasExactKeys(context, ["headSha", "environment", "hostname", "worker"]) ||
     !exactRevisionPattern.test(context.headSha) ||
     context.environment !== exactEnvironment ||
-    !dedicatedStagingHostnamePattern.test(context.hostname) ||
+    !isAnalyticsStagingHostname(context.hostname) ||
     context.worker !== exactWorker
   ) {
     reject();
@@ -200,6 +199,55 @@ export async function readAnalyticsCertificationWorker(controlPlaneFetch, endpoi
   return { name: exactWorker, deploymentId, versionId };
 }
 
+function requireMatchingWorker(workerIdentity, currentWorker) {
+  if (
+    workerIdentity.identityKnown !== true ||
+    !hasExactKeys(currentWorker, ["name", "deploymentId", "versionId"]) ||
+    currentWorker.name !== exactWorker ||
+    currentWorker.deploymentId !== workerIdentity.worker.deploymentId ||
+    currentWorker.versionId !== workerIdentity.worker.versionId
+  ) {
+    reject();
+  }
+}
+
+export async function updateAnalyticsCertificationWorkerRoute(
+  controlPlaneFetch, endpoint, headers, { context, workerIdentity, enabled },
+) {
+  requireCleanupContext(context);
+  requireWorkerIdentity(workerIdentity, context);
+  if (!isAnalyticsWorkersDevHostname(context.hostname) || typeof enabled !== "boolean") reject();
+
+  const verifyWorker = async () => requireMatchingWorker(
+    workerIdentity, await readAnalyticsCertificationWorker(controlPlaneFetch, endpoint, headers),
+  );
+  const subdomainEndpoint = `${endpoint}/subdomain`;
+  const readRoute = async () => {
+    const response = await controlPlaneFetch(subdomainEndpoint, { headers });
+    const payload = await response.json();
+    if (!response.ok || payload?.success !== true ||
+        typeof payload.result?.enabled !== "boolean" || typeof payload.result?.previews_enabled !== "boolean") reject();
+    return payload.result;
+  };
+
+  await verifyWorker();
+  // Opening a route requires the deployed Worker to start closed. For emergency
+  // closure, send the disabling write even after an ambiguous enable response.
+  if (enabled) {
+    const before = await readRoute();
+    if (before.enabled || before.previews_enabled) reject();
+  }
+  const response = await controlPlaneFetch(subdomainEndpoint, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled, previews_enabled: false }),
+  });
+  if (!response.ok || (await response.json())?.success !== true) reject();
+  await verifyWorker();
+  const after = await readRoute();
+  if (after.enabled !== enabled || after.previews_enabled) reject();
+}
+
 export function planAnalyticsCertificationCleanup({
   context,
   siteIdentity,
@@ -229,17 +277,7 @@ export function planAnalyticsCertificationCleanup({
     }
   }
 
-  if (currentWorker !== null) {
-    if (
-      workerIdentity.identityKnown !== true ||
-      !hasExactKeys(currentWorker, ["name", "deploymentId", "versionId"]) ||
-      currentWorker.name !== exactWorker ||
-      currentWorker.deploymentId !== workerIdentity.worker.deploymentId ||
-      currentWorker.versionId !== workerIdentity.worker.versionId
-    ) {
-      reject();
-    }
-  }
+  if (currentWorker !== null) requireMatchingWorker(workerIdentity, currentWorker);
 
   return Object.freeze({
     disableWorker: currentWorker !== null,
@@ -299,7 +337,7 @@ function requireMeasuredContext(context) {
     ]) ||
     context.resources.worker !== exactWorker ||
     context.resources.target !== "dedicated-protected-staging" ||
-    !dedicatedStagingHostnamePattern.test(context.resources.hostname) ||
+    !isAnalyticsStagingHostname(context.resources.hostname) ||
     context.resources.production !== false ||
     containsUnsafeContent(context)
   ) {
@@ -399,6 +437,7 @@ function requireDeploymentReadback(measurement, context, identity) {
 }
 
 function requireReadiness(measurement, context) {
+  const workersDev = isAnalyticsWorkersDevHostname(context.resources.hostname);
   if (
     !hasExactKeys(measurement, [
       "schemaVersion",
@@ -412,6 +451,7 @@ function requireReadiness(measurement, context) {
       "elapsedMilliseconds",
       "succeeded",
       "status",
+      ...(workersDev ? ["anonymousStatus"] : []),
     ]) ||
     measurement.schemaVersion !== "1.0.0" ||
     measurement.headSha !== context.source.revision ||
@@ -429,7 +469,8 @@ function requireReadiness(measurement, context) {
     measurement.succeeded !== true ||
     !Number.isInteger(measurement.status) ||
     measurement.status < 200 ||
-    measurement.status > 399
+    measurement.status > 399 ||
+    (workersDev && (measurement.status >= 300 || ![401, 403].includes(measurement.anonymousStatus)))
   ) {
     reject();
   }
@@ -475,7 +516,8 @@ function requireProviderMeasurements(providers, minimumRequests) {
   return requestCount;
 }
 
-function requireBrowserJourney(measurement) {
+function requireBrowserJourney(measurement, workersDev) {
+  const purposeCount = workersDev ? 2 : 3;
   if (
     !hasExactKeys(measurement, [
       "schemaVersion",
@@ -526,7 +568,7 @@ function requireBrowserJourney(measurement) {
     measurement.persistedDenialReload.providerRequests !== 0 ||
     measurement.persistedDenialReload.consentRecordPersisted !== true ||
     measurement.persistedDenialReload.consentRecordSchemaVersion !== 3 ||
-    measurement.persistedDenialReload.deniedPurposeCount !== 3 ||
+    measurement.persistedDenialReload.deniedPurposeCount !== purposeCount ||
     measurement.persistedDenialReload.providerCookieCount !== 0 ||
     !requireRequestPhase(measurement.partialGrant, [
       "providerRequests",
@@ -555,11 +597,11 @@ function requireBrowserJourney(measurement) {
     measurement.withdrawalReload.captureStartedBeforeAction !== true ||
     measurement.withdrawalReload.networkIdleObserved !== true ||
     measurement.withdrawalReload.consentRecordPersisted !== true ||
-    measurement.withdrawalReload.deniedPurposeCount !== 3 ||
+    measurement.withdrawalReload.deniedPurposeCount !== purposeCount ||
     !Number.isInteger(
       measurement.withdrawalReload.providerCookiesBeforeWithdrawal,
     ) ||
-    measurement.withdrawalReload.providerCookiesBeforeWithdrawal < 2 ||
+    measurement.withdrawalReload.providerCookiesBeforeWithdrawal < purposeCount - 1 ||
     measurement.withdrawalReload.providerCookiesAfterWithdrawal !== 0 ||
     !hasExactKeys(measurement.providerSourceBoundary, [
       "classifiedProviderRequests",
@@ -575,14 +617,20 @@ function requireBrowserJourney(measurement) {
 
   const providerRequestCount = requireProviderMeasurements(
     measurement.providers,
-    1,
+    workersDev ? 0 : 1,
   );
   const partialProviderRequestCount = requireProviderMeasurements(
     measurement.partialGrant.providers,
     0,
   );
   const partialProviders = measurement.partialGrant.providers;
+  const { cloudflareWebAnalytics, googleAnalytics4, microsoftClarity } = measurement.providers;
   if (
+    (workersDev && (
+      cloudflareWebAnalytics.scriptRequests < 1 || cloudflareWebAnalytics.collectionRequests < 1 ||
+      googleAnalytics4.scriptRequests < 1 || googleAnalytics4.collectionRequests < 1 ||
+      microsoftClarity.scriptRequests !== 0 || microsoftClarity.collectionRequests !== 0
+    )) ||
     partialProviders.cloudflareWebAnalytics.scriptRequests < 1 ||
     partialProviders.cloudflareWebAnalytics.collectionRequests < 1 ||
     partialProviders.googleAnalytics4.scriptRequests !== 0 ||
@@ -681,8 +729,9 @@ function createMeasuredReceipt(input) {
       input.workerIdentity,
     );
     requireReadiness(input.readiness, context);
-    requireBrowserJourney(input.browserJourney);
-    outcomes = ["deployed-application"];
+    const workersDev = isAnalyticsWorkersDevHostname(context.resources.hostname);
+    requireBrowserJourney(input.browserJourney, workersDev);
+    outcomes = workersDev ? [] : ["deployed-application"];
     resourceDisposition = "retained-for-human-provider-confirmation";
     measurements = {
       reusedFromRevision: input.siteReadback.reusedFromRevision,
@@ -698,6 +747,7 @@ function createMeasuredReceipt(input) {
         input.browserJourney.withdrawalReload.providerCookiesAfterWithdrawal,
       sourceBoundaryUnexpectedExternalRequests:
         input.browserJourney.providerSourceBoundary.unexpectedExternalRequests,
+      ...(workersDev ? { liveClarity: "deferred", anonymousStatus: input.readiness.anonymousStatus } : {}),
     };
     checks = [
       "approved-main-revision",
