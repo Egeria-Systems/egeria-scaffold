@@ -280,3 +280,82 @@ for (const [eslintName, eslintPackage] of eslintPackages) {
     }
   });
 }
+
+const generatedImportRule = "provider-boundaries/import-boundary";
+const generatedCases = [
+  ["src/domain/model.ts", adapterAlias, namedImport, generatedImportRule],
+  ["src/application/port.ts", adapterRelative, typeImport, generatedImportRule],
+  ["src/content/catalog.ts", "@/src/composition/server-health", starExport, generatedImportRule],
+  ["src/presentation/summary.tsx", "@/src/infrastructure/resend/transactional-email-sender", namedImport, generatedImportRule],
+  ["src/sections/summary.tsx", "@/src/composition/server-health", namedImport, generatedImportRule],
+  ["src/delivery/health-route.ts", "../composition/server-health", 'export type { Example } from "SOURCE";', generatedImportRule],
+  ["src/application/port.ts", "../content/../infrastructure/resend/transactional-email-sender", 'export { example } from "SOURCE";', generatedImportRule],
+  ["src/application/port.ts", "@/src/infrastructure/resend/transactional-email-sender", 'import "SOURCE";', generatedImportRule],
+  ["src/application/port.ts", "@/src/infrastructure/resend/transactional-email-sender", 'void import("SOURCE");', generatedImportRule],
+  ["src/application/port.ts", "../composition/server-health", 'type Example = import("SOURCE").Example;', generatedImportRule],
+  ["src/application/port.ts", "@/src/composition/server-health", 'void import(`SOURCE`);', generatedImportRule],
+  ["src/application/port.ts", "server-health", 'const name = "SOURCE"; void import(`../composition/${name}`);'],
+  ["src/domain/model.ts", openNext, namedImport, "no-restricted-imports"],
+  ["src/domain/model.ts", workersRuntime, 'void import("SOURCE");', generatedImportRule],
+  ["src/application/port.ts", "drizzle-orm", typeImport, "no-restricted-imports"],
+  ["src/application/port.ts", "drizzle-orm/sql", 'type Example = import("SOURCE").Example;', generatedImportRule],
+  ["tests/unit/ordinary.test.ts", "drizzle-orm", namedImport, "no-restricted-imports"],
+  ["tests/bindings/fixtures/schema.ts", "drizzle-orm/sqlite-core", namedImport],
+  ["src/content/catalog.ts", "drizzle-orm-extra", namedImport],
+  ["src/presentation/summary.tsx", "@/src/infrastructure-extra/example", namedImport],
+  ["src/application/port.ts", "@/src/composition-extra/example", namedImport],
+  ["src/application/port.ts", "@shared/src/infrastructure/cloudflare/example", namedImport],
+  ["src/application/port.ts", "../domain/example", typeImport],
+  ["src/presentation/error-fallback.tsx", "../infrastructure/observability/error-copy", 'import type { ErrorFallbackCopy as Copy } from "SOURCE";'],
+  ["src/presentation/error-fallback.tsx", "../infrastructure/observability/error-copy.ts", 'import { type ErrorFallbackCopy } from "SOURCE";'],
+  ["src/presentation/error-fallback.tsx", "../infrastructure/observability/error-copy", 'import { ErrorFallbackCopy } from "SOURCE";', generatedImportRule],
+  ["src/presentation/error-fallback.tsx", "../infrastructure/observability/error-copy", 'import { type ErrorFallbackCopy, example } from "SOURCE";', generatedImportRule],
+  ["src/presentation/ordinary.tsx", "../infrastructure/observability/error-copy", 'import type { ErrorFallbackCopy } from "SOURCE";', generatedImportRule],
+  ["src/infrastructure/observability/server-reporter.ts", "../cloudflare/observability-context", namedImport],
+  ["src/infrastructure/observability/server-reporter.ts", "../cloudflare/build-information-reader", namedImport, generatedImportRule],
+  ["src/infrastructure/observability/ordinary.ts", "../cloudflare/observability-context", namedImport, generatedImportRule],
+  ["src/infrastructure/observability/transactional-email-events.ts", "@/src/infrastructure/cloudflare/application-environment", namedImport],
+  ["src/infrastructure/observability/transactional-email-events.ts", "@/src/infrastructure/cloudflare/transactional-email-configuration", namedImport, generatedImportRule],
+  ["app/api/health/route.ts", "@/src/composition/server-health", namedImport],
+  ["app/api/health/route.ts", "@/src/delivery/health-route", namedImport],
+  ["src/composition/server-jobs.ts", "@/src/composition/job-handler-composition", 'void import("SOURCE");'],
+  ["tests/unit/job-handler-composition.test.ts", "@/src/composition/server-jobs", 'void import("SOURCE");'],
+  ["tests/unit/ordinary.test.ts", "@/src/composition/server-jobs", 'void import("SOURCE");', generatedImportRule],
+  ["tests/unit/cloudflare-build-information-reader.test.ts", "@/src/infrastructure/cloudflare/build-information-reader", namedImport],
+  ["tests/unit/observability-environment.test.ts", "@/src/infrastructure/cloudflare/observability-context", namedImport],
+  ["tests/unit/job-delivery.test.ts", "@/src/infrastructure/cloudflare/job-delivery", namedImport],
+  ["tests/unit/resend-transactional-email-sender.test.ts", "@/src/infrastructure/resend/transactional-email-sender", namedImport],
+  ["tests/unit/ordinary.test.ts", "@/src/infrastructure/resend/transactional-email-sender", namedImport, generatedImportRule],
+  ["tests/unit/job-delivery.test.ts", "@/src/infrastructure/cloudflare/build-information-reader", namedImport, generatedImportRule],
+  ["tests/unit/health.test.ts", "@/src/infrastructure/memory/build-information-reader", namedImport],
+  ["tests/integration/cloudflare/worker.test.ts", workersRuntime, 'void import("SOURCE");'],
+];
+
+for (const [eslintName, eslintPackage] of eslintPackages) {
+  test(`${eslintName} exposes the opt-in generated app boundary`, () => {
+    assert.ok(Array.isArray(isolation.generatedAppProviderBoundaryConfigs));
+  });
+
+  test(`${eslintName} enforces the generated app boundary`, async (context) => {
+    const { Linter } = await import(eslintPackage);
+    const linter = new Linter({ configType: "flat" });
+    const config = [
+      {
+        files: ["**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}"],
+        languageOptions: { parser: typescriptEslint.parser },
+      },
+      ...(isolation.generatedAppProviderBoundaryConfigs ?? isolation.cloudflareIsolationConfigs),
+    ];
+    for (const [filename, source, statement, expectedRule] of generatedCases) {
+      const code = statement.replace("SOURCE", source);
+      await context.test(`${filename}: ${code}`, () => {
+        const result = linter.verify(code, config, { filename });
+        assert.deepEqual(
+          result.map(({ severity, ruleId, line }) => ({ severity, ruleId, line })),
+          expectedRule === undefined ? [] : [{ severity: 2, ruleId: expectedRule, line: 1 }],
+        );
+        if (expectedRule !== undefined) assert.ok(result[0].message.includes(source));
+      });
+    }
+  });
+}

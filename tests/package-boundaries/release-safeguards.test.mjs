@@ -113,6 +113,7 @@ test("public package manifests constrain exports and publication", async () => {
     "./eslint/cloudflare-isolation": "./eslint/cloudflare-isolation.mjs",
     "./eslint/copy-externalization": "./eslint/copy-externalization.mjs",
     "./eslint/typescript-strict": "./eslint/typescript-strict.mjs",
+    "./typescript/application-boundaries": "./typescript/application-boundaries.mjs",
     "./typescript/strict.json": "./typescript/strict.json",
     "./package.json": "./package.json",
   });
@@ -388,8 +389,10 @@ test("public package dry runs contain only approved files", async () => {
     "README.md",
     "eslint/cloudflare-isolation.mjs",
     "eslint/copy-externalization.mjs",
+    "eslint/generated-app-boundaries.mjs",
     "eslint/typescript-strict.mjs",
     "package.json",
+    "typescript/application-boundaries.mjs",
     "typescript/strict.json",
   ]);
 

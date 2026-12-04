@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -13,8 +14,10 @@ import {
   generatedFixtureContracts,
   generatedFixtureShardIdentifiers,
   inspectGeneratedFixture,
+  verifyGeneratedProject,
   withCurrentGeneratedFixture,
 } from "../../scripts/verify-generated-skeletons.mjs";
+import { cleanupOwnedDirectory, readPathIdentity } from "../../scripts/lib/isolated-process.mjs";
 import { readArchivedGeneratedFixture, requestForFixture } from "../helpers/installed-fixture-ancestor.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -47,7 +50,7 @@ async function pathExists(path) {
   }
 }
 
-async function snapshotTree(root) {
+async function snapshotTree(root, includeModes = false) {
   const snapshot = [];
 
   async function visit(directory, relativeDirectory) {
@@ -65,10 +68,12 @@ async function snapshotTree(root) {
         await visit(absolutePath, relativePath);
       } else {
         assert.equal(entry.isFile(), true, `non-regular fixture path: ${relativePath}`);
+        const { mode } = await lstat(absolutePath);
         snapshot.push({
           path: relativePath,
           content: await readFile(absolutePath, "base64"),
-          executable: ((await lstat(absolutePath)).mode & 0o111) !== 0,
+          executable: (mode & 0o111) !== 0,
+          ...(includeModes ? { mode: mode & 0o7777 } : {}),
         });
       }
     }
@@ -434,5 +439,112 @@ test("compiled project generation matches every committed fixture identifier", a
     }
   } finally {
     await rm(owner, { recursive: true, force: true });
+  }
+});
+
+test("generated app enforces the installed packed provider boundaries", async (context) => {
+  const selected = generatedFixtureShardIdentifiers(process.env.EGERIA_GENERATED_FIXTURE_SHARD);
+  if (!selected.includes(generatedFixtureContracts[0].identifier)) {
+    context.skip("The packed provider boundary is verified on fixture shard 1.");
+    return;
+  }
+
+  const identifier = "app-provider-boundaries";
+  const contract = contractForGeneratedProject(identifier);
+  const capabilities = [
+    ["standards", "0.10.0"],
+    ["deployment-cloudflare", "0.14.0"],
+    ["content-files", "0.4.0"],
+    ["section-composition", "0.3.0"],
+    ["observability", "0.4.0"],
+    ["app-foundation", "0.3.0"],
+    ["site-routing", "0.5.0"],
+    ["multilingual", "0.1.1"],
+    ["application-persistence", "0.2.0"],
+    ["transactional-email-resend", "0.2.0"],
+  ];
+  const selectedCapabilities = capabilities.map(([name]) => name);
+  assert.equal(generatedFixtureContracts.some(fixture => fixture.identifier === identifier), false);
+  assert.deepEqual(contract.expectedCapabilities, selectedCapabilities);
+  assert.equal(contract.expectedFiles.length, 156);
+  assert.equal(contract.expectedSurfaces, 220);
+  const rendered = await core.renderSkeleton(requestForFixture(contract));
+  assert.equal(rendered.ok, true, JSON.stringify(rendered.issues));
+  assert.deepEqual(rendered.value.resolved.capabilities.map(({ identifier, version }) => [identifier, version]), capabilities);
+  assert.equal(rendered.value.surfaces.length, 217);
+
+  const cli = await lstat(cliEntry);
+  assert.equal(cli.isFile(), true, "The compiled CLI is invoked by Node.");
+  const owner = await readPathIdentity(await realpath(await mkdtemp(join(tmpdir(), "egeria-packed-provider-boundaries-"))));
+  const roots = [join(owner.path, "first"), join(owner.path, "second")];
+  const snapshots = [];
+  try {
+    for (const root of roots) {
+      await assert.rejects(lstat(root), { code: "ENOENT" });
+      assert.deepEqual(await runCli(["create", ...contract.createArguments, "--directory", root]), {
+        ok: true,
+        command: "create",
+        destination: await realpath(root),
+        profile: "app",
+        capabilities: selectedCapabilities,
+      });
+      const snapshot = await snapshotTree(root, true);
+      assert.deepEqual(snapshot.map(({ path }) => path), contract.expectedFiles);
+      for (const { path, content } of rendered.value.files) {
+        assert.deepEqual(await readFile(join(root, path)), Buffer.from(content), path);
+      }
+      const project = core.parseProjectYaml(await readFile(join(root, ".egeria/project.yaml"), "utf8"));
+      assert.equal(project.ok, true, JSON.stringify(project.issues));
+      assert.deepEqual(project.value.selectedCapabilities, selectedCapabilities);
+      assert.deepEqual(project.value.capabilitySettings, {});
+      const state = core.installedStateSchema.parse(JSON.parse(await readFile(join(root, ".egeria/state.json"), "utf8")));
+      assert.deepEqual(state.installedCapabilities.map(({ identifier, version }) => [identifier, version]), capabilities);
+      assert.deepEqual(state.origin, { profile: "app", recipeVersion: "0.3.0" });
+      assert.equal(state.managedSurfaces.length, 220);
+      assert.equal((await readFile(join(root, ".egeria/migrations.jsonl"))).length, 0);
+      const lock = await readFile(join(root, "pnpm-lock.yaml"), "utf8");
+      assertPortablePublicLockfile(lock);
+      assert.equal(createHash("sha256").update(lock).digest("hex"), "ac963ac90d5735a09ddf038ef30b32622e9b5ea0c2593d7122aaccb7ff430590");
+      snapshots.push(snapshot);
+    }
+    assert.deepEqual(snapshots[1], snapshots[0]);
+
+    const verification = await verifyGeneratedProject(roots[0], identifier);
+    assert.equal(verification.ok, true);
+    assert.deepEqual(verification.fixtures, [identifier]);
+    assert.deepEqual(verification.workerIntegration, { executed: [identifier], skipped: [] });
+    assert.deepEqual(verification.bindingIntegration, { executed: [identifier], skipped: [] });
+    assert.deepEqual(verification.appBuildEvidence.map(evidence => [evidence.fixture, evidence.effect.version]), [[identifier, "4.0.0-rc.112"]]);
+    for (const check of ["frozen-install", "peer-dependencies", "dependency-audit", "registry-signatures", "lint",
+      "cloudflare-types", "typecheck", "unit-tests", "component-tests", "next-build", "opennext-build"]) {
+      assert.ok(verification.checks.includes(check), check);
+    }
+    context.diagnostic(JSON.stringify({ pristine: verification, matchingFiles: snapshots[0].length }));
+
+    const disposable = join(owner.path, "packed-consumer");
+    await cp(roots[1], disposable, { recursive: true, errorOnExist: true, force: false });
+    assert.deepEqual(await snapshotTree(disposable, true), snapshots[1]);
+    const probePath = join(disposable, "apps/web/src/domain/unadmitted-probe.ts");
+    await writeFile(probePath, "export {};\n", { flag: "wx" });
+    await assert.rejects(verifyGeneratedProject(disposable, identifier), { code: "GENERATED_FIXTURE_FORBIDDEN_ARTIFACT" });
+    await rm(probePath);
+    assert.deepEqual(await snapshotTree(disposable, true), snapshots[1]);
+
+    const { verifyPackedProviderBoundaries } = await import("./support/provider-boundary-probes.mjs");
+    await verifyPackedProviderBoundaries({
+      repositoryRoot,
+      owner: owner.path,
+      root: disposable,
+      contract,
+      diagnostic: value => context.diagnostic(JSON.stringify(value)),
+    });
+  } finally {
+    try {
+      for (const [index, expected] of snapshots.entries()) {
+        assert.deepEqual(await snapshotTree(roots[index], true), expected);
+      }
+    } finally {
+      assert.equal(await cleanupOwnedDirectory(owner), true);
+    }
   }
 });
