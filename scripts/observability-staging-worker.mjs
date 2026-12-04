@@ -13,9 +13,12 @@ const analyticsWorkflow = ".github/workflows/analytics-certification.yml";
 const observabilityWorkflow = ".github/workflows/observability-error-diagnostics-certification.yml";
 const workerName = "integration-test-deploy";
 const workerIdentityArtifact = "observability-staging-worker-identity";
+const cleanupIdentityArtifact = "observability-staging-cleanup-identity";
+const recoveryArtifact = "observability-staging-recovery-evidence";
 const revisionPattern = /^[a-f0-9]{40}$/u;
 const uuidPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
 const runIdPattern = /^[1-9][0-9]{0,15}$/u;
+const cleanupTagPattern = /^observability-cleanup-[1-9][0-9]*-[1-9][0-9]*$/u;
 const secretNames = ["BETTER_STACK_INGESTING_HOST", "BETTER_STACK_SOURCE_TOKEN"];
 const maxReceiptBytes = 8192;
 const maxArchiveBytes = 65536;
@@ -36,6 +39,10 @@ export function requireObservabilityStagingOrigin(origin) {
 function sameWorker(left, right) {
   return left?.name === workerName && right?.name === workerName &&
     left.deploymentId === right.deploymentId && left.versionId === right.versionId;
+}
+
+function isReplacement(previous, retained) {
+  return previous.deploymentId !== retained.deploymentId && previous.versionId !== retained.versionId;
 }
 
 export function requireObservabilityStagingIdentity(value, hostname, revision = value?.headSha) {
@@ -90,9 +97,53 @@ export async function readAnalyticsPredecessor({ exerciseRunId, cleanupRunId, ho
 
 export async function readObservabilityExerciseIdentity({ exerciseRunId, hostname }, evidence) {
   try {
-    const run = await requireEvidenceRun(exerciseRunId, observabilityWorkflow, ["success", "failure", "cancelled", "timed_out"], evidence);
-    const artifact = await evidence.readArtifact(run, workerIdentityArtifact, "worker-identity.json");
-    return requireObservabilityStagingIdentity(artifact, hostname, run.head_sha);
+    return (await readRecordedExercise(exerciseRunId, hostname, evidence)).identity;
+  } catch {
+    throw stagingError("PREDECESSOR_INVALID");
+  }
+}
+
+async function readRecordedExercise(exerciseRunId, hostname, evidence) {
+  const run = await requireEvidenceRun(exerciseRunId, observabilityWorkflow, ["success", "failure", "cancelled", "timed_out"], evidence);
+  const artifact = await evidence.readArtifact(run, workerIdentityArtifact, "worker-identity.json");
+  return { run, identity: requireObservabilityStagingIdentity(artifact, hostname, run.head_sha) };
+}
+
+async function verifyCleanupExercise(cleanup, receipt, exerciseRunId, hostname, evidence) {
+  if (receipt?.runId !== String(cleanup.id) || receipt.exerciseRunId !== exerciseRunId ||
+      exerciseRunId === String(cleanup.id)) throw stagingError("PREDECESSOR_INVALID");
+  const exercise = await readRecordedExercise(exerciseRunId, hostname, evidence);
+  const previous = requireObservabilityStagingIdentity(receipt.previous, hostname, exercise.run.head_sha);
+  if (!(Date.parse(cleanup.created_at) > Date.parse(exercise.run.updated_at)) ||
+      !sameWorker(previous.worker, exercise.identity.worker)) throw stagingError("PREDECESSOR_INVALID");
+  return previous;
+}
+
+export async function readObservabilityCleanupAttempt({ cleanupRunId, exerciseRunId, hostname }, evidence) {
+  try {
+    const run = await requireEvidenceRun(cleanupRunId, observabilityWorkflow, ["failure", "cancelled", "timed_out"], evidence);
+    const receipt = await evidence.readArtifact(run, recoveryArtifact, "cleanup-attempt.json");
+    const cleanupTag = `observability-cleanup-${cleanupRunId}-${run.run_attempt}`;
+    if (receipt?.headSha !== run.head_sha || receipt.cleanupTag !== cleanupTag) throw stagingError("PREDECESSOR_INVALID");
+    const previous = await verifyCleanupExercise(run, receipt, exerciseRunId, hostname, evidence);
+    return { previous, cleanupTag };
+  } catch {
+    throw stagingError("PREDECESSOR_INVALID");
+  }
+}
+
+export async function readObservabilityCleanupPredecessor({ cleanupRunId, hostname }, evidence) {
+  try {
+    const run = await requireEvidenceRun(cleanupRunId, observabilityWorkflow, ["success"], evidence);
+    const receipt = await evidence.readArtifact(run, cleanupIdentityArtifact, "cleanup-identity.json");
+    if (receipt?.workersDevEnabled !== false || receipt.previewsEnabled !== false ||
+        receipt.temporarySecretsPresent !== false || !cleanupTagPattern.test(receipt.cleanupTag ?? "")) {
+      throw stagingError("PREDECESSOR_INVALID");
+    }
+    const previous = await verifyCleanupExercise(run, receipt, receipt.exerciseRunId, hostname, evidence);
+    const retained = requireObservabilityStagingIdentity(receipt.retained, hostname, run.head_sha);
+    if (!isReplacement(previous.worker, retained.worker)) throw stagingError("PREDECESSOR_INVALID");
+    return retained;
   } catch {
     throw stagingError("PREDECESSOR_INVALID");
   }
@@ -145,8 +196,8 @@ export function createObservabilityStagingWorker({ origin, revision, accountId, 
     try {
       await requireAccount();
       return await operation(...args);
-    } catch {
-      throw stagingError("WORKER_INVALID");
+    } catch (error) {
+      throw stagingError(error?.code === "OBSERVABILITY_STAGING_CLEANUP_TAG_MISMATCH" ? "CLEANUP_TAG_MISMATCH" : "WORKER_INVALID");
     }
   };
   const setRoute = (workerIdentity, enabled) => updateAnalyticsCertificationWorkerRoute(request, endpoint, headers, {
@@ -158,14 +209,24 @@ export function createObservabilityStagingWorker({ origin, revision, accountId, 
     await requireRoute(enabled);
     await requireSecrets(names);
   };
+  const verifyCleanupReplacement = async (previous, tag, expectedVersionId) => {
+    const worker = await readWorker();
+    if (!isReplacement(previous.worker, worker) ||
+        (expectedVersionId !== undefined && worker.versionId !== expectedVersionId)) throw stagingError("WORKER_INVALID");
+    const version = await api(`${workers}/workers/${workerName}/versions/${worker.versionId}`);
+    if (version?.id !== worker.versionId) throw stagingError("WORKER_INVALID");
+    if (version.annotations?.["workers/tag"] !== tag) throw stagingError("CLEANUP_TAG_MISMATCH");
+    const retained = { ...previous, headSha: revision, worker };
+    await inspect(retained, false, []);
+    return retained;
+  };
 
   return {
     preflight: guarded(async (previous) => inspect(requireObservabilityStagingIdentity(previous, hostname), false, [])),
     record: guarded(async (previous, versionId) => {
       const predecessor = requireObservabilityStagingIdentity(previous, hostname);
       const worker = await readWorker();
-      if (worker.versionId !== versionId || worker.versionId === predecessor.worker.versionId ||
-          worker.deploymentId === predecessor.worker.deploymentId) throw stagingError("WORKER_INVALID");
+      if (worker.versionId !== versionId || !isReplacement(predecessor.worker, worker)) throw stagingError("WORKER_INVALID");
       const recorded = { ...predecessor, headSha: revision, worker };
       await inspect(recorded, false, secretNames);
       return recorded;
@@ -179,7 +240,7 @@ export function createObservabilityStagingWorker({ origin, revision, accountId, 
     verifyOpen: guarded(async (recorded) => inspect(requireObservabilityStagingIdentity(recorded, hostname, revision), true, secretNames)),
     cleanup: guarded(async (recorded) => {
       const selected = requireObservabilityStagingIdentity(recorded, hostname);
-      if (!/^observability-cleanup-[1-9][0-9]*-[1-9][0-9]*$/u.test(cleanupTag ?? "")) throw stagingError("WORKER_INVALID");
+      if (!cleanupTagPattern.test(cleanupTag ?? "")) throw stagingError("WORKER_INVALID");
       await setRoute(selected, false);
       await inspect(selected, false, secretNames);
       await api(`${endpoint}/secrets-bulk`, {
@@ -190,13 +251,12 @@ export function createObservabilityStagingWorker({ origin, revision, accountId, 
           version_tags: { "workers/tag": cleanupTag },
         }),
       });
-      const worker = await readWorker();
-      if (worker.versionId === selected.worker.versionId || worker.deploymentId === selected.worker.deploymentId) throw stagingError("WORKER_INVALID");
-      const version = await api(`${endpoint}/versions/${worker.versionId}`);
-      if (version?.id !== worker.versionId || version.annotations?.["workers/tag"] !== cleanupTag) throw stagingError("WORKER_INVALID");
-      const retained = { ...selected, headSha: revision, worker };
-      await inspect(retained, false, []);
-      return retained;
+      return verifyCleanupReplacement(selected, cleanupTag);
+    }),
+    reconcileCleanup: guarded(async (recorded, { cleanupTag: attemptedTag, expectedVersionId }) => {
+      const previous = requireObservabilityStagingIdentity(recorded, hostname);
+      if (!cleanupTagPattern.test(attemptedTag ?? "") || !uuidPattern.test(expectedVersionId ?? "")) throw stagingError("WORKER_INVALID");
+      return verifyCleanupReplacement(previous, attemptedTag, expectedVersionId);
     }),
   };
 }
@@ -277,12 +337,22 @@ async function runCommand([command, ...rest], env) {
     deploymentToken: env.CLOUDFLARE_DEPLOY_API_TOKEN, cleanupTag,
   });
   const { hostname } = requireObservabilityStagingOrigin(env.DEPLOY_URL);
+  const writeCleanupIdentity = (previous, retained, tag) => write("cleanup-identity.json", {
+    runId: env.GITHUB_RUN_ID, exerciseRunId: env.OBSERVABILITY_EXERCISE_RUN_ID, previous, retained, cleanupTag: tag,
+    workersDevEnabled: false, previewsEnabled: false, temporarySecretsPresent: false,
+    operatorDispositionPending: true,
+  });
   switch (command) {
     case "preflight": {
       await mkdir(directory, { mode: 0o700 });
-      const predecessor = await readAnalyticsPredecessor({
-        exerciseRunId: env.ANALYTICS_EXERCISE_RUN_ID, cleanupRunId: env.ANALYTICS_CLEANUP_RUN_ID, hostname,
-      }, readGitHubEvidence(env.GITHUB_TOKEN, directory));
+      const evidence = readGitHubEvidence(env.GITHUB_TOKEN, directory);
+      const cleanupRunId = env.OBSERVABILITY_CLEANUP_RUN_ID;
+      if (cleanupRunId && (env.ANALYTICS_EXERCISE_RUN_ID || env.ANALYTICS_CLEANUP_RUN_ID)) throw stagingError("INPUT_INVALID");
+      const predecessor = cleanupRunId
+        ? await readObservabilityCleanupPredecessor({ cleanupRunId, hostname }, evidence)
+        : await readAnalyticsPredecessor({
+          exerciseRunId: env.ANALYTICS_EXERCISE_RUN_ID, cleanupRunId: env.ANALYTICS_CLEANUP_RUN_ID, hostname,
+        }, evidence);
       await worker.preflight(predecessor);
       await write("predecessor.json", predecessor);
       break;
@@ -310,12 +380,18 @@ async function runCommand([command, ...rest], env) {
         runId: env.GITHUB_RUN_ID, headSha: env.GITHUB_SHA,
         exerciseRunId: env.OBSERVABILITY_EXERCISE_RUN_ID, previous, cleanupTag,
       });
-      const retained = await worker.cleanup(previous);
-      await write("cleanup-identity.json", {
-        exerciseRunId: env.OBSERVABILITY_EXERCISE_RUN_ID, previous, retained,
-        workersDevEnabled: false, previewsEnabled: false, temporarySecretsPresent: false,
-        operatorDispositionPending: true,
+      await writeCleanupIdentity(previous, await worker.cleanup(previous), cleanupTag);
+      break;
+    }
+    case "reconcile": {
+      await mkdir(directory, { mode: 0o700 });
+      const attempt = await readObservabilityCleanupAttempt({
+        cleanupRunId: env.OBSERVABILITY_CLEANUP_RUN_ID, exerciseRunId: env.OBSERVABILITY_EXERCISE_RUN_ID, hostname,
+      }, readGitHubEvidence(env.GITHUB_TOKEN, directory));
+      const retained = await worker.reconcileCleanup(attempt.previous, {
+        cleanupTag: attempt.cleanupTag, expectedVersionId: env.OBSERVABILITY_EXPECTED_CLEANED_VERSION,
       });
+      await writeCleanupIdentity(attempt.previous, retained, attempt.cleanupTag);
       break;
     }
     default: throw stagingError("INPUT_INVALID");
