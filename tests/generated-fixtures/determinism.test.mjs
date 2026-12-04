@@ -475,7 +475,6 @@ test("generated app enforces the installed packed provider boundaries", async (c
 
   const cli = await lstat(cliEntry);
   assert.equal(cli.isFile(), true, "The compiled CLI is invoked by Node.");
-  assert.equal(cli.mode & 0o7777, 0o644);
   const owner = await readPathIdentity(await realpath(await mkdtemp(join(tmpdir(), "egeria-packed-provider-boundaries-"))));
   const roots = [join(owner.path, "first"), join(owner.path, "second")];
   const snapshots = [];

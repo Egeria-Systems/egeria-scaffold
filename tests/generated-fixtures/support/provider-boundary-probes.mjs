@@ -7,6 +7,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, promisify } from "node:util";
 
+import { derivePnpmToolEnvironment } from "../../../packages/builder-core/dist/generation/verify-generated-project.js";
 import { createIsolatedProcessEnvironment, isolatedProcessOptions } from "../../../scripts/lib/isolated-process.mjs";
 import { syntheticApplicationEnvironment, withCurrentGeneratedFixture } from "../../../scripts/verify-generated-skeletons.mjs";
 
@@ -55,21 +56,19 @@ function commandRunner(env, diagnostic) {
 
 async function packStandards(run, repositoryRoot, owner) {
   const packageRoot = join(repositoryRoot, "packages/standards");
+  const expectedManifest = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8"));
   await run("pack standards", "pnpm", ["pack", "--pack-destination", owner], packageRoot);
-  const archive = join(owner, "egeria-systems-standards-0.2.0.tgz");
+  const archive = join(owner, `egeria-systems-standards-${expectedManifest.version}.tgz`);
   const members = await run("list standards archive", "tar", ["-tzf", archive], owner);
   assert.deepEqual(members.trim().split("\n").sort(), packedFiles.map(path => `package/${path}`).sort());
   const shipped = new Map();
   for (const path of packedFiles) {
     const content = await run(`read packed ${path}`, "tar", ["-xOzf", archive, `package/${path}`], owner);
-    const source = await readFile(join(packageRoot, path), "utf8");
     if (path === "package.json") {
-      const expected = JSON.parse(source);
-      delete expected.scripts.prepublishOnly; // pnpm omits this lifecycle script from the archive.
-      assert.deepEqual(JSON.parse(content), expected);
-      assert.equal(expected.version, "0.2.0");
+      delete expectedManifest.scripts.prepublishOnly; // pnpm omits this lifecycle script from the archive.
+      assert.deepEqual(JSON.parse(content), expectedManifest);
     } else {
-      assert.equal(content, source, path);
+      assert.equal(content, await readFile(join(packageRoot, path), "utf8"), path);
     }
     shipped.set(path, content);
   }
@@ -479,6 +478,7 @@ export async function verifyPackedProviderBoundaries({ repositoryRoot, owner, ro
     NPM_CONFIG_REGISTRY: "https://registry.npmjs.org/",
     ...syntheticApplicationEnvironment(contract.expectedCapabilities, contract.expectedCapabilitySettings,
       "development", "http://localhost:3000"),
+    ...await derivePnpmToolEnvironment("pnpm"),
   });
   const run = commandRunner(env, diagnostic);
   assert.equal((await run("consumer pnpm version", "pnpm", ["--version"], root)).trim(), "11.28.1");
