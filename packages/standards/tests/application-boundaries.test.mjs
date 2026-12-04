@@ -1,0 +1,180 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, relative, sep } from "node:path";
+import test from "node:test";
+
+import typescript from "typescript";
+
+async function createWebProject(t, files) {
+  const root = await mkdtemp(join(tmpdir(), "application-boundaries-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const configPath = join(root, "tsconfig.json");
+  const config = {
+    compilerOptions: {
+      jsx: "preserve",
+      lib: ["DOM", "ES2022"],
+      module: "ESNext",
+      moduleResolution: "Bundler",
+      noEmit: true,
+      skipLibCheck: true,
+      strict: true,
+      target: "ES2022",
+      types: [],
+    },
+    include: ["cloudflare-env.d.ts", "src", "tests"],
+  };
+  await writeFile(configPath, JSON.stringify(config));
+  for (const [name, contents] of Object.entries(files)) {
+    const filePath = join(root, name);
+    await mkdir(dirname(filePath), { recursive: true });
+    await writeFile(filePath, contents);
+  }
+  return { root, configPath };
+}
+
+function assertOrdinaryTypecheckPasses(configPath) {
+  const config = typescript.getParsedCommandLineOfConfigFile(configPath, {}, {
+    ...typescript.sys,
+    onUnRecoverableConfigFileDiagnostic(diagnostic) {
+      assert.fail(typescript.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
+    },
+  });
+  assert.deepEqual(config.errors, []);
+  const program = typescript.createProgram(config.fileNames, config.options);
+  const messages = typescript.getPreEmitDiagnostics(program).map((diagnostic) =>
+    typescript.flattenDiagnosticMessageText(diagnostic.messageText, "\n"),
+  );
+  assert.deepEqual(messages, []);
+}
+
+const resolvedProviderSources = {
+  "cloudflare-env.d.ts": "interface CloudflareEnv { readonly binding: string }",
+  "node_modules/drizzle-orm/package.json": '{"name":"drizzle-orm","types":"sql/sql.d.ts"}',
+  "node_modules/drizzle-orm/sql/sql.d.ts": "export declare class SQL { private readonly opaque: string; }",
+  "src/infrastructure/provider-types.ts": `
+    import type { SQL } from "drizzle-orm";
+    export type { SQL as ProviderQuery } from "drizzle-orm";
+    export declare function readQuery(): Promise<SQL>;
+    export type ReexportedBinding = CloudflareEnv;
+  `,
+  "src/content/worker-bits.d.ts": "export type AdapterBinding = CloudflareEnv;",
+};
+
+test("detects resolved provider types in annotations, re-exports and inferred signatures", async (t) => {
+  const { root, configPath } = await createWebProject(t, {
+    ...resolvedProviderSources,
+    "src/domain/ports.ts": `
+      import type { SQL } from "drizzle-orm";
+      export type QueryPort = (query: SQL) => void;
+      export type ImportedQueryKeys = keyof import("drizzle-orm").SQL;
+      export interface WorkerPort { read(bindings: CloudflareEnv): Request; }
+    `,
+    "src/application/aliases.ts": `
+      export type { ProviderQuery as Query } from "../infrastructure/provider-types";
+      import type { AdapterBinding } from "../content/worker-bits";
+      type BindingKeys = keyof AdapterBinding;
+      export type LocalProjection = readonly BindingKeys[];
+    `,
+    "src/application/component-input.tsx": `
+      import type { AdapterBinding } from "../content/worker-bits";
+      export interface ComponentInput {
+        readonly request: Request;
+        readonly nested: Promise<{ readonly binding: AdapterBinding }>;
+      }
+    `,
+    "src/application/inferred.ts": `
+      import { SQL } from "drizzle-orm";
+      import { readQuery } from "../infrastructure/provider-types";
+      declare const bindings: CloudflareEnv;
+      export const adapter = { input: () => [bindings] };
+      export function read() { return readQuery(); }
+      export function isQuery(value: unknown) { return value instanceof SQL; }
+    `,
+    "src/application/reexport.ts": 'export * from "../infrastructure/public-types";',
+    "src/infrastructure/public-types.ts": `
+      import type { ReexportedBinding } from "./provider-types";
+      export type RenderBinding = () => ReexportedBinding;
+    `,
+  });
+  assertOrdinaryTypecheckPasses(configPath);
+
+  const { checkApplicationBoundaryTypes } = await import("../typescript/application-boundaries.mjs");
+  const diagnostics = checkApplicationBoundaryTypes(typescript, configPath);
+  const observations = diagnostics.map((diagnostic) => {
+    assert.equal(diagnostic.code, 98001);
+    assert.equal(diagnostic.category, typescript.DiagnosticCategory.Error);
+    assert.ok(diagnostic.file);
+    assert.ok(diagnostic.start >= 0 && diagnostic.length > 0);
+    const { file, start, length, messageText } = diagnostic;
+    const origin = /\b(CloudflareEnv|SQL)\b/.exec(messageText)?.[1];
+    return [relative(root, file.fileName).split(sep).join("/"), file.text.slice(start, start + length), origin];
+  });
+  assert.deepEqual(observations.sort(), [
+    ["src/application/aliases.ts", "LocalProjection", "CloudflareEnv"],
+    ["src/application/aliases.ts", "Query", "SQL"],
+    ["src/application/component-input.tsx", "ComponentInput", "CloudflareEnv"],
+    ["src/application/inferred.ts", "adapter", "CloudflareEnv"],
+    ["src/application/inferred.ts", "isQuery", "SQL"],
+    ["src/application/inferred.ts", "read", "SQL"],
+    ["src/application/reexport.ts", 'export * from "../infrastructure/public-types";', "CloudflareEnv"],
+    ["src/domain/ports.ts", "ImportedQueryKeys", "SQL"],
+    ["src/domain/ports.ts", "QueryPort", "SQL"],
+    ["src/domain/ports.ts", "WorkerPort", "CloudflareEnv"],
+  ].sort());
+});
+
+test("preserves unrelated types, private declarations, and adapters outside the protected exports", async (t) => {
+  const { configPath } = await createWebProject(t, {
+    ...resolvedProviderSources,
+    "node_modules/external-contract/package.json": '{"name":"external-contract","types":"index.d.ts"}',
+    "node_modules/external-contract/index.d.ts": `
+      export interface ExternalIndex { readonly [key: string]: string | CloudflareEnv; }
+    `,
+    "src/application/legal.ts": `
+      import type { ExternalIndex } from "external-contract";
+      import type { ProviderQuery } from "../infrastructure/provider-types";
+      import type { AdapterBinding } from "../content/worker-bits";
+      interface CloudflareEnv { readonly label: string }
+      interface SQL { readonly cursor: number }
+      type Chain<Item> = { readonly next?: Chain<readonly Item[]> };
+      interface ApplicationDto { readonly value: string }
+      export type Contract = (request: Request) => Promise<Response | ApplicationDto | SQL | CloudflareEnv>;
+      export type RecursiveContract = Chain<number>;
+      export interface PortableIndex extends ExternalIndex { readonly label: string }
+      export function health(): string;
+      export function health(): string | ProviderQuery { return "healthy"; }
+      export class SafeService {
+        private bindings?: AdapterBinding;
+        #query?: ProviderQuery;
+        read(request: Request): Response {
+          const internal: ProviderQuery | null = null;
+          return new Response(internal ?? request.url);
+        }
+      }
+    `,
+    "src/application-extra/neighborhood.ts": "export type OutsideBoundary = CloudflareEnv;",
+    "tests/integration/cloudflare/bindings.ts": 'export type BindingSchema = import("drizzle-orm").SQL;',
+  });
+  assertOrdinaryTypecheckPasses(configPath);
+
+  const { checkApplicationBoundaryTypes } = await import("../typescript/application-boundaries.mjs");
+  const diagnostics = checkApplicationBoundaryTypes(typescript, configPath);
+  assert.deepEqual(diagnostics.map(({ code, messageText }) => ({ code, messageText })), []);
+});
+
+test("returns TypeScript configuration diagnostics and requires an absolute path", async (t) => {
+  const { root, configPath } = await createWebProject(t, {
+    "src/domain/port.ts": "export type Port = string;",
+  });
+  const { checkApplicationBoundaryTypes } = await import("../typescript/application-boundaries.mjs");
+  assert.throws(() => checkApplicationBoundaryTypes(typescript, "tsconfig.json"), /absolute/);
+  const [missing] = checkApplicationBoundaryTypes(typescript, join(root, "missing.json"));
+  assert.equal(missing.code, 5083);
+  assert.equal(missing.category, typescript.DiagnosticCategory.Error);
+
+  await writeFile(configPath, '{"compilerOptions":{"unknownBoundaryOption":true}}');
+  const diagnostics = checkApplicationBoundaryTypes(typescript, configPath);
+  assert.deepEqual(diagnostics.map(({ code }) => code), [5023]);
+  assert.equal(diagnostics[0].file.fileName, configPath);
+});

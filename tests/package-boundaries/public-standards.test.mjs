@@ -52,6 +52,7 @@ test("standards exposes only its approved public configuration APIs", async () =
       "./eslint/cloudflare-isolation": "./eslint/cloudflare-isolation.mjs",
       "./eslint/copy-externalization": "./eslint/copy-externalization.mjs",
       "./eslint/typescript-strict": "./eslint/typescript-strict.mjs",
+      "./typescript/application-boundaries": "./typescript/application-boundaries.mjs",
       "./typescript/strict.json": "./typescript/strict.json",
       "./package.json": "./package.json",
     },

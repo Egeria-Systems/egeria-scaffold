@@ -1595,9 +1595,34 @@ const currentFixtureDigests = Object.freeze({
   "app-persistence-jobs-email": "9032345b4fe19824c3064b5189dbc2567550f8103851898b01f65449134b408c",
 });
 
-export function contractForGeneratedProject(identifier, expectedProjectName) {
-  const app = identifier === "app-calendly" ? contractForIdentifier("app") : undefined;
-  const contract = app === undefined ? contractForIdentifier(identifier) : Object.freeze({
+function providerBoundaryProjectContract(identifier) {
+  const app = contractForIdentifier("app-persistence-email");
+  const project = { profile: "app", projectName: "boundary-example", displayName: "Boundary Example" };
+  return Object.freeze({
+    ...app,
+    ...project,
+    identifier,
+    relativeRoot: undefined,
+    createArguments: createArguments({
+      ...project,
+      multilingual: true,
+      applicationPersistence: true,
+      transactionalEmailResend: true,
+    }),
+    expectedFiles: Object.freeze([...app.expectedFiles, ...multilingualFiles].sort(codePointCompare)),
+    expectedCapabilities: Object.freeze(app.expectedCapabilities.toSpliced(
+      app.expectedCapabilities.indexOf("application-persistence"), 0, "multilingual",
+    )),
+    expectedMultilingualVersion: "0.1.1",
+    expectedSurfaces: app.expectedSurfaces + 17,
+  });
+}
+
+function generatedProjectContract(identifier) {
+  if (identifier === "app-provider-boundaries") return providerBoundaryProjectContract(identifier);
+  if (identifier !== "app-calendly") return contractForIdentifier(identifier);
+  const app = contractForIdentifier("app");
+  return Object.freeze({
     ...app,
     identifier,
     projectName: "acme-app-calendly",
@@ -1612,6 +1637,10 @@ export function contractForGeneratedProject(identifier, expectedProjectName) {
     expectedSurfaces: app.expectedSurfaces + 9,
     visualRegression: false,
   });
+}
+
+export function contractForGeneratedProject(identifier, expectedProjectName) {
+  const contract = generatedProjectContract(identifier);
   if (expectedProjectName === undefined) return contract;
   return Object.freeze({ ...contract, projectName: expectedProjectName });
 }

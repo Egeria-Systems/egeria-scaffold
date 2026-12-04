@@ -1,3 +1,5 @@
+import { createGeneratedAppBoundaryConfigs } from "./generated-app-boundaries.mjs";
+
 export const cloudflareIsolation = {
   name: "@egeria-systems/standards/cloudflare-isolation",
   files: ["app/**/*.{ts,tsx}", "src/**/*.{ts,tsx}"],
@@ -94,4 +96,17 @@ export const cloudflareIsolationConfigs = [
     ignores: adapterBoundaries,
     rules: restrictImports(providerModules, adapterImports, siblingAdapterImports),
   },
+];
+
+export const generatedAppProviderBoundaryConfigs = [
+  {
+    ...cloudflareIsolationConfigs[0],
+    name: "@egeria-systems/standards/generated-app-cloudflare-imports",
+  },
+  ...createGeneratedAppBoundaryConfigs({
+    sourceFiles,
+    providerBoundaries,
+    providerModules,
+    restrictImports,
+  }),
 ];
