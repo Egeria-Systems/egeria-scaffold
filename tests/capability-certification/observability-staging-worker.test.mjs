@@ -82,18 +82,23 @@ function makeCloudflare({
   failOpen = false, keepRouteOpen = false,
   split = false, splitAfterCleanup = false, omitCleanupTag = false,
   latestWorker = worker, reportedVersionId = retainedWorker.versionId,
-  remainingBinding = false, differentDeploymentReadback = false, uploadSucceeded = true,
+  remainingBinding = false, differentDeploymentReadback = false, uploadSucceeded = true, initialVersionCount = 1,
 } = {}) {
   const writes = [];
   const routeState = { enabled: false, previews_enabled: false, ...route };
   const json = (result) => Response.json({ success: true, result });
   let activeWorker = worker;
-  let latest = latestWorker;
+  let latestVersion = { id: latestWorker.versionId, number: initialVersionCount };
+  const olderVersions = Array.from({ length: initialVersionCount - 1 }, (_, index) => ({
+    id: `10000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+    number: initialVersionCount - index - 1,
+  }));
   let activeSecrets = secrets;
   const cleanup = {
     async createCleanVersion(removals, tag) {
       writes.push(["upload", removals, tag]);
-      latest = retainedWorker;
+      olderVersions.unshift(latestVersion);
+      latestVersion = { id: retainedWorker.versionId, number: latestVersion.number + 1 };
       return { versionId: reportedVersionId, uploadSucceeded };
     },
     async recordCleanVersion(versionId) {
@@ -131,19 +136,17 @@ function makeCloudflare({
     }
     if (tail === "versions") {
       assert.equal(url.searchParams.get("page"), "1");
-      assert.equal(url.searchParams.get("per_page"), "100");
-      return json({ items: [
-        { id: latest.versionId, number: 5 },
-        ...(latest.versionId === worker.versionId ? [] : [{ id: worker.versionId, number: 4 }]),
-      ] });
+      const perPage = Number(url.searchParams.get("per_page"));
+      assert.ok(Number.isSafeInteger(perPage) && perPage > 0);
+      return json({ items: [latestVersion, ...olderVersions].slice(0, perPage) });
     }
     if (url.pathname.includes("/versions/")) {
       if (url.pathname.includes("/workers/scripts/")) {
         return json({ id: activeWorker.versionId, metadata: { source: "api" } });
       }
-      assert.ok(url.pathname.endsWith(`/workers/workers/${workerName}/versions/${latest.versionId}`));
+      assert.ok(url.pathname.endsWith(`/workers/workers/${workerName}/versions/${latestVersion.id}`));
       return json({
-        id: latest.versionId,
+        id: latestVersion.id,
         annotations: omitCleanupTag ? {} : { "workers/tag": cleanupTag },
         bindings: [
           { name: "APPLICATION_ENVIRONMENT", type: "plain_text" },
@@ -469,7 +472,7 @@ test("opening rejects an unknown version and the known version can close after a
 
 test("cleanup closes before removing only the two Better Stack bindings and verifies its own active version", async () => {
   const recorded = identity(revision, pilotWorker);
-  const provider = makeCloudflare({ worker: pilotWorker, route: { enabled: true }, secrets: betterStackSecrets });
+  const provider = makeCloudflare({ worker: pilotWorker, route: { enabled: true }, secrets: betterStackSecrets, initialVersionCount: 99 });
   assert.deepEqual(await provider.create().cleanup(recorded, provider.cleanup), identity(revision, retainedWorker));
   assert.deepEqual(provider.writes, [["route", { enabled: false, previews_enabled: false }], ["upload", {
     BETTER_STACK_INGESTING_HOST: null, BETTER_STACK_SOURCE_TOKEN: null,

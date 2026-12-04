@@ -173,19 +173,24 @@ function recordedSourceFingerprint(
   identifier: string,
   path: string,
   ownership: "managed" | "application-owned",
+  allowEjected = false,
 ): string | undefined {
   const declarations = state.managedSurfaces.filter(surface => surface.identifier === identifier || surface.path === path);
   const [surface] = declarations;
   if (declarations.length !== 1 || surface?.identifier !== identifier ||
-    surface.path !== path || surface.ownership !== ownership ||
+    surface.path !== path ||
+    (surface.ownership !== ownership && !(allowEjected && surface.ownership === "ejected")) ||
     surface.owner.kind !== "capability" || surface.owner.identifier !== owner ||
     surface.fingerprintTarget.kind !== "file" || surface.mergeStrategy !== "replace-file") return undefined;
   return surface.fingerprint;
 }
 
-function installedObservabilityTransportView(state: InstalledState) {
+function installedObservabilityTransportView(project: ProjectConfiguration, state: InstalledState) {
   const templates = observabilityTransportTemplates.map(({ identifier, path, retained, current }) => ({
-    fingerprint: recordedSourceFingerprint(state, "observability", identifier, path, "application-owned"),
+    fingerprint: recordedSourceFingerprint(
+      state, "observability", identifier, path, "application-owned",
+      project.ejectedAreas.includes(path) && state.ejections.includes(path),
+    ),
     retained,
     current,
   }));
@@ -318,7 +323,7 @@ export function createVerifiedProjectSnapshot(
   const hasInstalledFoundation = stateValue.installedCapabilities.some(({ identifier }) => identifier === "app-foundation");
   const healthDelivery = hasInstalledFoundation ? installedHealthDeliveryView(stateValue) : "current";
   if (healthDelivery === undefined) return invalidProjectSnapshot();
-  const observabilityTransport = installedObservabilityTransportView(stateValue);
+  const observabilityTransport = installedObservabilityTransportView(projectValue, stateValue);
   if (observabilityTransport === undefined) return invalidProjectSnapshot();
   const renderingContext = withInstalledChoices(
     context, consentView === "session", usesRetainedDependencies(lockfileVersion), healthDelivery === "retained",

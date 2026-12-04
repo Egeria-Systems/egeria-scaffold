@@ -7088,8 +7088,16 @@ test("environment observability selects fresh transport and replays an intact in
     assert.deepEqual(paths.map(path => indexFiles(retained.files).get(path)), earlier);
     const state = renderingState(core, retained);
     const project = { ...retained.project, ejectedAreas: [reporter] };
-    const installed = assertSuccess(createVerifiedProjectSnapshot(project, { ...state, ejections: [reporter] }));
+    const ejected = {
+      ...state,
+      ejections: [reporter],
+      managedSurfaces: state.managedSurfaces.map(surface =>
+        surface.path === reporter ? { ...surface, ownership: "ejected" } : surface),
+    };
+    const installed = assertSuccess(createVerifiedProjectSnapshot(project, ejected));
     assert.equal(installed.renderingContext.retainObservabilityTransport, true);
+    assert.equal(createVerifiedProjectSnapshot(retained.project, ejected).ok, false);
+    assert.equal(createVerifiedProjectSnapshot(project, { ...ejected, ejections: [] }).ok, false);
     const neighbor = createCapabilityChangeRenderingContext(installed.renderingContext, {
       applicationPersistence: false, retainAppFoundation: profile === "app", preserveInstalledAnalyticsConsent: false,
     });

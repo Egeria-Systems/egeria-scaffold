@@ -249,14 +249,11 @@ export function createObservabilityStagingWorker({ origin, revision, accountId, 
     return version;
   };
   const requireLatestVersion = async (versionId) => {
-    const result = await api(`${endpoint}/versions?page=1&per_page=100`);
-    const versions = result?.items;
-    if (!Array.isArray(versions) || versions.length === 0 || versions.length >= 100 ||
-        versions.some(version => !uuidPattern.test(version?.id ?? "") ||
-          !Number.isSafeInteger(version.number) || version.number < 1) ||
-        new Set(versions.map(({ number }) => number)).size !== versions.length) throw stagingError("WORKER_INVALID");
-    const [latest] = versions.toSorted((left, right) => right.number - left.number);
-    if (latest.id !== versionId) throw stagingError("WORKER_INVALID");
+    // Cloudflare lists the newest version first.
+    const versions = (await api(`${endpoint}/versions?page=1&per_page=1`))?.items;
+    const latest = Array.isArray(versions) && versions.length === 1 ? versions[0] : undefined;
+    if (!uuidPattern.test(latest?.id ?? "") || latest.id !== versionId ||
+        !Number.isSafeInteger(latest.number) || latest.number < 1) throw stagingError("WORKER_INVALID");
   };
   const recordReplacement = async (previous, versionId, names) => {
     const worker = await readWorker();
