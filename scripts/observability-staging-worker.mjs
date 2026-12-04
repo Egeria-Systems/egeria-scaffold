@@ -267,14 +267,14 @@ async function readBoundedFile(path, maximum) {
 async function runCommand([command, ...rest], env) {
   if (rest.length !== 0 || env.GITHUB_REPOSITORY !== repository || env.GITHUB_REF !== "refs/heads/main" ||
       env.GITHUB_EVENT_NAME !== "workflow_dispatch" || env.GITHUB_RUN_ATTEMPT !== "1" || env.GITHUB_SHA !== env.EXPECTED_REVISION ||
-      !isAbsolute(env.RUNNER_TEMP ?? "")) throw stagingError("INPUT_INVALID");
+      !runIdPattern.test(env.GITHUB_RUN_ID ?? "") || !isAbsolute(env.RUNNER_TEMP ?? "")) throw stagingError("INPUT_INVALID");
   const directory = join(env.RUNNER_TEMP, "observability-staging");
   const read = async (name) => JSON.parse(await readBoundedFile(join(directory, name), maxReceiptBytes));
   const write = (name, value) => writeFile(join(directory, name), `${JSON.stringify(value)}\n`, { mode: 0o600, flag: "wx" });
+  const cleanupTag = `observability-cleanup-${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}`;
   const worker = createObservabilityStagingWorker({
     origin: env.DEPLOY_URL, revision: env.GITHUB_SHA, accountId: env.CLOUDFLARE_ACCOUNT_ID,
-    deploymentToken: env.CLOUDFLARE_DEPLOY_API_TOKEN,
-    cleanupTag: `observability-cleanup-${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}`,
+    deploymentToken: env.CLOUDFLARE_DEPLOY_API_TOKEN, cleanupTag,
   });
   const { hostname } = requireObservabilityStagingOrigin(env.DEPLOY_URL);
   switch (command) {
@@ -290,7 +290,12 @@ async function runCommand([command, ...rest], env) {
     case "verify-closed": await worker.preflight(await read("predecessor.json")); break;
     case "record": {
       const versionId = readObservabilityDeployVersion(await readBoundedFile(join(directory, "deploy.log"), 131072));
-      await write("worker-identity.json", await worker.record(await read("predecessor.json"), versionId));
+      const predecessor = requireObservabilityStagingIdentity(await read("predecessor.json"), hostname);
+      if (versionId === predecessor.worker.versionId) throw stagingError("WORKER_INVALID");
+      await write("deployed-version.json", {
+        runId: env.GITHUB_RUN_ID, headSha: env.GITHUB_SHA, hostname, worker: workerName, versionId, predecessor,
+      });
+      await write("worker-identity.json", await worker.record(predecessor, versionId));
       break;
     }
     case "open": await worker.open(await read("worker-identity.json")); break;
@@ -301,6 +306,10 @@ async function runCommand([command, ...rest], env) {
       const previous = await readObservabilityExerciseIdentity({
         exerciseRunId: env.OBSERVABILITY_EXERCISE_RUN_ID, hostname,
       }, readGitHubEvidence(env.GITHUB_TOKEN, directory));
+      await write("cleanup-attempt.json", {
+        runId: env.GITHUB_RUN_ID, headSha: env.GITHUB_SHA,
+        exerciseRunId: env.OBSERVABILITY_EXERCISE_RUN_ID, previous, cleanupTag,
+      });
       const retained = await worker.cleanup(previous);
       await write("cleanup-identity.json", {
         exerciseRunId: env.OBSERVABILITY_EXERCISE_RUN_ID, previous, retained,

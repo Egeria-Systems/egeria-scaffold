@@ -1769,6 +1769,7 @@ test("the prepared workflow is manual, exact-revision, protected, single-attempt
   assert.equal(job.env.CLOUDFLARE_ENV, "staging");
   assert.equal(job.env.BUILD_SOURCE_REVISION, "${{ github.sha }}");
   assert.equal(job.env.EXPECTED_REVISION, "${{ inputs.expected_revision }}");
+  assert.equal(Object.hasOwn(job.env, "CERTIFICATION_ROOT"), false);
   assert.equal("continue-on-error" in job || "strategy" in job, false);
 
   const steps = new Map(job.steps.map((step, index) => [step.name, { ...step, index }]));
@@ -1794,7 +1795,13 @@ test("the prepared workflow is manual, exact-revision, protected, single-attempt
     assert.equal(isPinnedGitHubActionReference(uses, uses.split("@")[0]), true);
   }
   assert.match(steps.get("Verify approved revision and subject").run, /node scripts\/verify-approved-revision\.mjs/u);
+  assert.doesNotMatch(steps.get("Install and build trusted source").run, /check:capability-certification/u);
+  assert.equal(steps.get("Check capability certification").if, "inputs.mode == 'exercise'");
+  assert.match(steps.get("Check capability certification").run, /pnpm run check:capability-certification/u);
   assert.match(steps.get("Verify fresh local scaffold").run, /certify-observability-error-diagnostics\.mjs --revision "\$GITHUB_SHA"/u);
+  const createCandidate = steps.get("Create deployment candidate");
+  assert.match(createCandidate.run, /CERTIFICATION_ROOT="\$RUNNER_TEMP\/observability-error-diagnostics-certification\/project"/u);
+  assert.match(createCandidate.run, /printf 'CERTIFICATION_ROOT=%s\\n' "\$CERTIFICATION_ROOT" >> "\$GITHUB_ENV"/u);
   assert.match(steps.get("Verify deployment candidate before certification fixtures").run, /verifyGeneratedProject[\s\S]+requireAppRuntimeEvidence\(runtime/u);
   assert.match(steps.get("Add certification fixtures").run, /overlayObservabilityDiagnosticsFixtures/u);
   const prepare = steps.get("Prepare deployment candidate").run;
@@ -1802,7 +1809,7 @@ test("the prepared workflow is manual, exact-revision, protected, single-attempt
   assert.match(prepare, /check:prepared-artifact verify staging[\s\S]+playwright\.preview\.config\.ts[\s\S]+check:prepared-artifact verify staging/u);
 
   const exerciseOrder = [
-    "Validate trusted request", "Verify fresh local scaffold", "Add certification fixtures",
+    "Validate trusted request", "Check capability certification", "Verify fresh local scaffold", "Add certification fixtures",
     "Prepare deployment candidate", "Verify retained analytics Worker", "Deploy certification Worker",
     "Upload deployed Worker identity", "Open protected Worker route", "Wait for deployed diagnostics readiness",
     "Exercise deployed server diagnostics", "Test deployed browser diagnostics",
@@ -1825,6 +1832,14 @@ test("the prepared workflow is manual, exact-revision, protected, single-attempt
   assert.equal(steps.get("Upload deployed Worker identity").with.name, "observability-staging-worker-identity");
   assert.equal(steps.get("Upload deployed Worker identity").with["retention-days"], 90);
   assert.equal(steps.get("Upload cleanup identity").with["retention-days"], 90);
+  const recoveryUpload = steps.get("Upload staging recovery evidence");
+  assert.match(recoveryUpload.if, /failure\(\) \|\| cancelled\(\)/u);
+  assert.ok(recoveryUpload.index > steps.get("Upload cleanup identity").index);
+  assert.deepEqual(recoveryUpload.with.path.trim().split("\n"), [
+    "${{ runner.temp }}/observability-staging/deployed-version.json",
+    "${{ runner.temp }}/observability-staging/cleanup-attempt.json",
+  ]);
+  assert.equal(recoveryUpload.with["if-no-files-found"], "ignore");
   assert.equal(steps.get("Upload certification receipts").with["retention-days"], 7);
   assert.match(steps.get("Upload certification receipts").with.path, /observability-error-diagnostics-readiness-receipt\.json/u);
   assert.doesNotMatch(steps.get("Upload certification receipts").with.path, /provider-secrets|cloudflare-deployments|raw|log|trace|screenshot|video/iu);

@@ -51,7 +51,6 @@ jobs:
       NEXT_PUBLIC_SITE_URL: ${{ vars.DEPLOY_URL }}
       BUILD_SOURCE_REVISION: ${{ github.sha }}
       EXPECTED_REVISION: ${{ inputs.expected_revision }}
-      CERTIFICATION_ROOT: ${{ runner.temp }}/observability-error-diagnostics-certification/project
     steps:
       - name: Validate trusted request
         env:
@@ -111,7 +110,10 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm run build:builder
-          pnpm run check:capability-certification
+
+      - name: Check capability certification
+        if: inputs.mode == 'exercise'
+        run: pnpm run check:capability-certification
 
       - name: Verify fresh local scaffold
         if: inputs.mode == 'exercise'
@@ -124,6 +126,8 @@ jobs:
       - name: Create deployment candidate
         if: inputs.mode == 'exercise'
         run: |
+          CERTIFICATION_ROOT="$RUNNER_TEMP/observability-error-diagnostics-certification/project"
+          printf 'CERTIFICATION_ROOT=%s\n' "$CERTIFICATION_ROOT" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/observability-error-diagnostics-certification"
           node apps/cli/dist/index.js create --profile app --name acme-app --display-name "Acme App" --directory "$CERTIFICATION_ROOT"
 
@@ -378,4 +382,15 @@ jobs:
           name: observability-staging-cleanup-identity
           path: ${{ runner.temp }}/observability-staging/cleanup-identity.json
           if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload staging recovery evidence
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: observability-staging-recovery-evidence
+          path: |
+            ${{ runner.temp }}/observability-staging/deployed-version.json
+            ${{ runner.temp }}/observability-staging/cleanup-attempt.json
+          if-no-files-found: ignore
           retention-days: 90

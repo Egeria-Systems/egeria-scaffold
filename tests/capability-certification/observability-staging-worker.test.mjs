@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import {
   createObservabilityStagingWorker,
   readAnalyticsPredecessor,
@@ -184,6 +190,46 @@ test("deployment record requires the exact freshly uploaded version and both tem
   await assert.rejects(makeCloudflare({ worker: pilotWorker, secrets: [betterStackSecrets[0]] }).create().record(previous, pilotWorker.versionId), workerError);
   await assert.rejects(makeCloudflare({ worker: pilotWorker, route: { enabled: true }, secrets: betterStackSecrets }).create().record(previous, pilotWorker.versionId), workerError);
   assert.deepEqual(valid.writes, []);
+});
+
+test("failed control-plane readback retains only the reported deployment version for recovery", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "observability-version-recovery-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const directory = join(root, "observability-staging");
+  await mkdir(directory);
+  const previous = identity(predecessorRevision, predecessorWorker);
+  await writeFile(join(directory, "predecessor.json"), JSON.stringify(previous));
+  await writeFile(join(directory, "deploy.log"), `Private output\nCurrent Version ID: ${pilotWorker.versionId}\n`);
+  const runner = fileURLToPath(new URL("../../scripts/observability-staging-worker.mjs", import.meta.url));
+  const disableNetwork = "data:text/javascript," + encodeURIComponent("globalThis.fetch = async () => new Response(null, { status: 503 });");
+  await assert.rejects(
+    promisify(execFile)(process.execPath, ["--import", disableNetwork, runner, "record"], {
+      env: {
+        GITHUB_REPOSITORY: "Egeria-Systems/egeria-scaffold",
+        GITHUB_REF: "refs/heads/main",
+        GITHUB_EVENT_NAME: "workflow_dispatch",
+        GITHUB_RUN_ID: "201",
+        GITHUB_RUN_ATTEMPT: "1",
+        GITHUB_SHA: revision,
+        EXPECTED_REVISION: revision,
+        RUNNER_TEMP: root,
+        DEPLOY_URL: origin,
+        CLOUDFLARE_ACCOUNT_ID: "c".repeat(32),
+        CLOUDFLARE_DEPLOY_API_TOKEN: "synthetic-api-token",
+      },
+      timeout: 5000,
+    }),
+    { code: 1, stderr: "OBSERVABILITY_STAGING_WORKER_INVALID\n" },
+  );
+  assert.deepEqual(JSON.parse(await readFile(join(directory, "deployed-version.json"), "utf8")), {
+    runId: "201",
+    headSha: revision,
+    hostname,
+    worker: workerName,
+    versionId: pilotWorker.versionId,
+    predecessor: previous,
+  });
+  await assert.rejects(readFile(join(directory, "worker-identity.json")), { code: "ENOENT" });
 });
 
 test("opening rejects an unknown version and the known version can close after an ambiguous response", async () => {
