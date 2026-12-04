@@ -1265,6 +1265,11 @@ function createChildEnvironment(support) {
   });
 }
 
+async function deriveBuilderPnpmEnvironment(executable) {
+  const { derivePnpmToolEnvironment } = await import("../packages/builder-core/dist/generation/verify-generated-project.js");
+  return derivePnpmToolEnvironment(executable);
+}
+
 export function syntheticApplicationEnvironment(selected, settings, target, siteOrigin) {
   const environment = {
     APPLICATION_ENVIRONMENT: target, NEXT_PUBLIC_SITE_URL: siteOrigin,
@@ -2167,8 +2172,13 @@ async function verifySourcesWithAdapters(
       } catch {
         fail("VERIFICATION_SETUP_FAILED");
       }
+      // The packed consumer already builds the builder module used for tool discovery.
+      const toolEnvironment = source.contract.identifier === "app-provider-boundaries"
+        ? await deriveBuilderPnpmEnvironment("pnpm")
+        : {};
       const environment = {
         ...createChildEnvironment(support),
+        ...toolEnvironment,
         ...syntheticApplicationEnvironment(source.contract.expectedCapabilities,
           source.contract.expectedCapabilitySettings, "development", "http://localhost:3000"),
       };
@@ -2604,8 +2614,7 @@ export async function verifyApplicationEnvironmentProjectForTesting(root, adapte
     (adapters.captureVisualArtifacts !== undefined && typeof adapters.captureVisualArtifacts !== "function") ||
     (adapters.openPreviewReport !== undefined && typeof adapters.openPreviewReport !== "function")) fail("VERIFICATION_SETUP_FAILED");
   const core = await import("../packages/builder-core/dist/index.js");
-  const { derivePnpmToolEnvironment } = await import("../packages/builder-core/dist/generation/verify-generated-project.js");
-  const toolEnvironment = await (adapters.derivePnpmToolEnvironment ?? derivePnpmToolEnvironment)("pnpm");
+  const toolEnvironment = await (adapters.derivePnpmToolEnvironment ?? deriveBuilderPnpmEnvironment)("pnpm");
   const fixedRoot = resolve(root);
   const sourceBefore = await snapshotTree(fixedRoot);
   const snapshot = await core.readVerifiedProjectSnapshot(core.createFileSystemRepositoryReader(fixedRoot));
