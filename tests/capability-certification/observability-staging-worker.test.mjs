@@ -9,8 +9,10 @@ import { promisify } from "node:util";
 import {
   createObservabilityStagingWorker,
   readAnalyticsPredecessor,
+  readObservabilityBaselinePredecessor,
   readObservabilityCleanupAttempt,
   readObservabilityCleanupPredecessor,
+  readObservabilityCleanupVersion,
   readObservabilityDeployVersion,
   readObservabilityExerciseIdentity,
   selectObservabilityStagingArtifact,
@@ -77,31 +79,43 @@ function makeEvidence({ cleanup = {}, exercise = {}, artifact, workerIdentity } 
 
 function makeCloudflare({
   worker = predecessorWorker, route = {}, secrets = [],
-  failOpen = false, keepRouteOpen = false, unreconciledCleanup = false,
+  failOpen = false, keepRouteOpen = false,
   split = false, splitAfterCleanup = false, omitCleanupTag = false,
+  latestWorker = worker, reportedVersionId = retainedWorker.versionId,
+  remainingBinding = false, differentDeploymentReadback = false, uploadSucceeded = true,
 } = {}) {
   const writes = [];
   const routeState = { enabled: false, previews_enabled: false, ...route };
   const json = (result) => Response.json({ success: true, result });
   let activeWorker = worker;
+  let latest = latestWorker;
   let activeSecrets = secrets;
+  const cleanup = {
+    async createCleanVersion(removals, tag) {
+      writes.push(["upload", removals, tag]);
+      latest = retainedWorker;
+      return { versionId: reportedVersionId, uploadSucceeded };
+    },
+    async recordCleanVersion(versionId) {
+      writes.push(["recovery", versionId]);
+    },
+  };
   const controlPlaneFetch = async (rawUrl, options) => {
     const url = new URL(rawUrl);
     assert.equal(url.origin, "https://api.cloudflare.com");
     assert.equal(options.redirect, "error");
     const tail = url.pathname.split("/").at(-1);
-    if (options.method === "PATCH") {
-      assert.equal(tail, "secrets-bulk");
-      writes.push(["secrets", JSON.parse(options.body)]);
-      if (!unreconciledCleanup) {
-        activeSecrets = [];
-        activeWorker = retainedWorker;
-      }
-      return json({});
-    }
     if (options.method === "POST") {
-      assert.equal(tail, "subdomain");
       const body = JSON.parse(options.body);
+      if (tail === "deployments") {
+        writes.push(["activate", body]);
+        activeSecrets = [];
+        activeWorker = differentDeploymentReadback
+          ? { ...retainedWorker, deploymentId: predecessorWorker.deploymentId }
+          : retainedWorker;
+        return json({ id: retainedWorker.deploymentId, ...body });
+      }
+      assert.equal(tail, "subdomain");
       writes.push(["route", body]);
       if (body.enabled || !keepRouteOpen) Object.assign(routeState, body);
       return failOpen && body.enabled ? new Response(null, { status: 503 }) : json({});
@@ -110,17 +124,32 @@ function makeCloudflare({
     if (tail === "subdomain") return json(routeState);
     if (tail === "secrets") return json(activeSecrets.map((name) => ({ name, type: "secret_text" })));
     if (tail === "deployments") {
-      const splitDeployment = split || (splitAfterCleanup && activeWorker === retainedWorker);
+      const splitDeployment = split || (splitAfterCleanup && activeWorker.versionId === retainedWorker.versionId);
       const versions = [{ version_id: activeWorker.versionId, percentage: splitDeployment ? 50 : 100 }];
       if (splitDeployment) versions.push({ version_id: pilotWorker.versionId, percentage: 50 });
       return json([{ id: activeWorker.deploymentId, created_on: "2026-12-03T16:00:00Z", versions }]);
+    }
+    if (tail === "versions") {
+      assert.equal(url.searchParams.get("page"), "1");
+      assert.equal(url.searchParams.get("per_page"), "100");
+      return json({ items: [
+        { id: latest.versionId, number: 5 },
+        ...(latest.versionId === worker.versionId ? [] : [{ id: worker.versionId, number: 4 }]),
+      ] });
     }
     if (url.pathname.includes("/versions/")) {
       if (url.pathname.includes("/workers/scripts/")) {
         return json({ id: activeWorker.versionId, metadata: { source: "api" } });
       }
-      assert.ok(url.pathname.endsWith(`/workers/workers/${workerName}/versions/${activeWorker.versionId}`));
-      return json({ id: activeWorker.versionId, annotations: omitCleanupTag ? {} : { "workers/tag": cleanupTag } });
+      assert.ok(url.pathname.endsWith(`/workers/workers/${workerName}/versions/${latest.versionId}`));
+      return json({
+        id: latest.versionId,
+        annotations: omitCleanupTag ? {} : { "workers/tag": cleanupTag },
+        bindings: [
+          { name: "APPLICATION_ENVIRONMENT", type: "plain_text" },
+          ...(remainingBinding ? [{ name: betterStackSecrets[0], type: "secret_text" }] : []),
+        ],
+      });
     }
     assert.equal(tail, workerName);
     return new Response(null, { status: 200 });
@@ -128,7 +157,7 @@ function makeCloudflare({
   const create = (requestedOrigin = origin) => createObservabilityStagingWorker({
     origin: requestedOrigin, revision, accountId: "c".repeat(32), deploymentToken: "synthetic-api-token", cleanupTag, controlPlaneFetch,
   });
-  return { create, writes, routeState };
+  return { create, cleanup, writes, routeState };
 }
 
 test("staging reuse binds two successful analytics runs and their recorded retained Worker", async () => {
@@ -193,6 +222,64 @@ function makeRecoveryEvidence({ attempt = {}, receipt = {}, run = {} } = {}) {
     },
   };
 }
+
+test("baseline admission pins the operator-confirmed parked version and its current deployment", async () => {
+  const original = identity(predecessorRevision, pilotWorker);
+  const parked = makeCloudflare({ worker: retainedWorker });
+  const { pinBaseline, verifyParked } = parked.create();
+  assert.deepEqual(await pinBaseline(original, retainedWorker.versionId), retainedWorker);
+  await verifyParked(retainedWorker);
+  await assert.rejects(verifyParked({ ...retainedWorker, deploymentId: predecessorWorker.deploymentId }), workerError);
+  await assert.rejects(pinBaseline(original, predecessorWorker.versionId), workerError);
+  for (const problem of [{ route: { previews_enabled: true } }, { route: { enabled: true } }, { split: true }, { secrets: betterStackSecrets }]) {
+    const provider = makeCloudflare({ worker: retainedWorker, ...problem });
+    await assert.rejects(provider.create().pinBaseline(original, retainedWorker.versionId), workerError);
+    assert.deepEqual(provider.writes, []);
+  }
+  await assert.rejects(makeCloudflare({ worker: pilotWorker }).create().pinBaseline(original, pilotWorker.versionId), workerError);
+  assert.deepEqual(parked.writes, []);
+});
+
+test("baseline readback requires a new closed deployment without Worker secrets", async () => {
+  const provider = makeCloudflare({ worker: retainedWorker });
+  assert.deepEqual(await provider.create().recordBaseline(predecessorWorker, retainedWorker.versionId), identity(revision, retainedWorker));
+  await assert.rejects(provider.create().recordBaseline(retainedWorker, retainedWorker.versionId), workerError);
+  await assert.rejects(provider.create().recordBaseline(predecessorWorker, pilotWorker.versionId), workerError);
+  await assert.rejects(makeCloudflare({ worker: retainedWorker, secrets: betterStackSecrets }).create().recordBaseline(predecessorWorker, retainedWorker.versionId), workerError);
+  assert.deepEqual(provider.writes, []);
+});
+
+test("a new exercise requires the unique closed baseline identity on an eligible run", async () => {
+  const request = { baselineRunId: "204", hostname };
+  const run = {
+    id: 204, path: observabilityWorkflow, event: "workflow_dispatch", run_attempt: 1,
+    head_branch: "main", status: "completed", conclusion: "success", head_sha: revision,
+  };
+  const receipt = {
+    runId: "204", exerciseRunId: "201", cleanupRunId: "202",
+    previous: predecessorWorker, retained: identity(revision, retainedWorker),
+    workersDevEnabled: false, previewsEnabled: false, temporarySecretsPresent: false,
+  };
+  const evidence = (runOverrides = {}, receiptOverrides = {}) => ({
+    readRun: async () => ({ ...run, ...runOverrides }),
+    requireAncestor: async head => head === revision,
+    async readArtifact(source, name, member) {
+      assert.equal(source.id, 204);
+      assert.equal(name, "observability-staging-baseline-identity");
+      assert.equal(member, "baseline-identity.json");
+      return { ...receipt, ...receiptOverrides };
+    },
+  });
+  assert.deepEqual(await readObservabilityBaselinePredecessor(request, evidence()), receipt.retained);
+  for (const overrides of [{ conclusion: "failure" }, { run_attempt: 2 }, { head_sha: predecessorRevision }]) {
+    await assert.rejects(readObservabilityBaselinePredecessor(request, evidence(overrides)), predecessorError);
+  }
+  for (const overrides of [
+    { runId: "205" }, { exerciseRunId: "202" }, { cleanupRunId: "204" },
+    { workersDevEnabled: true }, { previewsEnabled: true }, { temporarySecretsPresent: true },
+    { previous: retainedWorker }, { retained: identity(predecessorRevision, retainedWorker) },
+  ]) await assert.rejects(readObservabilityBaselinePredecessor(request, evidence({}, overrides)), predecessorError);
+});
 
 test("cleanup reconciliation requires the exact failed attempt and its original exercise", async () => {
   const input = { cleanupRunId: "202", exerciseRunId: "201", hostname };
@@ -340,6 +427,33 @@ test("failed control-plane readback retains only the reported deployment version
   await assert.rejects(readFile(join(directory, "worker-identity.json")), { code: "ENOENT" });
 });
 
+test("ambiguous baseline upload saves the reported version without issuing a baseline identity", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "observability-baseline-recovery-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const directory = join(root, "observability-staging");
+  await mkdir(directory);
+  await writeFile(join(directory, "baseline-predecessor.json"), JSON.stringify({
+    cleanupRunId: "202", exerciseRunId: "201", previous: predecessorWorker,
+  }));
+  await writeFile(join(directory, "deploy.log"), `Current Version ID: ${retainedWorker.versionId}\n`);
+  const runner = fileURLToPath(new URL("../../scripts/observability-staging-worker.mjs", import.meta.url));
+  const forbidNetwork = "data:text/javascript," + encodeURIComponent("globalThis.fetch = async () => process.exit(7);");
+  await promisify(execFile)(process.execPath, ["--import", forbidNetwork, runner, "record-baseline-upload"], {
+    env: {
+      GITHUB_REPOSITORY: "Egeria-Systems/egeria-scaffold", GITHUB_REF: "refs/heads/main",
+      GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_RUN_ID: "204", GITHUB_RUN_ATTEMPT: "1",
+      GITHUB_SHA: revision, EXPECTED_REVISION: revision, RUNNER_TEMP: root, DEPLOY_URL: origin,
+      CLOUDFLARE_ACCOUNT_ID: "c".repeat(32), CLOUDFLARE_DEPLOY_API_TOKEN: "synthetic-api-token",
+    },
+    timeout: 5000,
+  });
+  assert.deepEqual(JSON.parse(await readFile(join(directory, "deployed-version.json"), "utf8")), {
+    runId: "204", headSha: revision, hostname, worker: workerName, versionId: retainedWorker.versionId,
+    predecessor: predecessorWorker,
+  });
+  await assert.rejects(readFile(join(directory, "baseline-identity.json")), { code: "ENOENT" });
+});
+
 test("opening rejects an unknown version and the known version can close after an ambiguous response", async () => {
   const recorded = identity(revision, pilotWorker);
   const provider = makeCloudflare({ worker: pilotWorker, secrets: betterStackSecrets, failOpen: true });
@@ -356,21 +470,39 @@ test("opening rejects an unknown version and the known version can close after a
 test("cleanup closes before removing only the two Better Stack bindings and verifies its own active version", async () => {
   const recorded = identity(revision, pilotWorker);
   const provider = makeCloudflare({ worker: pilotWorker, route: { enabled: true }, secrets: betterStackSecrets });
-  assert.deepEqual(await provider.create().cleanup(recorded), identity(revision, retainedWorker));
-  assert.deepEqual(provider.writes, [["route", { enabled: false, previews_enabled: false }], ["secrets", { secrets: {
+  assert.deepEqual(await provider.create().cleanup(recorded, provider.cleanup), identity(revision, retainedWorker));
+  assert.deepEqual(provider.writes, [["route", { enabled: false, previews_enabled: false }], ["upload", {
     BETTER_STACK_INGESTING_HOST: null, BETTER_STACK_SOURCE_TOKEN: null,
-  }, version_tags: { "workers/tag": cleanupTag } }]]);
-  for (const problem of [{ omitCleanupTag: true }, { unreconciledCleanup: true }, { splitAfterCleanup: true }]) {
+  }, cleanupTag], ["recovery", retainedWorker.versionId], ["activate", {
+    strategy: "percentage", versions: [{ version_id: retainedWorker.versionId, percentage: 100 }],
+  }]]);
+  for (const problem of [{ omitCleanupTag: true }, { remainingBinding: true }, { uploadSucceeded: false }, { reportedVersionId: predecessorWorker.versionId }]) {
     const incomplete = makeCloudflare({ worker: pilotWorker, secrets: betterStackSecrets, ...problem });
-    await assert.rejects(incomplete.create().cleanup(recorded), problem.omitCleanupTag ? cleanupTagError : workerError);
+    await assert.rejects(incomplete.create().cleanup(recorded, incomplete.cleanup), problem.omitCleanupTag ? cleanupTagError : workerError);
     assert.equal(incomplete.routeState.enabled, false);
-    assert.deepEqual(incomplete.writes.map(([kind]) => kind), ["route", "secrets"]);
+    assert.deepEqual(incomplete.writes.map(([kind]) => kind), ["route", "upload", "recovery"]);
+  }
+  for (const problem of [{ splitAfterCleanup: true }, { differentDeploymentReadback: true }]) {
+    const incomplete = makeCloudflare({ worker: pilotWorker, secrets: betterStackSecrets, ...problem });
+    await assert.rejects(incomplete.create().cleanup(recorded, incomplete.cleanup), workerError);
+    assert.deepEqual(incomplete.writes.map(([kind]) => kind), ["route", "upload", "recovery", "activate"]);
   }
   const unclosed = makeCloudflare({ worker: pilotWorker, route: { enabled: true }, secrets: betterStackSecrets, keepRouteOpen: true });
-  await assert.rejects(unclosed.create().cleanup(recorded), workerError);
+  await assert.rejects(unclosed.create().cleanup(recorded, unclosed.cleanup), workerError);
   assert.equal(unclosed.routeState.enabled, true);
   assert.deepEqual(unclosed.writes, [["route", { enabled: false, previews_enabled: false }]]);
   const unrelated = makeCloudflare({ worker: pilotWorker, secrets: [...betterStackSecrets, "UNRELATED"] });
-  await assert.rejects(unrelated.create().cleanup(recorded), workerError);
+  await assert.rejects(unrelated.create().cleanup(recorded, unrelated.cleanup), workerError);
   assert.deepEqual(unrelated.writes, [["route", { enabled: false, previews_enabled: false }]]);
+  const stale = makeCloudflare({ worker: pilotWorker, latestWorker: retainedWorker, secrets: betterStackSecrets });
+  await assert.rejects(stale.create().cleanup(recorded, stale.cleanup), workerError);
+  assert.deepEqual(stale.writes, [["route", { enabled: false, previews_enabled: false }]]);
+});
+
+test("cleanup accepts only the exact version reported by Wrangler's two-removal upload", () => {
+  const line = `✨ Success! Created version ${retainedWorker.versionId} with 0 secrets created and 2 secrets deleted.\n`;
+  assert.equal(readObservabilityCleanupVersion(line), retainedWorker.versionId);
+  assert.throws(() => readObservabilityCleanupVersion(line + line), workerError);
+  assert.throws(() => readObservabilityCleanupVersion(line.replace("2 secrets", "1 secret")), workerError);
+  assert.throws(() => readObservabilityCleanupVersion(line.replace(retainedWorker.versionId, "unknown")), workerError);
 });

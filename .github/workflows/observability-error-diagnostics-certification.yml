@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Exercise, clean up, or reconcile protected staging
+        description: Baseline, exercise, cleanup, or reconciliation for protected staging
         required: true
         type: choice
-        options: [exercise, cleanup, reconcile]
+        options: [exercise, cleanup, reconcile, baseline]
       expected_revision:
         description: Exact main revision approved for this run
         required: true
@@ -21,15 +21,23 @@ on:
         required: false
         type: string
       exercise_run_id:
-        description: Exact observability exercise run ID for cleanup or reconciliation
+        description: Exact observability exercise run ID for baseline, cleanup, or reconciliation
         required: false
         type: string
       observability_cleanup_run_id:
-        description: Successful cleanup or reconciliation for exercise, or failed cleanup for reconciliation
+        description: Successful cleanup or reconciliation for exercise, or failed cleanup for baseline or reconciliation
         required: false
         type: string
       expected_cleaned_version:
         description: Exact active Worker version UUID for reconciliation
+        required: false
+        type: string
+      expected_parked_version:
+        description: Exact active Worker version UUID before creating a closed baseline
+        required: false
+        type: string
+      observability_baseline_run_id:
+        description: Successful closed observability baseline run ID for exercise
         required: false
         type: string
 
@@ -68,16 +76,22 @@ jobs:
           OBSERVABILITY_EXERCISE_RUN_ID: ${{ inputs.exercise_run_id }}
           OBSERVABILITY_CLEANUP_RUN_ID: ${{ inputs.observability_cleanup_run_id }}
           OBSERVABILITY_EXPECTED_CLEANED_VERSION: ${{ inputs.expected_cleaned_version }}
+          OBSERVABILITY_EXPECTED_PARKED_VERSION: ${{ inputs.expected_parked_version }}
+          OBSERVABILITY_BASELINE_RUN_ID: ${{ inputs.observability_baseline_run_id }}
         run: |
           test "$GITHUB_REPOSITORY" = "Egeria-Systems/egeria-scaffold"
           test "$GITHUB_REF" = "refs/heads/main"
           test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
           test "$GITHUB_RUN_ATTEMPT" = "1"
           run_id='^[1-9][0-9]{0,15}$'
+          version_id='^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
           case "$OBSERVABILITY_MODE" in
             exercise)
-              test -z "$OBSERVABILITY_EXERCISE_RUN_ID$OBSERVABILITY_EXPECTED_CLEANED_VERSION"
-              if test -n "$OBSERVABILITY_CLEANUP_RUN_ID"; then
+              test -z "$OBSERVABILITY_EXERCISE_RUN_ID$OBSERVABILITY_EXPECTED_CLEANED_VERSION$OBSERVABILITY_EXPECTED_PARKED_VERSION"
+              if test -n "$OBSERVABILITY_BASELINE_RUN_ID"; then
+                [[ "$OBSERVABILITY_BASELINE_RUN_ID" =~ $run_id ]] || exit 1
+                test -z "$OBSERVABILITY_CLEANUP_RUN_ID$ANALYTICS_EXERCISE_RUN_ID$ANALYTICS_CLEANUP_RUN_ID"
+              elif test -n "$OBSERVABILITY_CLEANUP_RUN_ID"; then
                 [[ "$OBSERVABILITY_CLEANUP_RUN_ID" =~ $run_id ]] || exit 1
                 test -z "$ANALYTICS_EXERCISE_RUN_ID$ANALYTICS_CLEANUP_RUN_ID"
               else
@@ -87,14 +101,19 @@ jobs:
               ;;
             cleanup)
               [[ "$OBSERVABILITY_EXERCISE_RUN_ID" =~ $run_id ]] || exit 1
-              test -z "$ANALYTICS_EXERCISE_RUN_ID$ANALYTICS_CLEANUP_RUN_ID$OBSERVABILITY_CLEANUP_RUN_ID$OBSERVABILITY_EXPECTED_CLEANED_VERSION"
+              test -z "$ANALYTICS_EXERCISE_RUN_ID$ANALYTICS_CLEANUP_RUN_ID$OBSERVABILITY_CLEANUP_RUN_ID$OBSERVABILITY_EXPECTED_CLEANED_VERSION$OBSERVABILITY_EXPECTED_PARKED_VERSION$OBSERVABILITY_BASELINE_RUN_ID"
               ;;
-            reconcile)
-              version_id='^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
+            baseline|reconcile)
               [[ "$OBSERVABILITY_EXERCISE_RUN_ID" =~ $run_id && "$OBSERVABILITY_CLEANUP_RUN_ID" =~ $run_id ]] || exit 1
-              [[ "$OBSERVABILITY_EXPECTED_CLEANED_VERSION" =~ $version_id ]] || exit 1
               test "$OBSERVABILITY_EXERCISE_RUN_ID" != "$OBSERVABILITY_CLEANUP_RUN_ID"
-              test -z "$ANALYTICS_EXERCISE_RUN_ID$ANALYTICS_CLEANUP_RUN_ID"
+              test -z "$ANALYTICS_EXERCISE_RUN_ID$ANALYTICS_CLEANUP_RUN_ID$OBSERVABILITY_BASELINE_RUN_ID"
+              if test "$OBSERVABILITY_MODE" = "baseline"; then
+                [[ "$OBSERVABILITY_EXPECTED_PARKED_VERSION" =~ $version_id ]] || exit 1
+                test -z "$OBSERVABILITY_EXPECTED_CLEANED_VERSION"
+              else
+                [[ "$OBSERVABILITY_EXPECTED_CLEANED_VERSION" =~ $version_id ]] || exit 1
+                test -z "$OBSERVABILITY_EXPECTED_PARKED_VERSION"
+              fi
               ;;
             *) exit 1 ;;
           esac
@@ -146,12 +165,18 @@ jobs:
           test "$(wc -c < "$RUNNER_TEMP/observability-error-diagnostics-local-receipt.json")" -le 32768
 
       - name: Create deployment candidate
-        if: inputs.mode == 'exercise'
+        if: inputs.mode != 'reconcile'
+        env:
+          OBSERVABILITY_MODE: ${{ inputs.mode }}
         run: |
           CERTIFICATION_ROOT="$RUNNER_TEMP/observability-error-diagnostics-certification/project"
           printf 'CERTIFICATION_ROOT=%s\n' "$CERTIFICATION_ROOT" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/observability-error-diagnostics-certification"
-          node apps/cli/dist/index.js create --profile app --name acme-app --display-name "Acme App" --directory "$CERTIFICATION_ROOT"
+          if test "$OBSERVABILITY_MODE" = "cleanup"; then
+            cp -R fixtures/generated/app-0.3.0-next-16.4.5 "$CERTIFICATION_ROOT"
+          else
+            node apps/cli/dist/index.js create --profile app --name acme-app --display-name "Acme App" --directory "$CERTIFICATION_ROOT"
+          fi
 
       - name: Verify deployment candidate before certification fixtures
         if: inputs.mode == 'exercise'
@@ -192,6 +217,10 @@ jobs:
             import { overlayObservabilityDiagnosticsFixtures } from "./scripts/certify-observability-error-diagnostics.mjs";
             await overlayObservabilityDiagnosticsFixtures(process.env.CERTIFICATION_ROOT, { hosted: true });
           '
+
+      - name: Pin deployment candidate revision
+        if: inputs.mode == 'exercise' || inputs.mode == 'baseline'
+        run: |
           git init -b main "$CERTIFICATION_ROOT"
           git -C "$CERTIFICATION_ROOT" config user.name "Observability Certification Workflow"
           git -C "$CERTIFICATION_ROOT" config user.email "observability-certification@example.com"
@@ -200,14 +229,21 @@ jobs:
           OBSERVABILITY_GENERATED_REVISION="$(git -C "$CERTIFICATION_ROOT" rev-parse HEAD)"
           printf 'OBSERVABILITY_GENERATED_REVISION=%s\n' "$OBSERVABILITY_GENERATED_REVISION" >> "$GITHUB_ENV"
 
+      - name: Install deployment candidate
+        if: inputs.mode != 'reconcile'
+        run: pnpm --dir "$CERTIFICATION_ROOT" install --frozen-lockfile
+
       - name: Prepare deployment candidate
-        if: inputs.mode == 'exercise'
+        if: inputs.mode == 'exercise' || inputs.mode == 'baseline'
         run: |
-          pnpm --dir "$CERTIFICATION_ROOT" install --frozen-lockfile
           pnpm --dir "$CERTIFICATION_ROOT/apps/web" run check:environment:deployment
           pnpm --dir "$CERTIFICATION_ROOT" run build
           pnpm --dir "$CERTIFICATION_ROOT/apps/web" exec opennextjs-cloudflare build --skipNextBuild
           pnpm --dir "$CERTIFICATION_ROOT/apps/web" run check:prepared-artifact record staging "$EXPECTED_REVISION" --builder-generated="$OBSERVABILITY_GENERATED_REVISION"
+
+      - name: Test prepared certification candidate
+        if: inputs.mode == 'exercise'
+        run: |
           pnpm --dir "$CERTIFICATION_ROOT/apps/web" run test:integration:cloudflare
           node --input-type=module -e '
             import { readFileSync, writeFileSync } from "node:fs";
@@ -243,16 +279,55 @@ jobs:
           pnpm --dir "$CERTIFICATION_ROOT/apps/web" run check:prepared-artifact verify staging "$EXPECTED_REVISION" --builder-generated="$OBSERVABILITY_GENERATED_REVISION"
 
       - name: Verify retained staging Worker
-        if: inputs.mode == 'exercise'
+        if: inputs.mode == 'exercise' || inputs.mode == 'baseline'
         env:
           DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          OBSERVABILITY_MODE: ${{ inputs.mode }}
           ANALYTICS_EXERCISE_RUN_ID: ${{ inputs.analytics_exercise_run_id }}
           ANALYTICS_CLEANUP_RUN_ID: ${{ inputs.analytics_cleanup_run_id }}
+          OBSERVABILITY_EXERCISE_RUN_ID: ${{ inputs.exercise_run_id }}
           OBSERVABILITY_CLEANUP_RUN_ID: ${{ inputs.observability_cleanup_run_id }}
+          OBSERVABILITY_EXPECTED_PARKED_VERSION: ${{ inputs.expected_parked_version }}
+          OBSERVABILITY_BASELINE_RUN_ID: ${{ inputs.observability_baseline_run_id }}
           GITHUB_TOKEN: ${{ github.token }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_DEPLOY_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
-        run: node scripts/observability-staging-worker.mjs preflight
+        run: |
+          if test "$OBSERVABILITY_MODE" = "baseline"; then
+            node scripts/observability-staging-worker.mjs baseline-preflight
+          else
+            node scripts/observability-staging-worker.mjs preflight
+          fi
+
+      - name: Deploy closed baseline Worker
+        if: inputs.mode == 'baseline'
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_DEPLOY_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
+        run: |
+          umask 077
+          pnpm --dir "$CERTIFICATION_ROOT/apps/web" run check:prepared-artifact verify staging "$EXPECTED_REVISION" --builder-generated="$OBSERVABILITY_GENERATED_REVISION"
+          node scripts/observability-staging-worker.mjs verify-baseline-closed
+          DEPLOY_LOG="$RUNNER_TEMP/observability-staging/deploy.log"
+          trap 'rm -f "$DEPLOY_LOG"' EXIT
+          if ! CLOUDFLARE_API_TOKEN="$CLOUDFLARE_DEPLOY_API_TOKEN" NO_COLOR=1 FORCE_COLOR=0 \
+            pnpm --dir "$CERTIFICATION_ROOT/apps/web" exec opennextjs-cloudflare deploy --env staging --name integration-test-deploy \
+              -- --x-provision=false --x-auto-create=false > "$DEPLOY_LOG" 2>&1; then
+            node scripts/observability-staging-worker.mjs record-baseline-upload || true
+            printf '%s\n' 'Closed baseline deployment failed. Reconcile the retained Worker with both URL controls disabled.' >&2
+            exit 1
+          fi
+          node scripts/observability-staging-worker.mjs record-baseline
+
+      - name: Upload closed baseline identity
+        if: inputs.mode == 'baseline'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: observability-staging-baseline-identity
+          path: ${{ runner.temp }}/observability-staging/baseline-identity.json
+          if-no-files-found: error
+          retention-days: 90
 
       - name: Deploy certification Worker
         if: inputs.mode == 'exercise'
@@ -427,5 +502,14 @@ jobs:
           path: |
             ${{ runner.temp }}/observability-staging/deployed-version.json
             ${{ runner.temp }}/observability-staging/cleanup-attempt.json
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: Upload cleaned version recovery identity
+        if: inputs.mode == 'cleanup' && (failure() || cancelled())
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: observability-staging-cleaned-version-recovery
+          path: ${{ runner.temp }}/observability-staging/cleaned-version.json
           if-no-files-found: ignore
           retention-days: 90

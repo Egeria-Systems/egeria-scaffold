@@ -1724,6 +1724,28 @@ test("the Cloudflare deployment sanitizer requires the explicit current subject 
   );
 });
 
+test("protected baseline admission accepts only a parked version and its distinct failed cleanup and exercise runs", async () => {
+  const workflow = parseYaml(await readFile(workflowPath, "utf8"));
+  const admission = workflow.jobs["verify-and-deploy"].steps.find(({ name }) => name === "Validate trusted request");
+  const baseline = {
+    GITHUB_REPOSITORY: "Egeria-Systems/egeria-scaffold", GITHUB_REF: "refs/heads/main",
+    GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_RUN_ATTEMPT: "1", OBSERVABILITY_MODE: "baseline",
+    OBSERVABILITY_EXERCISE_RUN_ID: "56", OBSERVABILITY_CLEANUP_RUN_ID: "78",
+    OBSERVABILITY_EXPECTED_PARKED_VERSION: "11111111-1111-4111-8111-111111111111",
+  };
+  const run = (override = {}) => execFileAsync("/bin/bash", ["-e", "-c", admission.run], {
+    cwd: repositoryRoot, env: { ...baseline, ...override }, timeout: 2000,
+  });
+  await run();
+  for (const override of [
+    { OBSERVABILITY_EXERCISE_RUN_ID: "" }, { OBSERVABILITY_CLEANUP_RUN_ID: "56" },
+    { OBSERVABILITY_EXPECTED_PARKED_VERSION: "11111111" },
+    { OBSERVABILITY_EXPECTED_CLEANED_VERSION: baseline.OBSERVABILITY_EXPECTED_PARKED_VERSION },
+    { OBSERVABILITY_BASELINE_RUN_ID: "90" }, { ANALYTICS_CLEANUP_RUN_ID: "12" },
+    { GITHUB_RUN_ATTEMPT: "2" },
+  ]) await assert.rejects(run(override), { code: 1 });
+});
+
 test("the prepared workflow is manual, exact-revision, protected, single-attempt, bounded, pinned, and secret-isolated", async () => {
   const [source, providerTemplate, pageFixture, routeFixture, browserFixture] =
     await Promise.all([
@@ -1751,9 +1773,9 @@ test("the prepared workflow is manual, exact-revision, protected, single-attempt
   const inputs = workflow.on.workflow_dispatch.inputs;
   assert.deepEqual(Object.keys(inputs).sort(), [
     "analytics_cleanup_run_id", "analytics_exercise_run_id", "exercise_run_id", "expected_cleaned_version",
-    "expected_revision", "mode", "observability_cleanup_run_id",
+    "expected_parked_version", "expected_revision", "mode", "observability_baseline_run_id", "observability_cleanup_run_id",
   ]);
-  assert.deepEqual(inputs.mode.options, ["exercise", "cleanup", "reconcile"]);
+  assert.deepEqual(inputs.mode.options, ["exercise", "cleanup", "reconcile", "baseline"]);
   assert.equal(inputs.mode.required, true);
   assert.equal(inputs.expected_revision.required, true);
   assert.deepEqual(workflow.permissions, { actions: "read", contents: "read" });
@@ -1782,6 +1804,9 @@ test("the prepared workflow is manual, exact-revision, protected, single-attempt
   await runAdmission({ OBSERVABILITY_MODE: "exercise", ANALYTICS_EXERCISE_RUN_ID: "12", ANALYTICS_CLEANUP_RUN_ID: "34", OBSERVABILITY_EXERCISE_RUN_ID: "" });
   await runAdmission({ OBSERVABILITY_MODE: "cleanup", ANALYTICS_EXERCISE_RUN_ID: "", ANALYTICS_CLEANUP_RUN_ID: "", OBSERVABILITY_EXERCISE_RUN_ID: "56" });
   await runAdmission({ OBSERVABILITY_MODE: "exercise", OBSERVABILITY_CLEANUP_RUN_ID: "78" });
+  await runAdmission({ OBSERVABILITY_MODE: "exercise", OBSERVABILITY_BASELINE_RUN_ID: "90" });
+  await assert.rejects(runAdmission({ OBSERVABILITY_MODE: "exercise", OBSERVABILITY_BASELINE_RUN_ID: "90", OBSERVABILITY_CLEANUP_RUN_ID: "78" }), { code: 1 });
+  await assert.rejects(runAdmission({ OBSERVABILITY_MODE: "exercise", OBSERVABILITY_BASELINE_RUN_ID: "90", ANALYTICS_EXERCISE_RUN_ID: "12", ANALYTICS_CLEANUP_RUN_ID: "34" }), { code: 1 });
   const recoveryRequest = {
     OBSERVABILITY_MODE: "reconcile", OBSERVABILITY_EXERCISE_RUN_ID: "56", OBSERVABILITY_CLEANUP_RUN_ID: "78",
     OBSERVABILITY_EXPECTED_CLEANED_VERSION: "11111111-1111-4111-8111-111111111111",
@@ -1822,19 +1847,36 @@ test("the prepared workflow is manual, exact-revision, protected, single-attempt
   assert.match(steps.get("Verify deployment candidate before certification fixtures").run, /verifyGeneratedProject[\s\S]+requireAppRuntimeEvidence\(runtime/u);
   assert.match(steps.get("Add certification fixtures").run, /overlayObservabilityDiagnosticsFixtures/u);
   const prepare = steps.get("Prepare deployment candidate").run;
-  assert.match(prepare, /check:environment:deployment[\s\S]+check:prepared-artifact record staging[\s\S]+test:integration:cloudflare/u);
-  assert.match(prepare, /check:prepared-artifact verify staging[\s\S]+playwright\.preview\.config\.ts[\s\S]+check:prepared-artifact verify staging/u);
+  assert.match(prepare, /check:environment:deployment[\s\S]+check:prepared-artifact record staging/u);
+  const testPrepared = steps.get("Test prepared certification candidate");
+  assert.equal(testPrepared.if, "inputs.mode == 'exercise'");
+  assert.match(testPrepared.run, /test:integration:cloudflare[\s\S]+check:prepared-artifact verify staging[\s\S]+playwright\.preview\.config\.ts[\s\S]+check:prepared-artifact verify staging/u);
 
   const exerciseOrder = [
     "Validate trusted request", "Check capability certification", "Verify fresh local scaffold", "Add certification fixtures",
-    "Prepare deployment candidate", "Verify retained staging Worker", "Deploy certification Worker",
+    "Prepare deployment candidate", "Test prepared certification candidate", "Verify retained staging Worker", "Deploy certification Worker",
     "Upload deployed Worker identity", "Open protected Worker route", "Wait for deployed diagnostics readiness",
     "Exercise deployed server diagnostics", "Test deployed browser diagnostics",
     "Verify protected Worker after diagnostics", "Reconcile bounded certification matrix", "Upload certification receipts",
   ].map((name) => steps.get(name).index);
   assert.deepEqual(exerciseOrder, exerciseOrder.toSorted((left, right) => left - right));
-  assert.equal(steps.get("Verify retained staging Worker").if, "inputs.mode == 'exercise'");
-  assert.equal(steps.get("Verify retained staging Worker").env.OBSERVABILITY_CLEANUP_RUN_ID, "${{ inputs.observability_cleanup_run_id }}");
+  const retainedGuard = steps.get("Verify retained staging Worker");
+  assert.equal(retainedGuard.if, "inputs.mode == 'exercise' || inputs.mode == 'baseline'");
+  assert.equal(retainedGuard.env.OBSERVABILITY_CLEANUP_RUN_ID, "${{ inputs.observability_cleanup_run_id }}");
+  assert.equal(retainedGuard.env.OBSERVABILITY_BASELINE_RUN_ID, "${{ inputs.observability_baseline_run_id }}");
+  const baseline = steps.get("Deploy closed baseline Worker");
+  assert.equal(baseline.if, "inputs.mode == 'baseline'");
+  assert.match(baseline.run, /check:prepared-artifact verify staging[\s\S]+observability-staging-worker\.mjs verify-baseline-closed[\s\S]+opennextjs-cloudflare deploy --env staging --name integration-test-deploy[\s\S]+--x-provision=false --x-auto-create=false[\s\S]+observability-staging-worker\.mjs record-baseline/u);
+  assert.doesNotMatch(baseline.run, /--secrets-file|observability-staging-worker\.mjs open/u);
+  const baselineOrder = [
+    "Create deployment candidate", "Pin deployment candidate revision", "Install deployment candidate",
+    "Prepare deployment candidate", "Verify retained staging Worker", "Deploy closed baseline Worker",
+    "Upload closed baseline identity",
+  ].map(name => steps.get(name).index);
+  assert.deepEqual(baselineOrder, baselineOrder.toSorted((left, right) => left - right));
+  assert.equal(steps.get("Upload closed baseline identity").with.name, "observability-staging-baseline-identity");
+  assert.equal(steps.get("Upload closed baseline identity").with.path, "${{ runner.temp }}/observability-staging/baseline-identity.json");
+  assert.equal(steps.get("Upload closed baseline identity").with["retention-days"], 90);
   assert.equal(steps.get("Deploy certification Worker").if, "inputs.mode == 'exercise'");
   assert.equal(steps.get("Open protected Worker route").if, "inputs.mode == 'exercise'");
   assert.match(
@@ -1862,6 +1904,7 @@ test("the prepared workflow is manual, exact-revision, protected, single-attempt
     "${{ runner.temp }}/observability-staging/cleanup-attempt.json",
   ]);
   assert.equal(recoveryUpload.with["if-no-files-found"], "ignore");
+  assert.equal(steps.get("Upload cleaned version recovery identity").with.path, "${{ runner.temp }}/observability-staging/cleaned-version.json");
   assert.equal(steps.get("Upload certification receipts").with["retention-days"], 7);
   assert.match(steps.get("Upload certification receipts").with.path, /observability-error-diagnostics-readiness-receipt\.json/u);
   assert.doesNotMatch(steps.get("Upload certification receipts").with.path, /provider-secrets|cloudflare-deployments|raw|log|trace|screenshot|video/iu);
@@ -1870,6 +1913,7 @@ test("the prepared workflow is manual, exact-revision, protected, single-attempt
   const accessSecrets = ["CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET"];
   const secretSteps = {
     "Verify retained staging Worker": deploymentSecrets,
+    "Deploy closed baseline Worker": deploymentSecrets,
     "Deploy certification Worker": [...deploymentSecrets, "BETTER_STACK_INGESTING_HOST", "BETTER_STACK_SOURCE_TOKEN"],
     "Open protected Worker route": deploymentSecrets,
     "Wait for deployed diagnostics readiness": accessSecrets,
