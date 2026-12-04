@@ -4,24 +4,32 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Exercise protected staging or clean up an exact earlier exercise
+        description: Exercise, clean up, or reconcile protected staging
         required: true
         type: choice
-        options: [exercise, cleanup]
+        options: [exercise, cleanup, reconcile]
       expected_revision:
         description: Exact main revision approved for this run
         required: true
         type: string
       analytics_exercise_run_id:
-        description: Successful analytics exercise run ID, required for exercise
+        description: Successful analytics exercise run ID when reusing analytics cleanup
         required: false
         type: string
       analytics_cleanup_run_id:
-        description: Successful analytics cleanup run ID, required for exercise
+        description: Successful analytics cleanup run ID when reusing analytics cleanup
         required: false
         type: string
       exercise_run_id:
-        description: Exact observability exercise run ID, required for cleanup
+        description: Exact observability exercise run ID for cleanup or reconciliation
+        required: false
+        type: string
+      observability_cleanup_run_id:
+        description: Successful cleanup or reconciliation for exercise, or failed cleanup for reconciliation
+        required: false
+        type: string
+      expected_cleaned_version:
+        description: Exact active Worker version UUID for reconciliation
         required: false
         type: string
 
@@ -58,6 +66,8 @@ jobs:
           ANALYTICS_EXERCISE_RUN_ID: ${{ inputs.analytics_exercise_run_id }}
           ANALYTICS_CLEANUP_RUN_ID: ${{ inputs.analytics_cleanup_run_id }}
           OBSERVABILITY_EXERCISE_RUN_ID: ${{ inputs.exercise_run_id }}
+          OBSERVABILITY_CLEANUP_RUN_ID: ${{ inputs.observability_cleanup_run_id }}
+          OBSERVABILITY_EXPECTED_CLEANED_VERSION: ${{ inputs.expected_cleaned_version }}
         run: |
           test "$GITHUB_REPOSITORY" = "Egeria-Systems/egeria-scaffold"
           test "$GITHUB_REF" = "refs/heads/main"
@@ -66,12 +76,24 @@ jobs:
           run_id='^[1-9][0-9]{0,15}$'
           case "$OBSERVABILITY_MODE" in
             exercise)
-              [[ "$ANALYTICS_EXERCISE_RUN_ID" =~ $run_id && "$ANALYTICS_CLEANUP_RUN_ID" =~ $run_id ]] || exit 1
-              test "$ANALYTICS_EXERCISE_RUN_ID" != "$ANALYTICS_CLEANUP_RUN_ID"
-              test -z "$OBSERVABILITY_EXERCISE_RUN_ID"
+              test -z "$OBSERVABILITY_EXERCISE_RUN_ID$OBSERVABILITY_EXPECTED_CLEANED_VERSION"
+              if test -n "$OBSERVABILITY_CLEANUP_RUN_ID"; then
+                [[ "$OBSERVABILITY_CLEANUP_RUN_ID" =~ $run_id ]] || exit 1
+                test -z "$ANALYTICS_EXERCISE_RUN_ID$ANALYTICS_CLEANUP_RUN_ID"
+              else
+                [[ "$ANALYTICS_EXERCISE_RUN_ID" =~ $run_id && "$ANALYTICS_CLEANUP_RUN_ID" =~ $run_id ]] || exit 1
+                test "$ANALYTICS_EXERCISE_RUN_ID" != "$ANALYTICS_CLEANUP_RUN_ID"
+              fi
               ;;
             cleanup)
               [[ "$OBSERVABILITY_EXERCISE_RUN_ID" =~ $run_id ]] || exit 1
+              test -z "$ANALYTICS_EXERCISE_RUN_ID$ANALYTICS_CLEANUP_RUN_ID$OBSERVABILITY_CLEANUP_RUN_ID$OBSERVABILITY_EXPECTED_CLEANED_VERSION"
+              ;;
+            reconcile)
+              version_id='^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
+              [[ "$OBSERVABILITY_EXERCISE_RUN_ID" =~ $run_id && "$OBSERVABILITY_CLEANUP_RUN_ID" =~ $run_id ]] || exit 1
+              [[ "$OBSERVABILITY_EXPECTED_CLEANED_VERSION" =~ $version_id ]] || exit 1
+              test "$OBSERVABILITY_EXERCISE_RUN_ID" != "$OBSERVABILITY_CLEANUP_RUN_ID"
               test -z "$ANALYTICS_EXERCISE_RUN_ID$ANALYTICS_CLEANUP_RUN_ID"
               ;;
             *) exit 1 ;;
@@ -220,12 +242,13 @@ jobs:
             pnpm --dir "$CERTIFICATION_ROOT/apps/web" exec playwright test --config playwright.preview.config.ts --retries=0 tests/e2e/observability-error-diagnostics.spec.ts
           pnpm --dir "$CERTIFICATION_ROOT/apps/web" run check:prepared-artifact verify staging "$EXPECTED_REVISION" --builder-generated="$OBSERVABILITY_GENERATED_REVISION"
 
-      - name: Verify retained analytics Worker
+      - name: Verify retained staging Worker
         if: inputs.mode == 'exercise'
         env:
           DEPLOY_URL: ${{ vars.DEPLOY_URL }}
           ANALYTICS_EXERCISE_RUN_ID: ${{ inputs.analytics_exercise_run_id }}
           ANALYTICS_CLEANUP_RUN_ID: ${{ inputs.analytics_cleanup_run_id }}
+          OBSERVABILITY_CLEANUP_RUN_ID: ${{ inputs.observability_cleanup_run_id }}
           GITHUB_TOKEN: ${{ github.token }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_DEPLOY_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
@@ -375,8 +398,20 @@ jobs:
           CLOUDFLARE_DEPLOY_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
         run: node scripts/observability-staging-worker.mjs cleanup
 
+      - name: Reconcile previously cleaned Worker
+        if: inputs.mode == 'reconcile'
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          OBSERVABILITY_EXERCISE_RUN_ID: ${{ inputs.exercise_run_id }}
+          OBSERVABILITY_CLEANUP_RUN_ID: ${{ inputs.observability_cleanup_run_id }}
+          OBSERVABILITY_EXPECTED_CLEANED_VERSION: ${{ inputs.expected_cleaned_version }}
+          GITHUB_TOKEN: ${{ github.token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_DEPLOY_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
+        run: node scripts/observability-staging-worker.mjs reconcile
+
       - name: Upload cleanup identity
-        if: inputs.mode == 'cleanup'
+        if: inputs.mode == 'cleanup' || inputs.mode == 'reconcile'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: observability-staging-cleanup-identity

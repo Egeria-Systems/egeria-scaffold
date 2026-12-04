@@ -9,6 +9,8 @@ import { promisify } from "node:util";
 import {
   createObservabilityStagingWorker,
   readAnalyticsPredecessor,
+  readObservabilityCleanupAttempt,
+  readObservabilityCleanupPredecessor,
   readObservabilityDeployVersion,
   readObservabilityExerciseIdentity,
   selectObservabilityStagingArtifact,
@@ -43,6 +45,7 @@ const cleanupTag = "observability-cleanup-202-1";
 const betterStackSecrets = ["BETTER_STACK_INGESTING_HOST", "BETTER_STACK_SOURCE_TOKEN"];
 const predecessorError = { code: "OBSERVABILITY_STAGING_PREDECESSOR_INVALID" };
 const workerError = { code: "OBSERVABILITY_STAGING_WORKER_INVALID" };
+const cleanupTagError = { code: "OBSERVABILITY_STAGING_CLEANUP_TAG_MISMATCH" };
 
 function makeEvidence({ cleanup = {}, exercise = {}, artifact, workerIdentity } = {}) {
   const runs = {
@@ -113,6 +116,10 @@ function makeCloudflare({
       return json([{ id: activeWorker.deploymentId, created_on: "2026-12-03T16:00:00Z", versions }]);
     }
     if (url.pathname.includes("/versions/")) {
+      if (url.pathname.includes("/workers/scripts/")) {
+        return json({ id: activeWorker.versionId, metadata: { source: "api" } });
+      }
+      assert.ok(url.pathname.endsWith(`/workers/workers/${workerName}/versions/${activeWorker.versionId}`));
       return json({ id: activeWorker.versionId, annotations: omitCleanupTag ? {} : { "workers/tag": cleanupTag } });
     }
     assert.equal(tail, workerName);
@@ -142,6 +149,107 @@ test("staging reuse binds two successful analytics runs and their recorded retai
     await assert.rejects(readAnalyticsPredecessor(input, evidence), predecessorError);
   }
   await assert.rejects(readAnalyticsPredecessor(input, { ...makeEvidence(), readArtifact: async () => { throw new Error("private provider output"); } }), predecessorError);
+});
+
+function makeRecoveryEvidence({ attempt = {}, receipt = {}, run = {} } = {}) {
+  const previous = identity(predecessorRevision, pilotWorker);
+  return {
+    requireAncestor: async (head) => [predecessorRevision, revision].includes(head),
+    async readRun(id) {
+      const exercise = id === "201";
+      return {
+        id: Number(id),
+        path: observabilityWorkflow,
+        head_sha: exercise ? predecessorRevision : revision,
+        head_branch: "main",
+        status: "completed",
+        event: "workflow_dispatch",
+        run_attempt: 1,
+        updated_at: "2026-12-04T01:54:22Z",
+        created_at: exercise ? "2026-12-04T01:37:32Z" : "2026-12-04T01:56:20Z",
+        conclusion: id === "203" ? "success" : "failure",
+        ...(exercise ? {} : run),
+      };
+    },
+    async readArtifact(source, name, member) {
+      if (source.id === 201) {
+        assert.equal(name, "observability-staging-worker-identity");
+        assert.equal(member, "worker-identity.json");
+        return previous;
+      }
+      if (source.id === 202) {
+        assert.equal(name, "observability-staging-recovery-evidence");
+        assert.equal(member, "cleanup-attempt.json");
+        return { runId: "202", headSha: revision, exerciseRunId: "201", previous, cleanupTag, ...attempt };
+      }
+      assert.equal(source.id, 203);
+      assert.equal(name, "observability-staging-cleanup-identity");
+      assert.equal(member, "cleanup-identity.json");
+      return {
+        runId: "203", exerciseRunId: "201", previous, retained: identity(revision, retainedWorker), cleanupTag,
+        workersDevEnabled: false, previewsEnabled: false, temporarySecretsPresent: false,
+        operatorDispositionPending: true, ...receipt,
+      };
+    },
+  };
+}
+
+test("cleanup reconciliation requires the exact failed attempt and its original exercise", async () => {
+  const input = { cleanupRunId: "202", exerciseRunId: "201", hostname };
+  const previous = identity(predecessorRevision, pilotWorker);
+  assert.deepEqual(await readObservabilityCleanupAttempt(input, makeRecoveryEvidence()), { previous, cleanupTag });
+  for (const configuration of [
+    { run: { head_branch: "experiment" } },
+    { run: { conclusion: "success" } },
+    { run: { run_attempt: 2 } },
+    { run: { created_at: "2026-12-04T01:52:00Z" } },
+    { attempt: { runId: "999" } },
+    { attempt: { exerciseRunId: "999" } },
+    { attempt: { cleanupTag: "observability-cleanup-999-1" } },
+    { attempt: { previous: identity(predecessorRevision, predecessorWorker) } },
+  ]) {
+    await assert.rejects(readObservabilityCleanupAttempt(input, makeRecoveryEvidence(configuration)), predecessorError);
+  }
+});
+
+test("a new exercise binds a successful cleanup receipt to the preceding exercise and closed replacement", async () => {
+  const input = { cleanupRunId: "203", hostname };
+  assert.deepEqual(await readObservabilityCleanupPredecessor(input, makeRecoveryEvidence()), identity(revision, retainedWorker));
+  for (const configuration of [
+    { run: { conclusion: "failure" } },
+    { receipt: { runId: "999" } },
+    { receipt: { workersDevEnabled: true } },
+    { receipt: { previewsEnabled: true } },
+    { receipt: { temporarySecretsPresent: true } },
+    { receipt: { retained: identity(revision, pilotWorker) } },
+    { receipt: { previous: identity(predecessorRevision, predecessorWorker) } },
+  ]) {
+    await assert.rejects(readObservabilityCleanupPredecessor(input, makeRecoveryEvidence(configuration)), predecessorError);
+  }
+});
+
+test("cleanup reconciliation verifies the named replacement and tag without changing Cloudflare", async () => {
+  const previous = identity(predecessorRevision, pilotWorker);
+  const requested = { expectedVersionId: retainedWorker.versionId, cleanupTag };
+  const provider = makeCloudflare({ worker: retainedWorker });
+  assert.deepEqual(await provider.create().reconcileCleanup(previous, requested), identity(revision, retainedWorker));
+  await assert.rejects(provider.create().reconcileCleanup(previous, {
+    ...requested, expectedVersionId: predecessorWorker.versionId,
+  }), workerError);
+  assert.deepEqual(provider.writes, []);
+  for (const configuration of [
+    { route: { enabled: true } },
+    { route: { previews_enabled: true } },
+    { secrets: betterStackSecrets.slice(0, 1) },
+    { split: true },
+  ]) {
+    const invalid = makeCloudflare({ worker: retainedWorker, ...configuration });
+    await assert.rejects(invalid.create().reconcileCleanup(previous, requested), workerError);
+    assert.deepEqual(invalid.writes, []);
+  }
+  const untagged = makeCloudflare({ worker: retainedWorker, omitCleanupTag: true });
+  await assert.rejects(untagged.create().reconcileCleanup(previous, requested), cleanupTagError);
+  assert.deepEqual(untagged.writes, []);
 });
 
 test("the same-revision analytics artifact must be unique and owned by the approved exercise", () => {
@@ -254,7 +362,7 @@ test("cleanup closes before removing only the two Better Stack bindings and veri
   }, version_tags: { "workers/tag": cleanupTag } }]]);
   for (const problem of [{ omitCleanupTag: true }, { unreconciledCleanup: true }, { splitAfterCleanup: true }]) {
     const incomplete = makeCloudflare({ worker: pilotWorker, secrets: betterStackSecrets, ...problem });
-    await assert.rejects(incomplete.create().cleanup(recorded), workerError);
+    await assert.rejects(incomplete.create().cleanup(recorded), problem.omitCleanupTag ? cleanupTagError : workerError);
     assert.equal(incomplete.routeState.enabled, false);
     assert.deepEqual(incomplete.writes.map(([kind]) => kind), ["route", "secrets"]);
   }
