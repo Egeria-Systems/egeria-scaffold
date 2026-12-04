@@ -15,6 +15,11 @@ export const localizedNavigationPaths = [
   "apps/web/tests/unit/localized-content.test.ts",
 ];
 
+export const observabilityTransportPaths = [
+  "apps/web/src/infrastructure/observability/server-reporter.ts",
+  "apps/web/tests/unit/observability-environment.test.ts",
+];
+
 // Git identity used when the predecessor's approval fingerprints were captured.
 export const localizedFixtureGit = Object.freeze({
   ok: true,
@@ -27,23 +32,33 @@ export const localizedFixtureGit = Object.freeze({
   }),
 });
 
-export async function withPriorLocalizedNavigation(files) {
+async function withEarlierSourceFiles(files, paths, templateDirectory, ownership) {
   const statePath = ".egeria/state.json";
   const restored = new Map(files);
   const state = JSON.parse(Buffer.from(files.get(statePath)).toString());
-  const templates = new URL("packages/builder-core/templates/multilingual/application-environments/public-content-and-routing/", repositoryRoot);
-  for (const path of localizedNavigationPaths) {
+  const templates = new URL(templateDirectory, repositoryRoot);
+  for (const path of paths) {
     assert.ok(files.has(path), path);
     const content = await readFile(new URL(path, templates));
     const declarations = state.managedSurfaces.filter(surface => surface.path === path);
     assert.equal(declarations.length, 1, path);
-    assert.equal(declarations[0].ownership, "managed", path);
+    assert.equal(declarations[0].ownership, ownership, path);
     declarations[0].fingerprint = core.fingerprintFileContent(content);
     restored.set(path, typeof files.get(path) === "string" ? content.toString() : new Uint8Array(content));
   }
   const stateSource = JSON.stringify(state, null, 2) + "\n";
   restored.set(statePath, typeof files.get(statePath) === "string" ? stateSource : new TextEncoder().encode(stateSource));
   return restored;
+}
+
+export function withPriorLocalizedNavigation(files) {
+  return withEarlierSourceFiles(files, localizedNavigationPaths,
+    "packages/builder-core/templates/multilingual/application-environments/public-content-and-routing/", "managed");
+}
+
+export function withPriorObservabilityTransport(files) {
+  return withEarlierSourceFiles(files, observabilityTransportPaths,
+    "packages/builder-core/templates/common/application-environments/", "application-owned");
 }
 
 const retainedFixtureDigests = Object.freeze({

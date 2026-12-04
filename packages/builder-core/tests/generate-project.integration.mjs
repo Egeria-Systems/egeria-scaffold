@@ -16,6 +16,7 @@ import {
   readVerifiedProjectSnapshot,
 } from "../dist/index.js";
 import { derivePnpmToolEnvironment } from "../dist/generation/verify-generated-project.js";
+import { serializeStateJson } from "../dist/state/codecs.js";
 import { runDependencyAudit } from "../../../scripts/lib/dependency-audit.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -209,6 +210,7 @@ async function runObservabilityProofHarness() {
         { name: "invalid-host", overrides: { ...pair, BETTER_STACK_INGESTING_HOST: "outside.example.test" }, calls: 0, records: 0 },
         { name: "invalid-token", overrides: { ...pair, BETTER_STACK_SOURCE_TOKEN: "short" }, calls: 0, records: 0 },
         { name: "provider-rejection", overrides: pair, behavior: "reject", calls: 1, records: 2 },
+        { name: "provider-redirect", overrides: pair, behavior: "redirect", calls: 1, records: 2, reason: "provider-rejected" },
         { name: "provider-throw", overrides: pair, behavior: "throw", calls: 1, records: 2 },
         { name: "provider-timeout", overrides: pair, behavior: "timeout", calls: 1, records: 2 },
       ] : []),
@@ -219,6 +221,7 @@ async function runObservabilityProofHarness() {
       assert.equal((await dispatch("/api/observability-proof")).status, 204, scenario.name);
       const value = await observed();
       assert.equal(value.attempts, scenario.calls, scenario.name); assert.equal(value.records.length, scenario.records, scenario.name);
+      if (scenario.reason !== undefined) assert.equal(value.records.at(-1).reason, scenario.reason, scenario.name);
       for (const record of value.records) assert.equal(record.environment, target);
       for (const label of value.providerEnvironments) assert.equal(label, target);
       outcomes.push({ name: scenario.name, ...value });
@@ -402,8 +405,9 @@ function instrumentObservabilityWorker(worker) {
     const body = JSON.parse(String(options?.body));
     observations.providerEnvironments.push(body.environment);
     if (body["exception.fingerprint"]) observations.restrictedReports += 1;
-    if (options?.redirect !== "error") throw new Error("Redirect refusal missing");
+    if (options?.redirect !== "manual") throw new Error("Redirect refusal missing");
     if (behavior === "reject") return new Response(null, { status: 403 });
+    if (behavior === "redirect") return new Response(null, { status: 307, headers: { location: "https://redirect.example.test/" } });
     if (behavior === "throw") throw new Error("Controlled transport failure");
     if (behavior === "timeout") return new Promise((_, reject) => {
       options.signal.addEventListener("abort", () => reject(new Error("Controlled timeout")), { once: true });
@@ -413,7 +417,7 @@ function instrumentObservabilityWorker(worker) {
   console.info = record => {
     if (!record || typeof record !== "object" || typeof record.event_name !== "string") return;
     observations.unsafeRecord ||= Object.keys(record).some(key => key.startsWith("exception.") || ["message", "stack", "cookie", "authorization"].includes(key));
-    observations.records.push({ name: record.event_name, environment: record.environment });
+    observations.records.push({ name: record.event_name, environment: record.environment, reason: record.attributes?.reason });
   };
   return { async fetch(incoming, env, context) {
     const path = new URL(incoming.url).pathname;
@@ -497,6 +501,11 @@ test("environment observability generation preserves diagnostics isolation", { t
   const primary = join(owner, "app-primary");
   assert.equal((await cli("app-create", ["create", "--profile", "app", "--name", "observability-example", "--display-name", "Observability Example", "--directory", primary, "--transactional-email-resend", "--application-persistence", "--contact-form-web3forms", "--booking-calendly", "--calendly-mode", "link", "--google-analytics-4", "--multilingual"])).ok, true);
   await record("app", primary);
+  const reporterPath = "apps/web/src/infrastructure/observability/server-reporter.ts";
+  const unitPath = "apps/web/tests/unit/observability-environment.test.ts";
+  const sharedPaths = ["pnpm-lock.yaml", "docs/observability.md", reporterPath, unitPath, "apps/web/src/infrastructure/observability/browser-reporter.ts", "apps/web/src/infrastructure/cloudflare/observability-context.ts", "apps/web/src/configuration/application-database.ts", "apps/web/src/infrastructure/observability/transactional-email-events.ts"];
+  const fresh = new Map(await Promise.all(sharedPaths.map(async path => [path, await readFile(join(primary, path))])));
+  assert.match(fresh.get(reporterPath).toString("utf8"), /redirect: "manual"/u);
   await command("fixture-init", "git", ["init", "--initial-branch=main", primary]);
   await command("fixture-name", "git", ["config", "user.name", "Observability Integration Test"], primary);
   await command("fixture-email", "git", ["config", "user.email", "observability-test@example.test"], primary);
@@ -504,7 +513,22 @@ test("environment observability generation preserves diagnostics isolation", { t
   await command("fixture-commit", "git", ["commit", "-m", "Preserve generated observability fixture"], primary);
   const linked = join(owner, "app-linked");
   await command("fixture-worktree", "git", ["worktree", "add", "-b", "observability-neighbor-check", linked], primary);
-  const sharedPaths = ["pnpm-lock.yaml", "docs/observability.md", "apps/web/src/infrastructure/observability/server-reporter.ts", "apps/web/src/infrastructure/observability/browser-reporter.ts", "apps/web/src/infrastructure/cloudflare/observability-context.ts", "apps/web/src/configuration/application-database.ts", "apps/web/src/infrastructure/observability/transactional-email-events.ts"];
+  const linkedStatePath = join(linked, ".egeria/state.json");
+  const linkedState = JSON.parse(await readFile(linkedStatePath, "utf8"));
+  for (const path of [reporterPath, unitPath]) {
+    const bytes = await readFile(new URL(`../templates/common/application-environments/${path}`, import.meta.url));
+    const surface = linkedState.managedSurfaces.find((surface) => surface.path === path);
+    assert.equal(surface.ownership, "application-owned");
+    surface.fingerprint = "sha256:" + digest(bytes);
+    const installedBytes = path === reporterPath
+      ? Buffer.concat([bytes, Buffer.from("\n// Maintained by the generated application.\n")])
+      : bytes;
+    await writeFile(join(linked, path), installedBytes);
+  }
+  await writeFile(linkedStatePath, serializeStateJson(linkedState));
+  await command("retained-source-add", "git", ["add", "--", ".egeria/state.json", reporterPath, unitPath], linked);
+  await command("retained-source-commit", "git", ["commit", "-m", "Restore installed observability source and application edit"], linked);
+  await record("retained-app", linked);
   const preserved = new Map(await Promise.all(sharedPaths.map(async path => [path, await readFile(join(linked, path))])));
   for (const operation of ["remove", "add"]) {
     const arguments_ = ["--directory", linked, "--capability", "booking-calendly", ...(operation === "add" ? ["--calendly-mode", "link"] : [])];
@@ -518,9 +542,9 @@ test("environment observability generation preserves diagnostics isolation", { t
     await command("booking-" + operation + "-add", "git", ["add", "-A"], linked);
     await command("booking-" + operation + "-commit", "git", ["commit", "-m", "Verify booking " + operation + " preserves observability"], linked);
   }
-  for (const [path, bytes] of preserved) assert.deepEqual(await readFile(join(primary, path)), bytes, path);
+  for (const [path, bytes] of fresh) assert.deepEqual(await readFile(join(primary, path)), bytes, path);
   const project = join(owner, "worker-browser-proof");
-  await cp(linked, project, { recursive: true, filter: source => ![".git", "node_modules", ".next", ".open-next", ".wrangler"].includes(source.split("/").at(-1)) });
+  await cp(primary, project, { recursive: true, filter: source => ![".git", "node_modules", ".next", ".open-next", ".wrangler"].includes(source.split("/").at(-1)) });
   const app = join(project, "apps/web");
   await mkdir(join(app, "app/api/observability-proof"));
   await writeFile(join(app, "app/api/observability-proof/route.ts"), [

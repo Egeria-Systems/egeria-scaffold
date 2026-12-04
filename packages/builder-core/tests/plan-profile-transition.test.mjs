@@ -5,7 +5,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { parse, stringify } from "yaml";
-import { localizedFixtureGit, readArchivedGeneratedFixture, withPriorLocalizedNavigation } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
+import { localizedFixtureGit, readArchivedGeneratedFixture, withPriorLocalizedNavigation, withPriorObservabilityTransport } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repositoryRoot = resolve(packageRoot, "../..");
@@ -255,7 +255,7 @@ test("current localized site planning refuses repeated destinations even when bo
   const current = withRepeatedLocalizedDestinations(entries);
   assertFailure(await planFromEntries(current), "PROFILE_TRANSITION_CONTENT_INVALID");
 
-  const earlier = await withPriorLocalizedNavigation(current);
+  const earlier = await withPriorLocalizedNavigation(await withPriorObservabilityTransport(current));
   const archived = withRepeatedLocalizedDestinations(await readArchivedGeneratedFixture("site-multilingual"));
   for (const locale of ["en-CA", "fr-CA"]) {
     const path = `apps/web/content/${locale}/localized-content.yaml`;

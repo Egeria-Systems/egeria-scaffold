@@ -294,7 +294,7 @@ async function requestBetterStack(input: Readonly<{
     headers: input.headers,
     body: input.body,
     signal: AbortSignal.timeout(input.timeoutMilliseconds),
-    redirect: "error",
+    redirect: "manual",
   });
   return Object.freeze({ status: response.status });
 }
