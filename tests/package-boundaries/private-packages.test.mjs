@@ -528,6 +528,8 @@ process.exitCode = await runCli(process.argv.slice(2), {
       "common/application-environments/apps/web/tests/unit/site-origin.test.ts",
       "common/application-environments/apps/web/wrangler.jsonc.template",
       "common/application-environments/docs/observability.md",
+      "common/application-environments/observability-transport/apps/web/src/infrastructure/observability/server-reporter.ts",
+      "common/application-environments/observability-transport/apps/web/tests/unit/observability-environment.test.ts",
       "common/application-environments/public-build/apps/web/app/layout.tsx",
       "common/application-environments/public-build/apps/web/next.config.ts.template",
       "common/application-environments/public-build/apps/web/scripts/check-application-environment.mjs",
