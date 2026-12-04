@@ -73,6 +73,21 @@ const commonTemplateSources = textTemplateSources([
   "common/apps/web/vitest.config.ts",
 ] as const);
 
+export const observabilityTransportTemplates = [
+  {
+    identifier: "observability-server-reporter",
+    path: "apps/web/src/infrastructure/observability/server-reporter.ts",
+    retained: "sha256:cf0801c20bd1f87b9b724ffa057ff58027da0fac9160e565c17d1afed8687c65",
+    current: "sha256:e73443113df1379e06e2f38267bbd49fd2287a2f13b75b2c961b2229549f9ec5",
+  },
+  {
+    identifier: "observability-environment-tests",
+    path: "apps/web/tests/unit/observability-environment.test.ts",
+    retained: "sha256:c1fab33b036a8933cf14f43d2ca3d6be26de53e778d6057ca814213f897ecb07",
+    current: "sha256:ba13b3ea76632e59e0009d551a857f8732a52fce374d5ebf467b8700340409c9",
+  },
+] as const;
+
 export const healthDeliveryTemplates = [
   {
     identifier: "app-foundation-health-route-entry",
@@ -487,6 +502,7 @@ export function createTemplateCatalog(
   retainDependencyPolicy?: true,
   retainHealthDelivery?: true,
   retainDuplicateLocalizedNavigation?: true,
+  retainObservabilityTransport?: true,
 ): ValidationResult<readonly TemplateCatalogEntry[]> {
   if (recipeVersion !== applicationEnvironmentRecipeVersions[profile]) {
     return { ok: false, issues: [{ code: "TEMPLATE_CATALOG_INVALID", path: ["recipeVersion"], context: { reason: "unsupported-recipe" } }] };
@@ -769,9 +785,15 @@ export function createTemplateCatalog(
       "common/apps/web/playwright.config.shared.ts", "common/apps/web/playwright.deployed.config.ts", "common/apps/web/playwright.preview.config.ts", "common/apps/web/playwright.dev.config.ts",
       "common/apps/web/next.config.ts", "common/apps/web/wrangler.jsonc.template", "common/apps/web/AGENTS.md.template",
       "common/apps/web/src/infrastructure/cloudflare/observability-context.ts",
-      "common/apps/web/src/infrastructure/observability/server-reporter.ts",
       "common/apps/web/src/infrastructure/observability/browser-reporter.ts",
     ].includes(entry.source);
+    const transport = observabilityTransportTemplates.find(({ path }) =>
+      (entry.destinationSource ?? entry.source) === `common/${path}`,
+    );
+    if (transport !== undefined) {
+      const sourcePath = retainObservabilityTransport ? transport.path : `observability-transport/${transport.path}`;
+      return { ...entry, source: `common/application-environments/${sourcePath}`, destinationSource: `common/${transport.path}` };
+    }
     const health = healthDeliveryTemplates.find(({ path }) => entry.source === `app-foundation/${path}`);
     if (health !== undefined) {
       if (retainHealthDelivery && health.path === "apps/web/src/application/health.ts") return entry;

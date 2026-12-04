@@ -26,7 +26,7 @@ const currentTransitionContexts = { current: createGenerationRenderingContext() 
 const currentSiteAppMigration = `transition-site-${currentTransitionCohorts[0].site.replaceAll(".", "-")}-to-app-${currentTransitionCohorts[0].app.replaceAll(".", "-")}`;
 
 import { parseDocument } from "yaml";
-import { localizedFixtureGit, localizedNavigationPaths, readArchivedGeneratedFixture, withPriorLocalizedNavigation } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
+import { localizedFixtureGit, localizedNavigationPaths, observabilityTransportPaths, readArchivedGeneratedFixture, withPriorLocalizedNavigation, withPriorObservabilityTransport } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
 import { createBuilderStateSurfaces } from "../dist/generation/builder-state-surfaces.js";
 import { fingerprintJsonValue } from "../dist/ownership/fingerprint.js";
 import {
@@ -684,7 +684,8 @@ test("site transition replays both installed localized approvals and the current
     "../../fixtures/generated/site-multilingual-0.13.0-next-16.4.5-multilingual-0.1.1"));
   const sources = [
     [await readArchivedGeneratedFixture("site-multilingual"), "sha256:633e79e0c7b47fafefcc94110b3344b7a0aa15ba1fe12aba50d0abe15c12b5ac"],
-    [await withPriorLocalizedNavigation(current), "sha256:304ddcd12ebdefa1899a949091ae589274b2e225b5a85879ba6e5ede9ed6b4a1"],
+    [await withPriorLocalizedNavigation(await withPriorObservabilityTransport(current)),
+      "sha256:304ddcd12ebdefa1899a949091ae589274b2e225b5a85879ba6e5ede9ed6b4a1"],
   ];
   const catalogs = ["en-CA", "fr-CA"].map(locale => `apps/web/content/${locale}/localized-content.yaml`);
   for (const [source, previousApproval] of [...sources, [current, sources[1][1]]]) {
@@ -745,7 +746,7 @@ test("site transition replays both installed localized approvals and the current
         assert.deepEqual(target.files.get(path), expectedCatalogs.get(path), path);
         assert.equal(target.writes.flat().some(change => change.path === path), false, path);
       }
-      for (const path of localizedNavigationPaths) {
+      for (const path of [...localizedNavigationPaths, ...observabilityTransportPaths]) {
         assert.deepEqual(target.files.get(path), source.get(path), path);
         assert.equal(state.value.managedSurfaces.find(surface => surface.path === path).fingerprint,
           core.fingerprintFileContent(source.get(path)), path);

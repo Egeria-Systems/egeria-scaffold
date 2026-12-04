@@ -142,8 +142,12 @@ test("persistence target views preserve installed bytes independently of public 
     "apps/web/tests/unit/health-route.test.ts",
     "apps/web/tests/integration/health-worker.test.ts",
   ]);
+  const transportPaths = new Set([
+    "apps/web/src/infrastructure/observability/server-reporter.ts",
+    "apps/web/tests/unit/observability-environment.test.ts",
+  ]);
   const workspacePath = "pnpm-workspace.yaml";
-  for (const path of [...persistencePaths, ...healthPaths, workspacePath]) {
+  for (const path of [...persistencePaths, ...healthPaths, ...transportPaths, workspacePath]) {
     const previous = Buffer.from(archivedFiles.get(path));
     const current = await readFile(new URL(path, fixture));
     assert.deepEqual(Buffer.from(installed.files.find(file => file.path === path).content), previous, path);
@@ -155,7 +159,7 @@ test("persistence target views preserve installed bytes independently of public 
   assert.equal(createHash("sha256").update(fresh.files.find(file => file.path === globPatch).content).digest("hex"),
     "d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca");
   const sharedFiles = ({ files }) => snapshotBytes(files.filter(({ path }) =>
-    path !== workspacePath && path !== globPatch && !persistencePaths.has(path) && !healthPaths.has(path)));
+    path !== workspacePath && path !== globPatch && !persistencePaths.has(path) && !healthPaths.has(path) && !transportPaths.has(path)));
   assert.deepEqual(sharedFiles(fresh), sharedFiles(installed));
 
   const mappingPath = "apps/web/src/configuration/application-database.ts";
@@ -7061,6 +7065,46 @@ function setEnvironmentInput(testContext, key, value) {
   testContext.after(() => { if (original === undefined) delete process.env[key]; else process.env[key] = original; });
 }
 
+test("environment observability selects fresh transport and replays an intact installed pair", async () => {
+  const core = await import("../dist/index.js");
+  const { createCapabilityChangeRenderingContext, createVerifiedProjectSnapshot } = await import("../dist/catalog/verified-package-versions.js");
+  const reporter = "apps/web/src/infrastructure/observability/server-reporter.ts";
+  const unit = "apps/web/tests/unit/observability-environment.test.ts";
+  const paths = [reporter, unit];
+  const earlier = await Promise.all(paths.map(path =>
+    readFile(new URL(`../templates/common/application-environments/${path}`, import.meta.url), "utf8")));
+
+  for (const profile of ["portfolio", "site", "app"]) {
+    const request = { profile, projectName: "observability-replay", displayName: "Observability Replay", packageVersions: core.verifiedCapabilityPackageVersions };
+    const fresh = assertSuccess(await core.renderSkeleton(request));
+    assert.equal(indexFiles(fresh.files).get(reporter)?.match(/redirect: "([^"]+)"/u)?.[1], "manual");
+    const freshState = renderingState(core, fresh);
+    const current = assertSuccess(createVerifiedProjectSnapshot(fresh.project, freshState));
+    assert.equal(current.renderingContext.retainObservabilityTransport, undefined);
+
+    const retained = assertSuccess(await core.renderSkeleton(request, {
+      ...current.renderingContext, retainObservabilityTransport: true,
+    }));
+    assert.deepEqual(paths.map(path => indexFiles(retained.files).get(path)), earlier);
+    const state = renderingState(core, retained);
+    const project = { ...retained.project, ejectedAreas: [reporter] };
+    const installed = assertSuccess(createVerifiedProjectSnapshot(project, { ...state, ejections: [reporter] }));
+    assert.equal(installed.renderingContext.retainObservabilityTransport, true);
+    const neighbor = createCapabilityChangeRenderingContext(installed.renderingContext, {
+      applicationPersistence: false, retainAppFoundation: profile === "app", preserveInstalledAnalyticsConsent: false,
+    });
+    const neighborFiles = indexFiles(assertSuccess(await core.renderSkeleton(request, neighbor)).files);
+    assert.deepEqual(paths.map(path => neighborFiles.get(path)), earlier);
+
+    const stateWithoutReporter = state.managedSurfaces.filter(({ path }) => path !== reporter);
+    const currentReporter = freshState.managedSurfaces.find(({ path }) => path === reporter);
+    for (const managedSurfaces of [stateWithoutReporter, [...stateWithoutReporter, currentReporter],
+      [...stateWithoutReporter, { ...currentReporter, owner: { kind: "builder-kernel" } }],
+      [...stateWithoutReporter, { ...currentReporter, fingerprint: `sha256:${"0".repeat(64)}` }],
+    ]) assert.equal(createVerifiedProjectSnapshot(retained.project, { ...state, managedSurfaces }).ok, false);
+  }
+});
+
 test("environment observability preserves shared bytes across finite installed contexts", async () => {
   const core = await import("../dist/index.js");
   const request = { projectName: "observability-context", displayName: "Observability Context", packageVersions: core.verifiedCapabilityPackageVersions };
@@ -7074,9 +7118,10 @@ test("environment observability preserves shared bytes across finite installed c
   const publicFiles = indexFiles(current.files);
   assert.equal(current.resolved.capabilities.find(({ identifier }) => identifier === "observability").version, "0.4.0");
   for (const path of sharedPaths) {
+    const sourcePath = path.endsWith("/server-reporter.ts") ? `observability-transport/${path}` : path;
     const expected = path === "apps/web/app/api/observability/route.ts"
       ? await readCommonWebTemplate(path.slice("apps/web/".length))
-      : await readFile(new URL(`../templates/common/application-environments/${path}`, import.meta.url), "utf8");
+      : await readFile(new URL(`../templates/common/application-environments/${sourcePath}`, import.meta.url), "utf8");
     assert.equal(publicFiles.get(path), expected, path);
   }
   for (const persistence of [false, true]) {

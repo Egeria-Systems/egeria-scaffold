@@ -757,7 +757,8 @@ test("current preparation fingerprints and canonical admission protect exact bas
   const { loadAppTransitionContentValidators } = await import("../dist/lifecycle/app-transition-content-validation.js");
   const { createApplicationEnvironmentProfileRecipes } = await import("../dist/profiles/profile-recipes.js");
   const context = { ...createGenerationRenderingContext(), profiles: createApplicationEnvironmentProfileRecipes() };
-  const priorNavigationContext = { ...context, retainDuplicateLocalizedNavigation: true };
+  const priorTransportContext = { ...context, retainObservabilityTransport: true };
+  const priorNavigationContext = { ...priorTransportContext, retainDuplicateLocalizedNavigation: true };
   const priorSessionContext = { ...priorNavigationContext, retainAnalyticsConsentSession: true };
   const sectionContext = { ...context, retainAnalyticsConsentSession: true, retainPublicContentRouting: true };
   const preSectionContext = { ...createGenerationRenderingContext(false, false, false, undefined, false, true, true), retainAnalyticsConsentSession: true };
@@ -830,7 +831,7 @@ test("current preparation fingerprints and canonical admission protect exact bas
       ...(subset & 4 ? { analytics: policy.appTransitionVisualAnalyticsSettings } : {}),
     };
     const prepareWithRetainedDependencies = renderingContext =>
-      prepare(request, { ...renderingContext, retainDependencyPolicy: true }, true);
+      prepare(request, { ...renderingContext, retainDependencyPolicy: true, retainObservabilityTransport: true }, true);
     const retained = await prepareWithRetainedDependencies(retainedContext);
     const predecessor = await prepareWithRetainedDependencies(predecessorContext);
     const preSection = await prepareWithRetainedDependencies(preSectionContext);
@@ -839,6 +840,7 @@ test("current preparation fingerprints and canonical admission protect exact bas
     const priorDependencies = await prepareWithRetainedDependencies(priorNavigationContext);
     const historicalHealth = await prepare(request, priorNavigationContext, true);
     const priorNavigation = await prepare(request, priorNavigationContext);
+    const priorTransport = await prepare(request, priorTransportContext);
     const current = await prepare(request, context);
     const optionalCapabilities = current.source.project.selectedCapabilities.filter(identifier => ["analytics", "booking-calendly", "multilingual"].includes(identifier));
     const priorFingerprints = retained.prepared.influencingFingerprints;
@@ -846,6 +848,7 @@ test("current preparation fingerprints and canonical admission protect exact bas
     const preSectionFingerprints = preSection.prepared.influencingFingerprints;
     const sectionFingerprints = section.prepared.influencingFingerprints;
     const currentFingerprints = current.prepared.influencingFingerprints;
+    const priorTransportFingerprints = priorTransport.prepared.influencingFingerprints;
     subsets[[...optionalCapabilities].sort().join("+") || "none"] = core.fingerprintJsonValue(priorFingerprints);
     const priorByPath = new Map(priorFingerprints.map(({ path, fingerprint }) => [path, fingerprint]));
     const predecessorByPath = new Map(predecessorFingerprints.map(({ path, fingerprint }) => [path, fingerprint]));
@@ -882,9 +885,12 @@ test("current preparation fingerprints and canonical admission protect exact bas
     assert.deepEqual(sharedFingerprints.map(entry => entry.path), priorDependencyFingerprints.map(entry => entry.path));
     assert.deepEqual(sharedFingerprints.filter((entry, i) => entry.fingerprint !== priorDependencyFingerprints[i].fingerprint).map(entry => entry.path),
       ["pnpm-workspace.yaml"]);
-    assert.deepEqual(currentFingerprints.map(entry => entry.path), priorNavigationFingerprints.map(entry => entry.path));
-    assert.deepEqual(currentFingerprints.filter((entry, i) => entry.fingerprint !== priorNavigationFingerprints[i].fingerprint)
+    assert.deepEqual(priorTransportFingerprints.map(entry => entry.path), priorNavigationFingerprints.map(entry => entry.path));
+    assert.deepEqual(priorTransportFingerprints.filter((entry, i) => entry.fingerprint !== priorNavigationFingerprints[i].fingerprint)
       .map(entry => entry.path), subset & 2 ? ["apps/web/src/i18n/localized-content.ts"] : []);
+    assert.deepEqual(currentFingerprints.map(entry => entry.path), priorTransportFingerprints.map(entry => entry.path));
+    assert.deepEqual(currentFingerprints.filter((entry, i) => entry.fingerprint !== priorTransportFingerprints[i].fingerprint)
+      .map(entry => entry.path), ["apps/web/src/infrastructure/observability/server-reporter.ts"]);
     assert.equal(currentFingerprints.some(({ path }) => path === "apps/web/tests/unit/localized-content.test.ts"), false);
     const identity = { optionalCapabilities, influencingFingerprints: currentFingerprints, targetLockfileFingerprint };
     const retainedIdentity = { optionalCapabilities, influencingFingerprints: priorFingerprints, targetLockfileFingerprint: retainedTargetLockfileFingerprint };
@@ -915,9 +921,13 @@ test("current preparation fingerprints and canonical admission protect exact bas
     const priorNavigationEvidence = { ...retainedEvidence, targetLockfileFingerprint,
       influencingFingerprints: priorNavigationFingerprints };
     assert.equal(policy.selectAppTransitionVisuals({ ...priorNavigation, evidence: priorNavigationEvidence }).ok, true);
-    const withPriorNavigationEvidence = policy.selectAppTransitionVisuals({ ...current, evidence: priorNavigationEvidence });
+    const withPriorNavigationEvidence = policy.selectAppTransitionVisuals({ ...priorTransport, evidence: priorNavigationEvidence });
     assert.equal(withPriorNavigationEvidence.ok, !(subset & 2));
     if (subset & 2) assert.equal(withPriorNavigationEvidence.issues?.[0]?.code, "PROFILE_TRANSITION_VISUAL_EVIDENCE_REQUIRED");
+    const priorTransportEvidence = { ...retainedEvidence, targetLockfileFingerprint, influencingFingerprints: priorTransportFingerprints };
+    assert.equal(policy.selectAppTransitionVisuals({ ...priorTransport, evidence: priorTransportEvidence }).ok, true);
+    assert.equal(policy.selectAppTransitionVisuals({ ...current, evidence: priorTransportEvidence }).issues?.[0]?.code,
+      "PROFILE_TRANSITION_VISUAL_EVIDENCE_REQUIRED");
     const usingRetainedEvidence = policy.selectAppTransitionVisuals({ ...current, evidence: retainedEvidence });
     assert.equal(usingRetainedEvidence.issues?.[0]?.code, "PROFILE_TRANSITION_VISUAL_EVIDENCE_REQUIRED");
   }

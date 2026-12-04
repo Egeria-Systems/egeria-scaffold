@@ -6,7 +6,7 @@ import { installedStateSchema, type InstalledState } from "../contracts/state.js
 import type { ApplicationEnvironmentRenderingContext } from "../generation/render-skeleton.js";
 import { declaresCurrentNext, globModuleEntriesPatch, hasCurrentNextFingerprint, installedRecipeLockfileVersion, parsePackageManifest } from "../generation/recipe-lockfiles.js";
 import { usesRetainedDependencies } from "../generation/recipe-lockfile-versions.js";
-import { analyticsConsentTemplates, healthDeliveryTemplates, retainedSectionTemplates, type AnalyticsConsentView } from "../generation/template-catalog.js";
+import { analyticsConsentTemplates, healthDeliveryTemplates, observabilityTransportTemplates, retainedSectionTemplates, type AnalyticsConsentView } from "../generation/template-catalog.js";
 import { createApplicationEnvironmentProfileRecipes } from "../profiles/profile-recipes.js";
 import { createCachingRepositoryReader } from "../repository/cache-reader.js";
 import type { RepositoryReader } from "../repository/repository-reader.js";
@@ -49,6 +49,7 @@ function withInstalledChoices(
   retainDependencyPolicy: boolean,
   retainHealthDelivery: boolean,
   retainDuplicateLocalizedNavigation: boolean,
+  retainObservabilityTransport: boolean,
 ): ApplicationEnvironmentRenderingContext {
   return {
     ...context,
@@ -56,6 +57,7 @@ function withInstalledChoices(
     ...(retainDependencyPolicy ? { retainDependencyPolicy: true } : {}),
     ...(retainHealthDelivery ? { retainHealthDelivery: true } : {}),
     ...(retainDuplicateLocalizedNavigation ? { retainDuplicateLocalizedNavigation: true } : {}),
+    ...(retainObservabilityTransport ? { retainObservabilityTransport: true } : {}),
   };
 }
 
@@ -81,6 +83,7 @@ export function renderingContextForApproval(context: ApplicationEnvironmentRende
   delete approvalContext.retainDependencyPolicy;
   delete approvalContext.retainHealthDelivery;
   delete approvalContext.retainDuplicateLocalizedNavigation;
+  delete approvalContext.retainObservabilityTransport;
   return approvalContext;
 }
 
@@ -108,6 +111,7 @@ export function createCapabilityChangeRenderingContext(
     installed.retainDependencyPolicy === true,
     installed.retainHealthDelivery === true,
     installed.retainDuplicateLocalizedNavigation === true,
+    installed.retainObservabilityTransport === true,
   );
 }
 
@@ -163,7 +167,7 @@ const localizedNavigationViews = [
   },
 ] as const;
 
-function publicContentAnchorFingerprint(
+function recordedSourceFingerprint(
   state: InstalledState,
   owner: string,
   identifier: string,
@@ -179,6 +183,17 @@ function publicContentAnchorFingerprint(
   return surface.fingerprint;
 }
 
+function installedObservabilityTransportView(state: InstalledState) {
+  const templates = observabilityTransportTemplates.map(({ identifier, path, retained, current }) => ({
+    fingerprint: recordedSourceFingerprint(state, "observability", identifier, path, "application-owned"),
+    retained,
+    current,
+  }));
+  return (["current", "retained"] as const).find(view =>
+    templates.every(template => template.fingerprint === template[view]),
+  );
+}
+
 function installedPublicContentRouting(
   project: ProjectConfiguration,
   state: InstalledState,
@@ -187,8 +202,8 @@ function installedPublicContentRouting(
   let routing: "retained" | "current" | undefined;
   let retainDuplicateLocalizedNavigation = false;
   if (installedCapabilities.has("multilingual")) {
-    const parser = publicContentAnchorFingerprint(state, "multilingual", ...localizedNavigationParser, "managed");
-    const unit = publicContentAnchorFingerprint(state, "multilingual", ...localizedNavigationUnit, "managed");
+    const parser = recordedSourceFingerprint(state, "multilingual", ...localizedNavigationParser, "managed");
+    const unit = recordedSourceFingerprint(state, "multilingual", ...localizedNavigationUnit, "managed");
     const view = localizedNavigationViews.find(candidate => candidate.parser === parser);
     if (view === undefined || view.unit !== unit ||
       [localizedNavigationParser, localizedNavigationUnit].some(([, path]) =>
@@ -198,7 +213,7 @@ function installedPublicContentRouting(
   }
   for (const [owner, identifier, path, ownership, retained, current] of publicContentRoutingAnchors) {
     if (!installedCapabilities.has(owner)) continue;
-    const fingerprint = publicContentAnchorFingerprint(state, owner, identifier, path, ownership);
+    const fingerprint = recordedSourceFingerprint(state, owner, identifier, path, ownership);
     const anchorRouting = fingerprint === retained ? "retained" : fingerprint === current ? "current" : undefined;
     if (anchorRouting === undefined || (routing !== undefined && routing !== anchorRouting)) return undefined;
     routing = anchorRouting;
@@ -303,9 +318,11 @@ export function createVerifiedProjectSnapshot(
   const hasInstalledFoundation = stateValue.installedCapabilities.some(({ identifier }) => identifier === "app-foundation");
   const healthDelivery = hasInstalledFoundation ? installedHealthDeliveryView(stateValue) : "current";
   if (healthDelivery === undefined) return invalidProjectSnapshot();
+  const observabilityTransport = installedObservabilityTransportView(stateValue);
+  if (observabilityTransport === undefined) return invalidProjectSnapshot();
   const renderingContext = withInstalledChoices(
     context, consentView === "session", usesRetainedDependencies(lockfileVersion), healthDelivery === "retained",
-    publicContentRouting.retainDuplicateLocalizedNavigation,
+    publicContentRouting.retainDuplicateLocalizedNavigation, observabilityTransport === "retained",
   );
   return { ok: true, value: { catalog: catalog.value, profiles: renderingContext.profiles, renderingContext } };
 }
@@ -380,6 +397,8 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
       "retainDependencyPolicy" in value && value.retainDependencyPolicy === true;
     const retainHealthDelivery = typeof value === "object" && value !== null &&
       "retainHealthDelivery" in value && value.retainHealthDelivery === true;
+    const retainObservabilityTransport = typeof value === "object" && value !== null &&
+      "retainObservabilityTransport" in value && value.retainObservabilityTransport === true;
     const serialized = stringifyCanonicalJson(value);
     return [false, true].some((persistence) =>
       [false, true].some((retainFoundation) =>
@@ -390,6 +409,7 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
           );
           return serialized === stringifyCanonicalJson(withInstalledChoices(
             context, priorSession, retainDependencyPolicy, retainHealthDelivery, retainDuplicateLocalizedNavigation,
+            retainObservabilityTransport,
           ));
         }))),
     );

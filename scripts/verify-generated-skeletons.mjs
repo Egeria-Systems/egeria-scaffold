@@ -1580,19 +1580,19 @@ function contractForIdentifier(identifier) {
 }
 
 const currentFixtureDigests = Object.freeze({
-  "portfolio": "f1fa88bc1ff0ef5c746ed8fa348b66e1f47fea2a4c26bf42d1e37471c4b2cd99",
-  "portfolio-calendly": "6eb9d2a34c85d7437b06fb39f670644a2212bffb0c5ed290d83d183a645cf872",
-  "site": "12c05136492fe18b6fc8006b382ad23ca24bfd5a5133b5894471e8560658d7f0",
-  "site-multilingual": "72845323ec2aa6e703fb35ed178c094ae30de0d8b9e66d1ee8011d477eae9902",
-  "site-public-integrations": "03b190b36f07a7a899ee2540d21ea3d01a7165631b74e861785d6c0aaa35ed83",
-  "app": "0c276ddc203b45b286d3309a12808bfa92fb774025e7d71ad9c5902198f560a2",
-  "app-all-optional-integrations": "911dd83a03faac12cdf184bd319506b785f7df18aba79ae7c2f5663688067173",
-  "app-persistence": "2a85949af5b3c619c7b291d05ed81eae31fb785d7b5a8b7edd306ea656c34ac4",
-  "portfolio-email": "813d40039e026a60143fe1ba84bcced0d7a041616504a4ad6903aed07a5ea4af",
-  "app-persistence-email": "c8c72aff89e2d829c72362b5cf3bc74694bcb6c9e2d9574740d2186f0229d5e6",
-  "site-contact-form": "e023b2e7c79da1adb76159cd736cda36add374ed6987be38b316a6726bf16042",
-  "app-jobs": "a4fe5d318659623bb6eafc2d6ff07367c6834acba09dd7e8077d3bf452d3e840",
-  "app-persistence-jobs-email": "9032345b4fe19824c3064b5189dbc2567550f8103851898b01f65449134b408c",
+  "portfolio": "85987f4731752443b83244fe7db6754117336a7284ce62f5f7968693985b6932",
+  "portfolio-calendly": "3b0b7d150ecfeab09ec30dd8825b4eef60f1933fee41089549e6ce0569a65a82",
+  "site": "1b62977dd6b9713bc65ea64031b7f8885de2b9cc9a000b6f46a2e59c2c878cee",
+  "site-multilingual": "0c2e1e7e37be184be26b280ab8f50dca5f8ff4005215d34f9a8af9372aa790aa",
+  "site-public-integrations": "ef531296b1f16e5510a3be13d82ab796dda3d3be7595437b0463cbf606629c3c",
+  "app": "4db7bb607be2d6d6f560a9caf4155e9570cbce6dcfec9bd828d01500b537f03c",
+  "app-all-optional-integrations": "dd077945b3203a3c1c7aa5d9725933bba8ae5c01aa0a1548a338d185298d9580",
+  "app-persistence": "8f90918dcd11686ec2d91f4b94e3b1b420744285683d90db101943a3ad49422d",
+  "portfolio-email": "df68ec592fb55822fcd8d2a1b42b916ada22b4f3e5c27395e68426ad94f70838",
+  "app-persistence-email": "850cb9696b1a952968596260b8ffe95bcac29f3519074ae3a893ed57a7512097",
+  "site-contact-form": "ec8f90255fb75e85311c7f4c8fc103edcfc2d47a6208a65187f3ae3282db815c",
+  "app-jobs": "ff1d3c7e70c503124d324db65380318683a7d2769003c9e87a1fb14ec842fc01",
+  "app-persistence-jobs-email": "d7b6f40d54c3a6060c38ab1337f119bfb5316f04b52398314d9e6370bfc7b7e4",
 });
 
 export function contractForGeneratedProject(identifier, expectedProjectName) {
