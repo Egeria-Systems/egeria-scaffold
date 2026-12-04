@@ -21,7 +21,7 @@ The [current environment generation](docs/architecture/capability-model.md#curre
 
 Implement only the approved increment. Future capabilities may be documented without creating their runtime code, packages, schemas, workflows, state, bindings, or provider resources. Do not create a production profile in P0.1, compatibility-proof functionality before P0.2, or builder packages before P0.3.
 
-Prefer the smallest resilient change. Every changed line must trace to the approved increment or a directly required correction. Reuse existing patterns and avoid speculative abstractions, generic frameworks, and unrelated refactors.
+Prefer the smallest resilient change. Every changed line must trace to the approved increment or a directly required correction. Reuse existing patterns and avoid speculative abstractions, generic frameworks, and unrelated refactors. Follow the [increment design guidance](docs/governance/review-and-contribution.md#design-of-code-changes) and [verify supported project extensions](docs/governance/review-and-contribution.md#test-driven-implementation).
 
 ## Functional programming discipline
 
