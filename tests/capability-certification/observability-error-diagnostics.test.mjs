@@ -41,7 +41,7 @@ const exactSubject = Object.freeze({
   behaviorContractDigest:
     "sha256:0fa9530d9b2b6de0438cadd400a80909e8f55a5cb6c3d7b3ecc59724088c5f43",
 });
-// Hosted diagnostics fixtures retain their historical subject until separately renewed.
+// The current candidate overlays the historical diagnostic sources in a disposable project.
 const currentSubject = Object.freeze({
   descriptorVersion: "0.4.0",
   behaviorContractDigest: "sha256:1da86ce88e9257fc0d33dfb0a9f379919c32b58f1337c4b4ae9699ded0770a16",
@@ -1393,8 +1393,111 @@ export async function reportCaughtServerError(_error, context) {
   }
 });
 
+test("the current fixture overlay uses protected transport without changing historical fixture bytes", async (context) => {
+  const { overlayObservabilityDiagnosticsFixtures } = await loadModule(runnerPath);
+  const root = await mkdtemp(join(tmpdir(), "observability-protected-fixture-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const historicalSpec = join(fixtureRoot, "observability-error-diagnostics.spec.ts");
+  const historicalRoute = join(fixtureRoot, "apps/web/app/api/certification/diagnostics/route.ts");
+  const transportPath = "apps/web/tests/e2e/application-test.ts";
+  const transportTemplate = join(repositoryRoot, "packages/builder-core/templates/common/application-environments", transportPath);
+  const [originalSpec, originalRoute, originalTransport] = await Promise.all([
+    readFile(historicalSpec, "utf8"), readFile(historicalRoute, "utf8"), readFile(transportTemplate, "utf8"),
+  ]);
+  await mkdir(dirname(join(root, transportPath)), { recursive: true });
+  await writeFile(join(root, transportPath), originalTransport);
+  await overlayObservabilityDiagnosticsFixtures(root, { hosted: true });
+  const [spec, route, transport] = await Promise.all([
+    readFile(join(root, "apps/web/tests/e2e/observability-error-diagnostics.spec.ts"), "utf8"),
+    readFile(join(root, "apps/web/app/api/certification/diagnostics/route.ts"), "utf8"),
+    readFile(join(root, transportPath), "utf8"),
+  ]);
+  assert.match(spec, /import \{ expect, test \} from "\.\/application-test"/u);
+  assert.match(spec, /await page\.goto\("\/certification\/diagnostics"\)/u);
+  assert.match(spec, /await route\.fallback\(\)/u);
+  assert.doesNotMatch(spec, /await route\.continue\(\)|page\.request\.get\(/u);
+  assert.match(spec, /expect\(diagnosticNavigationRequests\)\.toBe\(2\)/u);
+  assert.ok(spec.includes(currentSubject.behaviorContractDigest));
+  assert.match(transport, /OBSERVABILITY_DIAGNOSTICS_SCOPE !== "browser-only"\) await transport\.waitForApplication\(\)/u);
+  assert.match(transport, /await transport\.installBrowserProtection\(context\)/u);
+  assert.match(route, /APPLICATION_ENVIRONMENT: isRecord\(previousEnvironment\) \? previousEnvironment\.APPLICATION_ENVIRONMENT : undefined/u);
+  assert.equal(await readFile(historicalSpec, "utf8"), originalSpec);
+  assert.equal(await readFile(historicalRoute, "utf8"), originalRoute);
+  assert.equal(await readFile(transportTemplate, "utf8"), originalTransport);
+  await assert.rejects(overlayObservabilityDiagnosticsFixtures(root), { code: "CERTIFICATION_FIXTURE_OVERLAY_FAILED" });
+});
+
+test("protected diagnostic readiness uses scoped credentials and requires separate anonymous denial", async () => {
+  const { waitForProtectedObservabilityDiagnosticsReadiness } = await loadModule(exercisePath);
+  const origin = "https://integration-test-deploy.qa-team.workers.dev";
+  const options = { baseUrl: origin, revision: exactRevision, cloudflareVersionId: exactCloudflareVersionId, clientId: "synthetic-id", clientSecret: "synthetic-secret" };
+  const requests = [];
+  const adapter = {
+    createTimeoutSignal: () => new AbortController().signal,
+    wait: async () => {},
+    fetch: async (url, init) => {
+      requests.push({ url, init });
+      return new Response(null, { status: init.headers ? 204 : 403 });
+    },
+  };
+  const receipt = await waitForProtectedObservabilityDiagnosticsReadiness(options, adapter);
+  assert.deepEqual(receipt.subject, currentSubject);
+  assert.equal(receipt.anonymousStatus, 403);
+  assert.equal(receipt.counts.maximumReadinessRequests, 5);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].url, `${origin}/api/certification/diagnostics?readiness=${exactCloudflareVersionId}`);
+  assert.deepEqual(requests[0].init.headers, { "CF-Access-Client-Id": "synthetic-id", "CF-Access-Client-Secret": "synthetic-secret" });
+  assert.equal(requests[1].url, requests[0].url);
+  assert.equal(requests[1].init.headers, undefined);
+  assert.ok(requests.every(({ init }) => init.redirect === "error"));
+  await assert.rejects(waitForProtectedObservabilityDiagnosticsReadiness({ ...options, clientSecret: "" }, adapter), { code: "EXERCISE_ACCESS_INVALID" });
+  await assert.rejects(waitForProtectedObservabilityDiagnosticsReadiness({ ...options, baseUrl: "https://unrelated.example.com" }, adapter), { code: "EXERCISE_BASE_URL_INVALID" });
+  assert.equal(requests.length, 2);
+  await assert.rejects(waitForProtectedObservabilityDiagnosticsReadiness(options, { ...adapter, fetch: async () => new Response(null, { status: 204 }) }), { code: "READINESS_ANONYMOUS_ACCESS_UNEXPECTED" });
+  await assert.rejects(waitForProtectedObservabilityDiagnosticsReadiness(options, { ...adapter, fetch: async () => new Response(null, { status: 302 }) }), { code: "READINESS_STATUS_UNEXPECTED" });
+
+  let attempts = 0;
+  await assert.rejects(waitForProtectedObservabilityDiagnosticsReadiness(options, {
+    ...adapter,
+    fetch: async (_url, init) => {
+      assert.ok(init.headers);
+      attempts += 1;
+      return new Response(null, { status: 503 });
+    },
+  }), { code: "READINESS_STATUS_UNEXPECTED" });
+  assert.equal(attempts, 5);
+});
+
+test("the protected server exercise preserves the bounded current diagnostic cases", async () => {
+  const { exerciseProtectedObservabilityDiagnostics } = await loadModule(exercisePath);
+  const origin = "https://integration-test-deploy.qa-team.workers.dev";
+  const input = { baseUrl: origin, revision: exactRevision, clientId: "synthetic-id", clientSecret: "synthetic-secret" };
+  const requests = [];
+  const statuses = [500, 204, 200];
+  const safeFailureResult = { ok: true, diagnosticAttempts: 1, deliveryResult: "provider-rejected", applicationResult: "preserved", healthRecords: 1, originalRecords: 1, recursiveDiagnosticAttempts: 0, scheduledTasks: 1 };
+  const adapter = {
+    createTimeoutSignal: () => new AbortController().signal,
+    fetch: async (url, options) => {
+      requests.push({ url: new URL(url), options });
+      const status = statuses.shift();
+      return status === 200 ? Response.json(safeFailureResult) : new Response(null, { status });
+    },
+  };
+  const receipt = await exerciseProtectedObservabilityDiagnostics(input, adapter);
+  assert.deepEqual(receipt.subject, currentSubject);
+  assert.equal(receipt.counts.syntheticApplicationRequests, 3);
+  assert.deepEqual(requests.map(({ url }) => url.searchParams.get("case")), serverCases);
+  assert.ok(requests.every(({ url, options }) => url.origin === origin && options.redirect === "error" && options.headers["CF-Access-Client-Id"] === "synthetic-id"));
+  let redirectAttempts = 0;
+  await assert.rejects(exerciseProtectedObservabilityDiagnostics(input, {
+    ...adapter,
+    fetch: async () => { redirectAttempts += 1; return new Response(null, { status: 302 }); },
+  }), { code: "EXERCISE_STATUS_UNEXPECTED" });
+  assert.equal(redirectAttempts, 1);
+});
+
 test("route and browser receipts reconcile to the frozen eight-case matrix", async () => {
-  const { reconcileObservabilityErrorDiagnosticsReceipts } =
+  const { reconcileObservabilityErrorDiagnosticsReceipts, reconcileProtectedObservabilityDiagnosticsReceipts } =
     await loadModule(exercisePath);
   const routeReceipt = {
     ok: true,
@@ -1437,6 +1540,31 @@ test("route and browser receipts reconcile to the frozen eight-case matrix", asy
       diagnosticDeliveryFailures: 0,
     },
   };
+
+  const readinessReceipt = {
+    ok: true, capability: "observability", version: "0.4.0", subject: currentSubject,
+    revision: exactRevision, cloudflareVersionId: exactCloudflareVersionId,
+    anonymousStatus: 403, providerRecordsClaimed: false,
+    counts: { readinessRequests: 5, maximumReadinessRequests: 5, pollIntervalMilliseconds: 30_000 },
+    checks: ["canonical-diagnostics-route-ready"],
+  };
+  assert.throws(() => reconcileProtectedObservabilityDiagnosticsReceipts(routeReceipt, browserReceipt, readinessReceipt, exactRevision), { code: "RECEIPT_COUNTS_INVALID" });
+  const current = (receipt) => ({ ...receipt, version: "0.4.0", subject: currentSubject });
+  const currentBrowser = current(browserReceipt);
+  const protectedCounts = reconcileProtectedObservabilityDiagnosticsReceipts(current(routeReceipt), currentBrowser, readinessReceipt, exactRevision).counts;
+  assert.equal(protectedCounts.syntheticApplicationRequests, 10);
+  assert.equal(protectedCounts.readinessRequests, 6);
+  assert.equal(protectedCounts.totalTargetedRequests, 16);
+  assert.equal(protectedCounts.maximumSyntheticApplicationRequests, 16);
+  assert.equal(protectedCounts.expectedBetterStackRecords, 7);
+  assert.throws(() => reconcileProtectedObservabilityDiagnosticsReceipts(current(routeReceipt), browserReceipt, readinessReceipt, exactRevision), { code: "RECEIPT_COUNTS_INVALID" });
+  for (const drifted of [
+    { ...readinessReceipt, anonymousStatus: 204 },
+    { ...readinessReceipt, counts: { ...readinessReceipt.counts, readinessRequests: 6 } },
+    { ...readinessReceipt, revision: "7".repeat(40) },
+  ]) {
+    assert.throws(() => reconcileProtectedObservabilityDiagnosticsReceipts(current(routeReceipt), currentBrowser, drifted, exactRevision), { code: "RECEIPT_READINESS_INVALID" });
+  }
 
   assert.deepEqual(
     reconcileObservabilityErrorDiagnosticsReceipts(
@@ -1619,147 +1747,123 @@ test("the prepared workflow is manual, exact-revision, protected, single-attempt
     ]);
   const workflow = parseYaml(source);
 
-  assert.deepEqual(workflow.on, {
-    workflow_dispatch: {
-      inputs: {
-        expected_revision: {
-          description: "Exact main revision approved for certification",
-          required: true,
-          type: "string",
-        },
-      },
-    },
-  });
-  assert.deepEqual(workflow.permissions, { contents: "read" });
-  assert.deepEqual(Object.keys(workflow.jobs).sort(), ["check-hosted-eligibility", "verify-and-deploy"]);
-  const job = workflow.jobs["verify-and-deploy"];
-  assert.deepEqual(job.concurrency, {
-    group: "test-deploy",
+  assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
+  const inputs = workflow.on.workflow_dispatch.inputs;
+  assert.deepEqual(Object.keys(inputs).sort(), [
+    "analytics_cleanup_run_id", "analytics_exercise_run_id", "exercise_run_id", "expected_revision", "mode",
+  ]);
+  assert.deepEqual(inputs.mode.options, ["exercise", "cleanup"]);
+  assert.equal(inputs.mode.required, true);
+  assert.equal(inputs.expected_revision.required, true);
+  assert.deepEqual(workflow.permissions, { actions: "read", contents: "read" });
+  assert.deepEqual(workflow.concurrency, {
+    group: "integration-test-deploy",
     "cancel-in-progress": false,
     queue: "max",
   });
-  assert.equal(job.if, "github.ref == 'refs/heads/main'");
-  assert.equal(job["runs-on"], "ubuntu-24.04");
-  assert.equal(job["timeout-minutes"], 60);
-  assert.deepEqual(job.environment, {
-    name: "test-deploy",
-    url: "${{ vars.DEPLOY_URL }}",
-  });
-  assert.equal("continue-on-error" in job, false);
-  assert.equal("strategy" in job, false);
+  assert.deepEqual(Object.keys(workflow.jobs), ["verify-and-deploy"]);
+  const job = workflow.jobs["verify-and-deploy"];
+  assert.equal(job.if, "github.repository == 'Egeria-Systems/egeria-scaffold' && github.ref == 'refs/heads/main'");
+  assert.deepEqual(job.environment, { name: "integration-test-deploy", url: "${{ vars.DEPLOY_URL }}" });
+  assert.equal(job.env.APPLICATION_ENVIRONMENT, "staging");
+  assert.equal(job.env.CLOUDFLARE_ENV, "staging");
+  assert.equal(job.env.BUILD_SOURCE_REVISION, "${{ github.sha }}");
+  assert.equal(job.env.EXPECTED_REVISION, "${{ inputs.expected_revision }}");
+  assert.equal(Object.hasOwn(job.env, "CERTIFICATION_ROOT"), false);
+  assert.equal("continue-on-error" in job || "strategy" in job, false);
 
-  const stepsByName = Object.fromEntries(
-    job.steps.map((step) => [step.name, step]),
-  );
-  assert.deepEqual(stepsByName["Check out repository"].with, {
-    "fetch-depth": 0,
-    ref: "${{ github.sha }}",
-    "persist-credentials": false,
+  const steps = new Map(job.steps.map((step, index) => [step.name, { ...step, index }]));
+  const admission = steps.get("Validate trusted request");
+  const request = { GITHUB_REPOSITORY: "Egeria-Systems/egeria-scaffold", GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_RUN_ATTEMPT: "1" };
+  const runAdmission = (env) => execFileAsync("/bin/bash", ["-e", "-c", admission.run], {
+    cwd: repositoryRoot, env: { ...request, ...env }, timeout: 2000,
   });
-  assert.deepEqual(stepsByName["Set up pnpm and Node.js"].with, {
-    version: "11.28.1",
-    runtime: "node@22.23.2",
-    cache: false,
-    install: false,
+  await runAdmission({ OBSERVABILITY_MODE: "exercise", ANALYTICS_EXERCISE_RUN_ID: "12", ANALYTICS_CLEANUP_RUN_ID: "34", OBSERVABILITY_EXERCISE_RUN_ID: "" });
+  await runAdmission({ OBSERVABILITY_MODE: "cleanup", ANALYTICS_EXERCISE_RUN_ID: "", ANALYTICS_CLEANUP_RUN_ID: "", OBSERVABILITY_EXERCISE_RUN_ID: "56" });
+  await assert.rejects(runAdmission({ OBSERVABILITY_MODE: "exercise", ANALYTICS_EXERCISE_RUN_ID: "12", ANALYTICS_CLEANUP_RUN_ID: "", OBSERVABILITY_EXERCISE_RUN_ID: "" }), { code: 1 });
+  await assert.rejects(runAdmission({ OBSERVABILITY_MODE: "cleanup", ANALYTICS_EXERCISE_RUN_ID: "12", ANALYTICS_CLEANUP_RUN_ID: "", OBSERVABILITY_EXERCISE_RUN_ID: "56" }), { code: 1 });
+  await assert.rejects(runAdmission({ OBSERVABILITY_MODE: "cleanup", GITHUB_REF: "refs/heads/branch", OBSERVABILITY_EXERCISE_RUN_ID: "56" }), { code: 1 });
+  await assert.rejects(runAdmission({ OBSERVABILITY_MODE: "cleanup", GITHUB_RUN_ATTEMPT: "2", OBSERVABILITY_EXERCISE_RUN_ID: "56" }), { code: 1 });
+
+  assert.deepEqual(steps.get("Check out repository").with, {
+    "fetch-depth": 0, ref: "${{ github.sha }}", "persist-credentials": false,
   });
-  for (const step of job.steps.filter(({ uses }) => uses !== undefined)) {
-    const [action] = step.uses.split("@");
-    assert.equal(isPinnedGitHubActionReference(step.uses, action), true);
+  assert.deepEqual(steps.get("Set up pnpm and Node.js").with, {
+    version: "11.28.1", runtime: "node@22.23.2", cache: false, install: false,
+  });
+  for (const { uses } of job.steps.filter(({ uses }) => uses !== undefined)) {
+    assert.equal(isPinnedGitHubActionReference(uses, uses.split("@")[0]), true);
   }
+  assert.match(steps.get("Verify approved revision and subject").run, /node scripts\/verify-approved-revision\.mjs/u);
+  assert.doesNotMatch(steps.get("Install and build trusted source").run, /check:capability-certification/u);
+  assert.equal(steps.get("Check capability certification").if, "inputs.mode == 'exercise'");
+  assert.match(steps.get("Check capability certification").run, /pnpm run check:capability-certification/u);
+  assert.match(steps.get("Verify fresh local scaffold").run, /certify-observability-error-diagnostics\.mjs --revision "\$GITHUB_SHA"/u);
+  const createCandidate = steps.get("Create deployment candidate");
+  assert.match(createCandidate.run, /CERTIFICATION_ROOT="\$RUNNER_TEMP\/observability-error-diagnostics-certification\/project"/u);
+  assert.match(createCandidate.run, /printf 'CERTIFICATION_ROOT=%s\\n' "\$CERTIFICATION_ROOT" >> "\$GITHUB_ENV"/u);
+  assert.match(steps.get("Verify deployment candidate before certification fixtures").run, /verifyGeneratedProject[\s\S]+requireAppRuntimeEvidence\(runtime/u);
+  assert.match(steps.get("Add certification fixtures").run, /overlayObservabilityDiagnosticsFixtures/u);
+  const prepare = steps.get("Prepare deployment candidate").run;
+  assert.match(prepare, /check:environment:deployment[\s\S]+check:prepared-artifact record staging[\s\S]+test:integration:cloudflare/u);
+  assert.match(prepare, /check:prepared-artifact verify staging[\s\S]+playwright\.preview\.config\.ts[\s\S]+check:prepared-artifact verify staging/u);
+
+  const exerciseOrder = [
+    "Validate trusted request", "Check capability certification", "Verify fresh local scaffold", "Add certification fixtures",
+    "Prepare deployment candidate", "Verify retained analytics Worker", "Deploy certification Worker",
+    "Upload deployed Worker identity", "Open protected Worker route", "Wait for deployed diagnostics readiness",
+    "Exercise deployed server diagnostics", "Test deployed browser diagnostics",
+    "Verify protected Worker after diagnostics", "Reconcile bounded certification matrix", "Upload certification receipts",
+  ].map((name) => steps.get(name).index);
+  assert.deepEqual(exerciseOrder, exerciseOrder.toSorted((left, right) => left - right));
+  assert.equal(steps.get("Verify retained analytics Worker").if, "inputs.mode == 'exercise'");
   assert.match(
-    stepsByName["Verify approved revision and subject"].run,
-    /node scripts\/verify-approved-revision\.mjs/u,
+    steps.get("Deploy certification Worker").run,
+    /check:prepared-artifact verify staging[\s\S]+observability-staging-worker\.mjs verify-closed[\s\S]+opennextjs-cloudflare deploy --env staging --name integration-test-deploy[\s\S]+--secrets-file "\$SECRET_FILE"[\s\S]+observability-staging-worker\.mjs record/u,
   );
-  assert.match(
-    stepsByName["Verify approved revision and subject"].run,
-    /git merge-base --is-ancestor 393225988aaed173e21dc547e69ff5b03305cf93 "\$GITHUB_SHA"/u,
-  );
-  assert.match(
-    stepsByName["Verify fresh local scaffold"].run,
-    /certify-observability-error-diagnostics\.mjs --revision "\$GITHUB_SHA"/u,
-  );
-  assert.match(
-    stepsByName["Create deployment candidate"].run,
-    /--profile app --name acme-app/u,
-  );
-  assert.match(
-    stepsByName["Verify deployment candidate before certification fixtures"].run,
-    /apps\/cli\/dist\/index\.js infer[\s\S]+apps\/cli\/dist\/index\.js doctor[\s\S]+apps\/cli\/dist\/index\.js diff/u,
-  );
-  assert.match(
-    stepsByName["Add certification fixtures"].run,
-    /observability-error-diagnostics/u,
-  );
-  assert.match(
-    stepsByName["Deploy certification Worker"].run,
-    /opennextjs-cloudflare deploy --name test-deploy/u,
-  );
-  assert.match(
-    stepsByName["Install observability provider secrets"].run,
-    /--version 0\.3\.0/u,
-  );
-  assert.match(
-    stepsByName["Wait for deployed diagnostics readiness"].run,
-    /--wait-readiness --base-url "\$OBSERVABILITY_DIAGNOSTICS_CERTIFICATION_URL" --revision "\$EXPECTED_REVISION" --deployment-receipt "\$DEPLOYMENT_RECEIPT"/u,
-  );
-  assert.match(
-    stepsByName["Wait for deployed diagnostics readiness"].run,
-    /observability-error-diagnostics-readiness-receipt\.json/u,
-  );
-  assert.ok(
-    job.steps.indexOf(stepsByName["Wait for deployed diagnostics readiness"]) >
-      job.steps.indexOf(stepsByName["Install observability provider secrets"]),
-  );
-  assert.ok(
-    job.steps.indexOf(stepsByName["Exercise deployed server diagnostics"]) >
-      job.steps.indexOf(stepsByName["Wait for deployed diagnostics readiness"]),
-  );
-  assert.match(
-    stepsByName["Test deployed browser diagnostics"].run,
-    /playwright test --config playwright\.deployed\.config\.ts --retries=0 tests\/e2e\/observability-error-diagnostics\.spec\.ts/u,
-  );
-  assert.match(
-    stepsByName["Reconcile bounded certification matrix"].run,
-    /--reconcile/u,
-  );
-  assert.equal(
-    stepsByName["Upload certification receipts"].with["retention-days"],
-    7,
-  );
-  assert.match(
-    stepsByName["Upload certification receipts"].with.path,
-    /observability-error-diagnostics-readiness-receipt\.json/u,
-  );
-  assert.doesNotMatch(
-    stepsByName["Upload certification receipts"].with.path,
-    /provider-secrets|cloudflare-deployments|raw|log|trace|screenshot|video/iu,
-  );
-  assert.deepEqual(enumerateSecretReferences(workflow), [
-    {
-      path: 'jobs.verify-and-deploy.steps["Deploy certification Worker"].env.CLOUDFLARE_ACCOUNT_ID',
-      reference: "secrets.CLOUDFLARE_ACCOUNT_ID",
-    },
-    {
-      path: 'jobs.verify-and-deploy.steps["Deploy certification Worker"].env.CLOUDFLARE_API_TOKEN',
-      reference: "secrets.CLOUDFLARE_API_TOKEN",
-    },
-    {
-      path: 'jobs.verify-and-deploy.steps["Install observability provider secrets"].env.CLOUDFLARE_ACCOUNT_ID',
-      reference: "secrets.CLOUDFLARE_ACCOUNT_ID",
-    },
-    {
-      path: 'jobs.verify-and-deploy.steps["Install observability provider secrets"].env.CLOUDFLARE_API_TOKEN',
-      reference: "secrets.CLOUDFLARE_API_TOKEN",
-    },
-    {
-      path: 'jobs.verify-and-deploy.steps["Install observability provider secrets"].env.BETTER_STACK_INGESTING_HOST',
-      reference: "secrets.BETTER_STACK_INGESTING_HOST",
-    },
-    {
-      path: 'jobs.verify-and-deploy.steps["Install observability provider secrets"].env.BETTER_STACK_SOURCE_TOKEN',
-      reference: "secrets.BETTER_STACK_SOURCE_TOKEN",
-    },
+  assert.match(steps.get("Wait for deployed diagnostics readiness").run, /--protected-staging --wait-readiness[\s\S]+worker-identity\.json/u);
+  assert.match(steps.get("Test deployed browser diagnostics").run, /playwright test --config playwright\.deployed\.config\.ts --retries=0 tests\/e2e\/observability-error-diagnostics\.spec\.ts/u);
+  assert.match(steps.get("Reconcile bounded certification matrix").run, /--protected-staging --reconcile/u);
+  assert.match(steps.get("Reconcile bounded certification matrix").run, /--readiness-receipt "\$RUNNER_TEMP\/observability-error-diagnostics-readiness-receipt\.json"/u);
+  assert.match(steps.get("Close route after failed exercise").if, /failure\(\)[\s\S]+steps\.open\.outcome/u);
+  assert.match(steps.get("Close route after failed exercise").run, /observability-staging-worker\.mjs close/u);
+  assert.equal(steps.get("Close Worker and remove temporary secrets").if, "inputs.mode == 'cleanup'");
+  assert.match(steps.get("Close Worker and remove temporary secrets").run, /observability-staging-worker\.mjs cleanup/u);
+  assert.equal(steps.get("Upload deployed Worker identity").with.name, "observability-staging-worker-identity");
+  assert.equal(steps.get("Upload deployed Worker identity").with["retention-days"], 90);
+  assert.equal(steps.get("Upload cleanup identity").with["retention-days"], 90);
+  const recoveryUpload = steps.get("Upload staging recovery evidence");
+  assert.match(recoveryUpload.if, /failure\(\) \|\| cancelled\(\)/u);
+  assert.ok(recoveryUpload.index > steps.get("Upload cleanup identity").index);
+  assert.deepEqual(recoveryUpload.with.path.trim().split("\n"), [
+    "${{ runner.temp }}/observability-staging/deployed-version.json",
+    "${{ runner.temp }}/observability-staging/cleanup-attempt.json",
   ]);
+  assert.equal(recoveryUpload.with["if-no-files-found"], "ignore");
+  assert.equal(steps.get("Upload certification receipts").with["retention-days"], 7);
+  assert.match(steps.get("Upload certification receipts").with.path, /observability-error-diagnostics-readiness-receipt\.json/u);
+  assert.doesNotMatch(steps.get("Upload certification receipts").with.path, /provider-secrets|cloudflare-deployments|raw|log|trace|screenshot|video/iu);
+
+  const deploymentSecrets = ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_DEPLOY_API_TOKEN"];
+  const accessSecrets = ["CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET"];
+  const secretSteps = {
+    "Verify retained analytics Worker": deploymentSecrets,
+    "Deploy certification Worker": [...deploymentSecrets, "BETTER_STACK_INGESTING_HOST", "BETTER_STACK_SOURCE_TOKEN"],
+    "Open protected Worker route": deploymentSecrets,
+    "Wait for deployed diagnostics readiness": accessSecrets,
+    "Exercise deployed server diagnostics": accessSecrets,
+    "Test deployed browser diagnostics": accessSecrets,
+    "Verify protected Worker after diagnostics": deploymentSecrets,
+    "Close route after failed exercise": deploymentSecrets,
+    "Close Worker and remove temporary secrets": deploymentSecrets,
+  };
+  const allowedSecrets = Object.entries(secretSteps).flatMap(([name, secrets]) =>
+    secrets.map((secret) => 'jobs.verify-and-deploy.steps["' + name + '"].env.' + secret + ':secrets.' + secret),
+  );
+  assert.deepEqual(
+    enumerateSecretReferences(workflow).map(({ path, reference }) => path + ":" + reference).sort(),
+    allowedSecrets.sort(),
+  );
   assert.doesNotMatch(
     source,
     /^  (?:pull_request|push|schedule):|continue-on-error|gh workflow run|wrangler\s+delete|betterstack\.com\/api|api\.betterstack|curl|retry/imu,

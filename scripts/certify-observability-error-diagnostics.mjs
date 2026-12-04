@@ -30,16 +30,13 @@ import {
 } from "../packages/builder-core/dist/index.js";
 import { generatedFixtureContracts } from "./verify-generated-skeletons.mjs";
 import { requireAppRuntimeEvidence } from "./certify-app-local.mjs";
+import { protectedObservabilityDiagnosticsSubject as subject } from "./exercise-observability-error-diagnostics.mjs";
 import { createCertificationPreflight, createCertificationRepositoryReaders } from "./lib/certification-preflight.mjs";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const exactRevisionPattern = /^[0-9a-f]{40}$/u;
 const publicRegistry = "https://registry.npmjs.org/";
 const commandTimeoutMilliseconds = 15 * 60 * 1000;
-const subject = Object.freeze({
-  descriptorVersion: "0.4.0",
-  behaviorContractDigest: "sha256:1da86ce88e9257fc0d33dfb0a9f379919c32b58f1337c4b4ae9699ded0770a16",
-});
 const expectedVerificationChecks = Object.freeze([
   "pnpm-version", "frozen-install", "peer-dependencies", "dependency-audit",
   "registry-signatures", "lint", "cloudflare-types", "typecheck", "unit-tests",
@@ -293,7 +290,16 @@ export function requireTreeIdenticalForTesting(root, snapshot) {
   return requireTreeIdentical(root, snapshot);
 }
 
-async function copyCertificationFixtures(projectRoot) {
+function applyFixtureReplacements(source, replacements) {
+  return replacements.reduce((content, [historical, current, count = 1]) => {
+    if (content.split(historical).length !== count + 1) {
+      throw createError("CERTIFICATION_FIXTURE_OVERLAY_FAILED");
+    }
+    return content.replaceAll(historical, current);
+  }, source);
+}
+
+export async function overlayObservabilityDiagnosticsFixtures(projectRoot, { hosted = false } = {}) {
   for (const mapping of fixtureMappings) {
     const source = join(fixtureRoot, mapping.source);
     const destination = join(projectRoot, mapping.destination);
@@ -302,19 +308,56 @@ async function copyCertificationFixtures(projectRoot) {
       if (mapping.source === "observability-error-diagnostics.spec.ts") {
         // Preserve the historical fixture. The disposable overlay runs the same cases for the current subject.
         const historical = await readFile(source, "utf8");
-        const oldSubjectDigest = "sha256:0fa9530d9b2b6de0438cadd400a80909e8f55a5cb6c3d7b3ecc59724088c5f43";
-        if (historical.split(oldSubjectDigest).length !== 2 ||
-            historical.split('descriptorVersion: "0.3.0"').length !== 2 ||
-            historical.split('version: "0.3.0"').length !== 2) {
-          throw createError("CERTIFICATION_FIXTURE_OVERLAY_FAILED");
-        }
-        const current = historical.replace(oldSubjectDigest, subject.behaviorContractDigest)
-          .replace('descriptorVersion: "0.3.0"', `descriptorVersion: "${subject.descriptorVersion}"`)
-          .replace('version: "0.3.0"', `version: "${subject.descriptorVersion}"`);
+        const current = applyFixtureReplacements(historical, [
+          ["sha256:0fa9530d9b2b6de0438cadd400a80909e8f55a5cb6c3d7b3ecc59724088c5f43", subject.behaviorContractDigest],
+          ['descriptorVersion: "0.3.0"', `descriptorVersion: "${subject.descriptorVersion}"`],
+          ['version: "0.3.0"', `version: "${subject.descriptorVersion}"`],
+          [
+            'import { expect, test, type Page, type Request, type Response } from "@playwright/test";',
+            'import type { Page, Request, Response } from "@playwright/test";\nimport { expect, test } from "./application-test";\nimport type { ApplicationResponse } from "./application-transport";',
+          ],
+          [
+            "async function exerciseLocalServerCases(page: Page, revision: string)",
+            "async function exerciseLocalServerCases(getApplicationResponse: (path: string) => Promise<ApplicationResponse>, revision: string)",
+          ],
+          ["page.request.get(", "getApplicationResponse(", 3],
+          ["async ({ page }) => {", "async ({ page, getApplicationResponse }) => {"],
+          ["exerciseLocalServerCases(page, revision)", "exerciseLocalServerCases(getApplicationResponse, revision)"],
+          ["await route.continue();", "await route.fallback();"],
+          ["  page.on(\"request\", (request) => {", [
+            "  let diagnosticNavigationRequests = 0;",
+            '  page.on("request", (request) => {',
+            '    if (request.isNavigationRequest() && new URL(request.url()).pathname === "/certification/diagnostics") {',
+            "      diagnosticNavigationRequests += 1;",
+            "    }",
+          ].join("\n")],
+          ["  await page.close();", "  expect(diagnosticNavigationRequests).toBe(2);\n  await page.close();"],
+        ]);
+        await writeFile(destination, current, { flag: "wx" });
+      } else if (mapping.source === "apps/web/app/api/certification/diagnostics/route.ts") {
+        const historical = await readFile(source, "utf8");
+        const current = applyFixtureReplacements(historical, [[
+          "        BETTER_STACK_INGESTING_HOST: controlledDiagnosticHost,",
+          "        APPLICATION_ENVIRONMENT: isRecord(previousEnvironment) ? previousEnvironment.APPLICATION_ENVIRONMENT : undefined,\n        BETTER_STACK_INGESTING_HOST: controlledDiagnosticHost,",
+        ]]);
         await writeFile(destination, current, { flag: "wx" });
       } else {
         await copyFile(source, destination, constants.COPYFILE_EXCL);
       }
+    } catch {
+      throw createError("CERTIFICATION_FIXTURE_OVERLAY_FAILED");
+    }
+  }
+  if (hosted) {
+    const applicationTest = join(projectRoot, "apps/web/tests/e2e/application-test.ts");
+    try {
+      const generated = await readFile(applicationTest, "utf8");
+      // The hosted workflow already spent its explicit readiness budget before Playwright.
+      const staged = applyFixtureReplacements(generated, [[
+        "if (process.env.DEPLOY_URL) await transport.waitForApplication();",
+        'if (process.env.DEPLOY_URL && process.env.OBSERVABILITY_DIAGNOSTICS_SCOPE !== "browser-only") await transport.waitForApplication();',
+      ]]);
+      await writeFile(applicationTest, staged);
     } catch {
       throw createError("CERTIFICATION_FIXTURE_OVERLAY_FAILED");
     }
@@ -400,7 +443,7 @@ function fixtureVerifierFor(revision) {
     await mkdir(temporary, { mode: 0o700 });
     await mkdir(store, { mode: 0o700 });
     await writeFile(userConfiguration, "", { flag: "wx", mode: 0o600 });
-    await copyCertificationFixtures(projectRoot);
+    await overlayObservabilityDiagnosticsFixtures(projectRoot);
 
     const childEnvironment = {
       ...environment,
