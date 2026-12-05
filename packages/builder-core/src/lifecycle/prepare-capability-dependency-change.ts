@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import type { ProjectConfiguration} from "../contracts/project.js";
 import type { ValidationResult } from "../contracts/result.js";
 import { createRecipeLockfileUrl, parsePackageManifest, resolveRecipeLockfileVersion } from "../generation/recipe-lockfiles.js";
-import { usesRetainedDependencies } from "../generation/recipe-lockfile-versions.js";
+import { retainedDependencyPolicy } from "../generation/recipe-lockfile-versions.js";
 import type { RenderedSkeleton } from "../generation/render-skeleton.js";
 import type { RepositoryReader } from "../repository/repository-reader.js";
 import { jsonValuesEqual } from "../serialization/canonical-json.js";
@@ -83,7 +83,7 @@ export async function prepareCapabilityDependencyChange<P extends ProjectConfigu
     const sourceVersion = resolveRecipeLockfileVersion(input.current.project, source, sourceWorkspace.content);
     const targetVersion = resolveRecipeLockfileVersion(input.desired.project, target, targetWorkspace.content);
     if (sourceVersion === undefined || targetVersion === undefined ||
-        usesRetainedDependencies(sourceVersion) !== usesRetainedDependencies(targetVersion)) throw new Error("LOCKFILE_UNSUPPORTED");
+        retainedDependencyPolicy(sourceVersion) !== retainedDependencyPolicy(targetVersion)) throw new Error("LOCKFILE_UNSUPPORTED");
     const sourceLock = await readFile(createRecipeLockfileUrl(sourceVersion), "utf8");
     const targetLock = await readFile(createRecipeLockfileUrl(targetVersion), "utf8");
     if (sourceLock !== actualLock.content) throw new Error("LOCKFILE_DRIFTED");

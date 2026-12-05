@@ -13,6 +13,7 @@ import {
 } from "../catalog/capability-catalog.js";
 import { createGenerationRenderingContext, isApplicationEnvironmentRenderingContext } from "../catalog/verified-package-versions.js";
 import { currentNextVersion, globModuleEntriesPatch } from "./recipe-lockfiles.js";
+import type { RetainedDependencyPolicy } from "./recipe-lockfile-versions.js";
 import { backgroundJobDeliveryVersions, type ManagedSurfaceDescriptor } from "../contracts/capability.js";
 import {
   type ProjectConfiguration,
@@ -86,7 +87,7 @@ export type SkeletonRenderingContext = Readonly<{
   retainPublicContentRouting?: true;
   retainDuplicateLocalizedNavigation?: true;
   retainPersistenceTarget?: true;
-  retainDependencyPolicy?: true;
+  retainDependencyPolicy?: RetainedDependencyPolicy;
   retainHealthDelivery?: true;
   retainObservabilityTransport?: true;
 }>;
@@ -538,7 +539,7 @@ export async function renderProjectTemplates(
   retainSections?: true,
   retainPublicContentRouting?: true,
   retainPersistenceTarget?: true,
-  retainDependencyPolicy?: true,
+  retainDependencyPolicy?: RetainedDependencyPolicy,
   retainHealthDelivery?: true,
   retainDuplicateLocalizedNavigation?: true,
   retainObservabilityTransport?: true,

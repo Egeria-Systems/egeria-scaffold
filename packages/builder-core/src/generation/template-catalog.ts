@@ -3,6 +3,7 @@ import { backgroundJobFiles } from "../catalog/capability-catalog.js";
 import type { ContractIssue, ValidationResult } from "../contracts/result.js";
 import type { ProfileIdentifier } from "../contracts/profile.js";
 import { globModuleEntriesPatch } from "./recipe-lockfiles.js";
+import { previousDependencyPolicy, type RetainedDependencyPolicy } from "./recipe-lockfile-versions.js";
 import { deriveTemplateDestination } from "./render-template.js";
 
 export type TemplateCatalogEntry = Readonly<{
@@ -499,7 +500,7 @@ export function createTemplateCatalog(
   retainSections?: true,
   retainPublicContentRouting?: true,
   retainPersistenceTarget?: true,
-  retainDependencyPolicy?: true,
+  retainDependencyPolicy?: RetainedDependencyPolicy,
   retainHealthDelivery?: true,
   retainDuplicateLocalizedNavigation?: true,
   retainObservabilityTransport?: true,
@@ -509,8 +510,13 @@ export function createTemplateCatalog(
   }
   const app = profile === "app";
   const productionSite = app || profile === "site";
+  const workspaceSource = retainDependencyPolicy === true
+    ? "common/dependency-security/retained-transitives/pnpm-workspace.yaml"
+    : retainDependencyPolicy === previousDependencyPolicy
+      ? "common/dependency-security/retained-cross-spawn-7.1.0/pnpm-workspace.yaml"
+      : "common/dependency-security/pnpm-workspace.yaml";
   const sources = [
-    ...(retainDependencyPolicy ? [] : [{
+    ...(retainDependencyPolicy === true ? [] : [{
       source: "common/dependency-security/" + globModuleEntriesPatch.path,
       destinationSource: "common/" + globModuleEntriesPatch.path,
       contentKind: "text" as const,
@@ -527,8 +533,7 @@ export function createTemplateCatalog(
       "common/docs/environments.md",
     ])),
     ...commonTemplateSources.map(entry => entry.source === "common/pnpm-workspace.yaml"
-      ? { ...entry, source: retainDependencyPolicy ? "common/dependency-security/retained-transitives/pnpm-workspace.yaml"
-        : "common/dependency-security/pnpm-workspace.yaml", destinationSource: entry.source }
+      ? { ...entry, source: workspaceSource, destinationSource: entry.source }
       : [
       "common/apps/web/package.json.template",
       "common/apps/web/tests/setup/component.ts",
