@@ -1,0 +1,286 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  createCalendlyStagingWorker,
+  requireCalendlyEventUrl,
+  verifyCalendlyAnonymousDenial,
+  verifyCalendlyStagingReadiness,
+} from "../../scripts/booking-calendly-staging.mjs";
+
+const revision = "b".repeat(40);
+const predecessorRevision = "a".repeat(40);
+const name = "integration-test-deploy";
+const hostname = `${name}.qa-team.workers.dev`;
+const origin = `https://${hostname}`;
+const previousWorker = {
+  name,
+  deploymentId: "11111111-1111-4111-8111-111111111111",
+  versionId: "22222222-2222-4222-8222-222222222222",
+};
+const deployedWorker = {
+  name,
+  deploymentId: "33333333-3333-4333-8333-333333333333",
+  versionId: "44444444-4444-4444-8444-444444444444",
+};
+const identity = (headSha, worker) => ({ headSha, hostname, environment: name, identityKnown: true, worker });
+const predecessor = identity(predecessorRevision, previousWorker);
+const deployment = identity(revision, deployedWorker);
+const deployOutput = `Current Version ID: ${deployedWorker.versionId}\n`;
+
+function analyticsEvidence({ badCleanup = false, artifactExpired = false, ancestral = true } = {}) {
+  const sharedRun = {
+    path: ".github/workflows/analytics-certification.yml", event: "workflow_dispatch", head_branch: "main",
+    run_attempt: 1, status: "completed", conclusion: "success", head_sha: predecessorRevision,
+  };
+  return {
+    async readRun(id) {
+      if (id === "101") return { ...sharedRun, id: 101, updated_at: "2026-12-04T12:00:00Z" };
+      if (id === "102") return {
+        ...sharedRun, id: 102, created_at: "2026-12-04T12:05:00Z",
+        conclusion: badCleanup ? "failure" : "success",
+      };
+    },
+    async requireAncestor(head) { return ancestral && head === predecessorRevision; },
+    async readArtifact(run, artifact, member, revisionNamed) {
+      if (artifactExpired) throw new Error("Synthetic expired artifact");
+      if (run.id === 101) {
+        assert.equal(artifact, `analytics-certification-worker-identity-${predecessorRevision}`);
+        assert.equal(member, "worker-identity.json");
+        assert.equal(revisionNamed, true);
+        return predecessor;
+      }
+      assert.equal(artifact, "analytics-certification-cleanup-receipt");
+      assert.equal(member, "analytics-certification-receipt.json");
+      return {
+        schemaVersion: "3.0.0", ok: true, mode: "cleanup",
+        subject: {
+          identifier: "analytics", version: "0.2.0",
+          behaviorContractDigest: "sha256:5a8ac0ab5ae5b7adbd020c96f209c05d7ebe084215393a5a1f4293fe0480184b",
+        },
+        repository: "Egeria-Systems/egeria-scaffold", headRef: "refs/heads/main",
+        headSha: predecessorRevision, exerciseRevision: predecessorRevision, environment: name, worker: name,
+        resourceDisposition: "cloudflare-retained-or-absent-workers-dev-disabled",
+        measurements: { workerInitialState: "present", siteInitialState: "present" },
+        checks: ["exercise-identity-reconciled", "dedicated-worker-retained-disabled-or-absent", "web-analytics-site-retained-manual-or-absent"],
+      };
+    },
+  };
+}
+
+function cloudflare() {
+  const state = {
+    activeWorker: previousWorker, accountSubdomain: "qa-team", failEnable: false, deferEnable: false, keepOpen: false,
+    split: false, secrets: [], route: { enabled: false, previews_enabled: false },
+  };
+  const writes = [];
+  const success = (result) => Response.json({ success: true, result });
+  const controlPlaneFetch = async (url, options) => {
+    const target = new URL(url);
+    assert.equal(target.origin, "https://api.cloudflare.com");
+    assert.match(target.pathname, new RegExp(`^/client/v4/accounts/${"c".repeat(32)}/workers/`));
+    assert.equal(options.redirect, "error");
+    assert.equal(options.headers.Authorization, "Bearer synthetic-deploy-token");
+    if (target.pathname.endsWith("/workers/subdomain")) return success({ subdomain: state.accountSubdomain });
+    const resource = target.pathname.split("/").at(-1);
+    if (options.method === "POST") {
+      assert.equal(resource, "subdomain");
+      const update = JSON.parse(options.body);
+      writes.push(update);
+      if (update.enabled && state.deferEnable) {
+        state.pendingEnable = update;
+        throw new DOMException("Synthetic update timeout", "TimeoutError");
+      }
+      if (update.enabled || !state.keepOpen) state.route = update;
+      return state.failEnable && update.enabled ? new Response(null, { status: 503 }) : success({});
+    }
+    if (resource === "subdomain") return success(state.route);
+    if (resource === "secrets") return success(state.secrets);
+    if (resource === "deployments") {
+      return success([{
+        id: state.activeWorker.deploymentId, created_on: "2026-12-04T12:06:00Z",
+        versions: state.split
+          ? [{ version_id: previousWorker.versionId, percentage: 50 }, { version_id: deployedWorker.versionId, percentage: 50 }]
+          : [{ version_id: state.activeWorker.versionId, percentage: 100 }],
+      }]);
+    }
+    assert.equal(resource, name);
+    return success({});
+  };
+  const worker = createCalendlyStagingWorker({
+    origin, revision, accountId: "c".repeat(32), deploymentToken: "synthetic-deploy-token", controlPlaneFetch,
+  });
+  return { worker, state, writes };
+}
+
+const previousRuns = { exerciseRunId: "101", cleanupRunId: "102" };
+
+test("accepts one canonical event URL and rejects other URLs", () => {
+  const event = "https://calendly.com/qa-team/demo";
+  assert.equal(requireCalendlyEventUrl(event), event);
+  for (const value of [
+    undefined, "", "http://calendly.com/qa-team/demo", "https://calendly.com/qa-team/demo\n",
+    "https://calendly.com", "https://calendly.com/qa-team/demo/", "https://calendly.com/qa-team/demo/other",
+    "https://calendly.com/qa-team/demo?q=1", "https://calendly.com/qa-team/demo#fragment",
+    "https://calendly.com.evil.invalid/qa-team/demo", "https://x@calendly.com/qa-team/demo",
+    "https://calendly.com:443/qa-team/demo", "https://calendly.com/qa-team/%64emo",
+    "https://calendly.com/qa-team/K", "https://calendly.com/qa-team/ſ",
+  ]) assert.throws(() => requireCalendlyEventUrl(value), { code: "CALENDLY_STAGING_EVENT_INVALID" });
+});
+
+test("admission requires successful ancestral exercise and cleanup evidence before accepting the parked Worker", async () => {
+  const { worker, writes } = cloudflare();
+  assert.deepEqual(await worker.admit(previousRuns, analyticsEvidence()), predecessor);
+  for (const fault of [{ badCleanup: true }, { artifactExpired: true }, { ancestral: false }]) {
+    await assert.rejects(worker.admit(previousRuns, analyticsEvidence(fault)));
+  }
+  await assert.rejects(worker.admit({ exerciseRunId: "101", cleanupRunId: "101" }, analyticsEvidence()));
+  assert.deepEqual(writes, []);
+});
+
+test("admission refuses a different account, split deployment, runtime secrets, alternate URL or replacement", async () => {
+  for (const fault of [
+    { accountSubdomain: "unrelated" }, { split: true },
+    { secrets: [{ name: "UNEXPECTED", type: "secret_text" }] },
+    { route: { enabled: true, previews_enabled: false } },
+    { route: { enabled: false, previews_enabled: true } }, { activeWorker: deployedWorker },
+  ]) {
+    const { worker, state, writes } = cloudflare();
+    Object.assign(state, fault);
+    await assert.rejects(worker.admit(previousRuns, analyticsEvidence()));
+    assert.deepEqual(writes, []);
+  }
+});
+
+test("records the single provider-confirmed deploy version while closed before allowing a route change", async () => {
+  const { worker, state, writes } = cloudflare();
+  await assert.rejects(worker.record(predecessor, deployOutput));
+  state.activeWorker = deployedWorker;
+  await assert.rejects(worker.record(predecessor, `${deployOutput}${deployOutput}`));
+  await assert.rejects(worker.record(predecessor, `Current Version ID: ${previousWorker.versionId}\n`));
+  assert.deepEqual(await worker.record(predecessor, deployOutput), deployment);
+  await assert.rejects(worker.open({ ...deployment, hostname: "other.workers.dev" }));
+  await assert.rejects(worker.open({ ...deployment, headSha: predecessorRevision }));
+  assert.deepEqual(writes, []);
+  await worker.open(deployment);
+  assert.deepEqual(state.route, { enabled: true, previews_enabled: false });
+  await worker.close(deployment, true);
+  assert.deepEqual(state.route, { enabled: false, previews_enabled: false });
+  assert.deepEqual(writes, [{ enabled: true, previews_enabled: false }, { enabled: false, previews_enabled: false }]);
+});
+
+test("an ambiguous enable still disables the exact recorded Worker and requires reconciliation", async () => {
+  const { worker, state, writes } = cloudflare();
+  state.activeWorker = deployedWorker;
+  state.failEnable = true;
+  await assert.rejects(worker.open(deployment));
+  assert.equal(state.route.enabled, true);
+  await assert.rejects(worker.close(deployment, false), { code: "CALENDLY_STAGING_OPEN_UNCONFIRMED" });
+  assert.equal(state.route.enabled, false);
+  assert.deepEqual(writes, [{ enabled: true, previews_enabled: false }, { enabled: false, previews_enabled: false }]);
+});
+
+test("closure stays unconfirmed when a timed-out enable can land after the closed readback", async () => {
+  const { worker, state, writes } = cloudflare();
+  state.activeWorker = deployedWorker;
+  state.deferEnable = true;
+  await assert.rejects(worker.open(deployment), { name: "TimeoutError" });
+  await assert.rejects(worker.close(deployment, false), { code: "CALENDLY_STAGING_OPEN_UNCONFIRMED" });
+  assert.deepEqual(state.route, { enabled: false, previews_enabled: false });
+  assert.deepEqual(writes, [{ enabled: true, previews_enabled: false }, { enabled: false, previews_enabled: false }]);
+
+  state.route = state.pendingEnable;
+  assert.deepEqual(state.route, { enabled: true, previews_enabled: false });
+});
+
+test("closure refuses to touch a replacement and refuses to report an open route or retained secret", async () => {
+  const { worker, state, writes } = cloudflare();
+  state.route.enabled = true;
+  await assert.rejects(worker.close(deployment, true));
+  assert.deepEqual(writes, []);
+  state.activeWorker = deployedWorker;
+  state.keepOpen = true;
+  await assert.rejects(worker.close(deployment, true));
+  state.keepOpen = false;
+  state.secrets = [{ name: "UNEXPECTED", type: "secret_text" }];
+  await assert.rejects(worker.close(deployment, true));
+  assert.equal(state.route.enabled, false);
+});
+
+const readiness = { origin, revision, identity: deployment, clientId: "synthetic-client", clientSecret: "synthetic-secret" };
+
+test("readiness requires anonymous denial and the exact authenticated active version", async () => {
+  const calls = [];
+  const response = (url, options) => {
+    calls.push({ origin: new URL(url).origin, path: new URL(url).pathname, ...options });
+    if (calls.length === 1 || calls.length === 4) return new Response(null, { status: 403 });
+    if (calls.length === 2) return Response.json({ status: "ok", build: { releaseId: previousWorker.versionId } });
+    return Response.json({ status: "ok", build: { releaseId: deployedWorker.versionId } });
+  };
+  assert.deepEqual(await verifyCalendlyStagingReadiness(readiness, { request: response, wait: async () => {} }),
+    { anonymousStatus: 403, authorizedStatus: 200, versionId: deployedWorker.versionId });
+  assert.equal(calls.length, 4);
+  for (const call of calls) {
+    assert.equal(call.origin, origin);
+    assert.equal(call.path, "/api/health");
+    assert.equal(call.redirect, "error");
+  }
+  for (const call of [calls[0], calls[3]]) {
+    assert.equal(call.headers["CF-Access-Client-Id"], undefined);
+    assert.equal(call.headers["CF-Access-Client-Secret"], undefined);
+  }
+  for (const call of calls.slice(1, 3)) {
+    assert.equal(call.headers["CF-Access-Client-Id"], readiness.clientId);
+    assert.equal(call.headers["CF-Access-Client-Secret"], readiness.clientSecret);
+  }
+});
+
+test("readiness sends nothing with mismatched identity or missing credentials and stops on anonymous access", async () => {
+  let requests = 0;
+  const request = () => { requests += 1; return Response.json({}); };
+  for (const changes of [{ identity: predecessor }, { clientSecret: "" }, { origin: "https://example.test" }]) {
+    await assert.rejects(verifyCalendlyStagingReadiness({ ...readiness, ...changes }, { request }));
+  }
+  assert.equal(requests, 0);
+  await assert.rejects(verifyCalendlyStagingReadiness(readiness, { request }), { code: "CALENDLY_STAGING_ANONYMOUS_ALLOWED" });
+  assert.equal(requests, 1);
+});
+
+test("readiness refuses anonymous access that appears after an authenticated response", async () => {
+  let requests = 0;
+  const request = () => {
+    requests += 1;
+    if (requests === 1) return new Response(null, { status: 403 });
+    return Response.json({ status: "ok", build: { releaseId: deployedWorker.versionId } });
+  };
+  await assert.rejects(verifyCalendlyStagingReadiness(readiness, { request }), { code: "CALENDLY_STAGING_ANONYMOUS_ALLOWED" });
+  assert.equal(requests, 3);
+});
+
+test("readiness refuses an anonymous HTTP 200 even when its body cannot be cancelled", async () => {
+  let requests = 0;
+  const request = () => {
+    requests += 1;
+    if (requests === 1 || requests === 5) return new Response(null, { status: 403 });
+    if (requests === 3) {
+      const body = new ReadableStream({
+        start(controller) { controller.error(new Error("Synthetic response stream failure")); },
+      });
+      return new Response(body, { status: 200 });
+    }
+    return Response.json({ status: "ok", build: { releaseId: deployedWorker.versionId } });
+  };
+  await assert.rejects(verifyCalendlyStagingReadiness(readiness, { request }), { code: "CALENDLY_STAGING_ANONYMOUS_ALLOWED" });
+  assert.equal(requests, 3);
+});
+
+test("the closed-origin check requires real anonymous denial without Access credentials", async () => {
+  const request = (url, options) => {
+    assert.equal(new URL(url).origin, origin);
+    assert.equal(options.redirect, "error");
+    assert.equal(options.headers["CF-Access-Client-Secret"], undefined);
+    return new Response(null, { status: 401 });
+  };
+  assert.equal(await verifyCalendlyAnonymousDenial(origin, request), 401);
+  await assert.rejects(verifyCalendlyAnonymousDenial(origin, () => new Response(null, { status: 302 })),
+    { code: "CALENDLY_STAGING_ANONYMOUS_ALLOWED" });
+});
