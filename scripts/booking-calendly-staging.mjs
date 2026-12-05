@@ -1,0 +1,211 @@
+import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { updateAnalyticsCertificationWorkerRoute } from "./analytics-certification-provider-receipt.mjs";
+import {
+  createObservabilityStagingWorker,
+  readAnalyticsPredecessor,
+  readGitHubEvidence,
+  readObservabilityDeployVersion,
+  requireObservabilityStagingIdentity,
+  requireObservabilityStagingOrigin,
+} from "./observability-staging-worker.mjs";
+
+const workerName = "integration-test-deploy";
+const userAgent = "egeria-booking-calendly-staging";
+const requestTimeout = 5000;
+const maximumReadinessRequests = 8;
+const readOnlyHeaders = { "User-Agent": userAgent };
+
+function stagingError(reason) {
+  const code = `CALENDLY_STAGING_${reason}`;
+  return Object.assign(new Error(code), { code });
+}
+
+export function requireCalendlyEventUrl(value) {
+  if (typeof value !== "string" || value.length > 2048 ||
+      !/^https:\/\/calendly\.com\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/u.test(value) ||
+      URL.parse(value)?.href !== value) throw stagingError("EVENT_INVALID");
+  return value;
+}
+
+export function createCalendlyStagingWorker({ origin, revision, accountId, deploymentToken, controlPlaneFetch = fetch }) {
+  const { hostname } = requireObservabilityStagingOrigin(origin);
+  const worker = createObservabilityStagingWorker({ origin, revision, accountId, deploymentToken, controlPlaneFetch });
+  const workersEndpoint = `https://api.cloudflare.com/client/v4/accounts/${accountId}/workers`;
+  const endpoint = `${workersEndpoint}/scripts/${workerName}`;
+  const headers = { Authorization: `Bearer ${deploymentToken}` };
+  const request = (url, options) => controlPlaneFetch(url, {
+    ...options, redirect: "error", signal: AbortSignal.timeout(10_000),
+  });
+
+  async function changeRoute(workerIdentity, enabled) {
+    await updateAnalyticsCertificationWorkerRoute(request, endpoint, headers, {
+      context: { headSha: revision, environment: workerName, hostname, worker: workerName },
+      workerIdentity, enabled,
+    });
+  }
+
+  return {
+    async admit(previousRuns, evidence) {
+      const predecessor = await readAnalyticsPredecessor({ ...previousRuns, hostname }, evidence);
+      await worker.preflight(predecessor);
+      return predecessor;
+    },
+    verifyClosed(predecessor) { return worker.preflight(predecessor); },
+    async record(predecessor, deploymentOutput) {
+      const previous = requireObservabilityStagingIdentity(predecessor, hostname);
+      const versionId = readObservabilityDeployVersion(deploymentOutput);
+      return worker.recordBaseline(previous.worker, versionId);
+    },
+    async open(deployment) {
+      const identity = requireObservabilityStagingIdentity(deployment, hostname, revision);
+      await worker.verifyParked(identity.worker);
+      await changeRoute(identity, true);
+    },
+    async close(deployment) {
+      const identity = requireObservabilityStagingIdentity(deployment, hostname, revision);
+      const account = await request(`${workersEndpoint}/subdomain`, { headers });
+      const result = await account.json();
+      if (!account.ok || result?.success !== true || hostname !== `${workerName}.${result.result?.subdomain}.workers.dev`) {
+        throw stagingError("WORKER_INVALID");
+      }
+      await changeRoute(identity, false);
+      await worker.verifyParked(identity.worker);
+    },
+  };
+}
+
+function accessHeaders(clientId, clientSecret) {
+  if (!/^\S+$/u.test(clientId ?? "") || !/^\S+$/u.test(clientSecret ?? "")) throw stagingError("ACCESS_INVALID");
+  return { ...readOnlyHeaders, "CF-Access-Client-Id": clientId, "CF-Access-Client-Secret": clientSecret };
+}
+
+function probeHealth(site, request, headers) {
+  return request(new URL("/api/health", site), {
+    headers, redirect: "error", signal: AbortSignal.timeout(requestTimeout),
+  });
+}
+
+export async function verifyCalendlyAnonymousDenial(origin, request = fetch) {
+  const site = requireObservabilityStagingOrigin(origin);
+  const response = await probeHealth(site, request, readOnlyHeaders);
+  await response.body?.cancel();
+  if (response.status !== 401 && response.status !== 403) throw stagingError("ANONYMOUS_ALLOWED");
+  return response.status;
+}
+
+export async function verifyCalendlyStagingReadiness(
+  { origin, revision, identity, clientId, clientSecret },
+  { request = fetch, wait = delay } = {},
+) {
+  const site = requireObservabilityStagingOrigin(origin);
+  const { worker: { versionId } } = requireObservabilityStagingIdentity(identity, site.hostname, revision);
+  const headers = accessHeaders(clientId, clientSecret);
+  await verifyCalendlyAnonymousDenial(origin, request);
+  for (let attempt = 1; attempt <= maximumReadinessRequests; attempt += 1) {
+    try {
+      const response = await probeHealth(site, request, headers);
+      if (response.status === 200) {
+        const health = await response.json();
+        if (health?.status === "ok" && health.build?.releaseId === versionId) {
+          const confirmedDenial = await verifyCalendlyAnonymousDenial(origin, request);
+          return { anonymousStatus: confirmedDenial, authorizedStatus: 200, versionId };
+        }
+      } else {
+        await response.body?.cancel();
+      }
+    } catch (error) {
+      if (error?.code === "CALENDLY_STAGING_ANONYMOUS_ALLOWED") throw error;
+      // A running deployment may take a few read-only probes to serve the selected version.
+    }
+    if (attempt < maximumReadinessRequests) await wait(1000);
+  }
+  throw stagingError("READINESS_UNVERIFIED");
+}
+
+async function readBoundedFile(path, maximum) {
+  const stats = await lstat(path);
+  if (!stats.isFile() || stats.size === 0 || stats.size > maximum) throw stagingError("EVIDENCE_INVALID");
+  return readFile(path, "utf8");
+}
+
+async function runCommand(command, environment) {
+  const {
+    DEPLOY_URL: origin, GITHUB_SHA: revision, GITHUB_REF: ref, GITHUB_REPOSITORY: repository,
+    GITHUB_EVENT_NAME: eventName, GITHUB_RUN_ATTEMPT: attempt, RUNNER_TEMP: runnerTemp,
+    ANALYTICS_EXERCISE_RUN_ID: exerciseRunId, ANALYTICS_CLEANUP_RUN_ID: cleanupRunId,
+    CF_ACCESS_CLIENT_ID: clientId, CF_ACCESS_CLIENT_SECRET: clientSecret,
+  } = environment;
+  if (process.argv.length !== 3 || repository !== "Egeria-Systems/egeria-scaffold" || ref !== "refs/heads/main" ||
+      eventName !== "workflow_dispatch" || attempt !== "1" || !/^[0-9a-f]{40}$/u.test(revision ?? "") ||
+      revision !== environment.EXPECTED_REVISION || !runnerTemp || !isAbsolute(runnerTemp)) throw stagingError("DISPATCH_INVALID");
+
+  const { hostname } = requireObservabilityStagingOrigin(origin);
+  const directory = join(runnerTemp, "booking-calendly-staging");
+  const read = async (name) => JSON.parse(await readBoundedFile(join(directory, name), 8192));
+  const write = (name, value) => writeFile(join(directory, name), `${JSON.stringify(value)}\n`, { mode: 0o600, flag: "wx" });
+
+  if (command === "validate") {
+    requireCalendlyEventUrl(environment.CALENDLY_TEST_URL);
+    accessHeaders(clientId, clientSecret);
+    return;
+  }
+  if (command === "ready") {
+    const identity = await read("worker-identity.json");
+    const result = await verifyCalendlyStagingReadiness({ origin, revision, identity, clientId, clientSecret });
+    await write("readiness.json", { headSha: revision, ...result });
+    return;
+  }
+  if (command === "closed-access") {
+    const identity = requireObservabilityStagingIdentity(await read("closed-worker.json"), hostname, revision);
+    const anonymousStatus = await verifyCalendlyAnonymousDenial(origin);
+    await write("closure-receipt.json", { ...identity, workersDevEnabled: false, previewUrlsEnabled: false, workerSecretCount: 0, anonymousStatus });
+    return;
+  }
+
+  const worker = createCalendlyStagingWorker({
+    origin, revision, accountId: environment.CLOUDFLARE_ACCOUNT_ID, deploymentToken: environment.CLOUDFLARE_DEPLOY_API_TOKEN,
+  });
+  const readPredecessor = () => read("predecessor.json");
+  switch (command) {
+    case "preflight": {
+      await mkdir(directory, { mode: 0o700 });
+      const predecessor = await worker.admit({ exerciseRunId, cleanupRunId }, readGitHubEvidence(environment.GITHUB_TOKEN, directory));
+      await write("predecessor.json", predecessor);
+      return;
+    }
+    case "verify-closed":
+      await worker.verifyClosed(await readPredecessor());
+      return;
+    case "record": {
+      const predecessor = await readPredecessor();
+      const output = await readBoundedFile(join(directory, "deploy.log"), 65_536);
+      const deployment = await worker.record(predecessor, output);
+      await write("worker-identity.json", deployment);
+      return;
+    }
+    case "open":
+      await worker.open(await read("worker-identity.json"));
+      return;
+    case "close": {
+      const identity = requireObservabilityStagingIdentity(await read("worker-identity.json"), hostname, revision);
+      await worker.close(identity);
+      await write("closed-worker.json", { ...identity, workersDevEnabled: false, previewUrlsEnabled: false, workerSecretCount: 0 });
+      return;
+    }
+    default: throw stagingError("COMMAND_INVALID");
+  }
+}
+
+if (fileURLToPath(import.meta.url) === process.argv[1]) {
+  try {
+    await runCommand(process.argv[2], process.env);
+  } catch (error) {
+    const code = /^(?:CALENDLY|OBSERVABILITY)_STAGING_[A-Z_]+$/u.test(error?.code ?? "")
+      ? error.code : "CALENDLY_STAGING_OPERATION_FAILED";
+    process.stderr.write(`${code}\n`);
+    process.exitCode = 1;
+  }
+}

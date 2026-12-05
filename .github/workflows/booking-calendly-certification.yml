@@ -4,39 +4,45 @@ on:
   workflow_dispatch:
     inputs:
       expected_revision:
-        description: Exact reviewed revision approved for certification
+        description: Exact reviewed main revision approved for protected staging
         required: true
         type: string
-      calendly_url:
-        description: Synthetic Calendly event URL
+      analytics_exercise_run_id:
+        description: Successful analytics exercise that recorded the parked Worker
+        required: true
+        type: string
+      analytics_cleanup_run_id:
+        description: Successful paired analytics cleanup that closed the parked Worker
         required: true
         type: string
 
 permissions:
+  actions: read
   contents: read
 
-jobs:
-  check-hosted-eligibility:
-    runs-on: ubuntu-24.04
-    permissions: {}
-    steps:
-      - name: Refuse shared hosted certification
-        run: |
-          printf '%s\n' 'Shared hosted certification is unavailable for booking-calendly@0.2.0. See docs/governance/shared-test-deployment.md for protected staging requirements.' >&2
-          exit 1
+concurrency:
+  group: integration-test-deploy
+  cancel-in-progress: false
+  queue: max
 
+jobs:
   verify-and-deploy:
-    needs: check-hosted-eligibility
-    concurrency:
-      group: test-deploy
-      cancel-in-progress: false
-      queue: max
-    if: github.ref == 'refs/heads/main'
+    if: github.repository == 'Egeria-Systems/egeria-scaffold' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment:
-      name: test-deploy
+      name: integration-test-deploy
       url: ${{ vars.DEPLOY_URL }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      APPLICATION_ENVIRONMENT: staging
+      CLOUDFLARE_ENV: staging
+      DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+      NEXT_PUBLIC_SITE_URL: ${{ vars.DEPLOY_URL }}
+      BUILD_SOURCE_REVISION: ${{ github.sha }}
+      EXPECTED_REVISION: ${{ inputs.expected_revision }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -54,9 +60,23 @@ jobs:
           install: false
 
       - name: Verify approved revision
-        env:
-          EXPECTED_REVISION: ${{ inputs.expected_revision }}
         run: node scripts/verify-approved-revision.mjs
+
+      - name: Validate protected inputs
+        env:
+          CALENDLY_TEST_URL: ${{ secrets.CALENDLY_TEST_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: node scripts/booking-calendly-staging.mjs validate
+
+      - name: Verify closed analytics predecessor
+        env:
+          ANALYTICS_EXERCISE_RUN_ID: ${{ inputs.analytics_exercise_run_id }}
+          ANALYTICS_CLEANUP_RUN_ID: ${{ inputs.analytics_cleanup_run_id }}
+          GITHUB_TOKEN: ${{ github.token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_DEPLOY_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
+        run: node scripts/booking-calendly-staging.mjs preflight
 
       - name: Install builder dependencies
         run: pnpm install --frozen-lockfile
@@ -71,85 +91,162 @@ jobs:
         run: pnpm --filter @egeria-systems/cli run test
 
       - name: Create fresh-added deployment candidate
-        env:
-          CALENDLY_URL: ${{ inputs.calendly_url }}
-          CERTIFICATION_OWNER: ${{ runner.temp }}/booking-calendly-certification
         run: |
           umask 077
-          test -n "$CALENDLY_URL"
-          node scripts/certify-booking-calendly.mjs --calendly-url "$CALENDLY_URL" --output-root "$CERTIFICATION_OWNER" > "$RUNNER_TEMP/booking-calendly-local-receipt.json"
-          test "$(wc -l < "$RUNNER_TEMP/booking-calendly-local-receipt.json")" -eq 1
+          CERTIFICATION_OWNER="$RUNNER_TEMP/booking-calendly-certification"
+          EVIDENCE_DIRECTORY="$RUNNER_TEMP/booking-calendly-staging"
+          node scripts/certify-booking-calendly.mjs --output-root "$CERTIFICATION_OWNER" > "$EVIDENCE_DIRECTORY/local-certification.json"
+          printf 'CERTIFICATION_ROOT=%s/project\n' "$CERTIFICATION_OWNER" >> "$GITHUB_ENV"
+          printf 'EVIDENCE_DIRECTORY=%s\n' "$EVIDENCE_DIRECTORY" >> "$GITHUB_ENV"
 
       - name: Install deployment candidate dependencies
-        env:
-          CERTIFICATION_ROOT: ${{ runner.temp }}/booking-calendly-certification/project
         run: pnpm --dir "$CERTIFICATION_ROOT" install --frozen-lockfile
 
       - name: Test deployment candidate unit behavior
-        env:
-          CERTIFICATION_ROOT: ${{ runner.temp }}/booking-calendly-certification/project
         run: pnpm --dir "$CERTIFICATION_ROOT/apps/web" run test:unit
 
       - name: Test deployment candidate component behavior
-        env:
-          CERTIFICATION_ROOT: ${{ runner.temp }}/booking-calendly-certification/project
         run: pnpm --dir "$CERTIFICATION_ROOT/apps/web" run test:component
 
-      - name: Build and prepare deployment candidate
-        env:
-          CERTIFICATION_ROOT: ${{ runner.temp }}/booking-calendly-certification/project
+      - name: Pin the disposable staging candidate
         run: |
-          pnpm --dir "$CERTIFICATION_ROOT" run build:cloudflare
-          pnpm --dir "$CERTIFICATION_ROOT/apps/web" run test:integration:cloudflare
-          node --input-type=module -e '
-            import { readFileSync, writeFileSync } from "node:fs";
-            import { isDeepStrictEqual } from "node:util";
-            import { contractForGeneratedProject } from "./scripts/verify-generated-skeletons.mjs";
-            import { inspectAppEffectBuild } from "./scripts/verify-app-transition-visuals.mjs";
-            import { requireAppRuntimeEvidence } from "./scripts/certify-app-local.mjs";
-            try {
-              const root = process.env.CERTIFICATION_ROOT;
-              const receiptPath = `${process.env.RUNNER_TEMP}/booking-calendly-local-receipt.json`;
-              const receipt = JSON.parse(readFileSync(receiptPath, "utf8"));
-              const registry = JSON.parse(readFileSync("certifications/capabilities.json", "utf8"));
-              if (receipt.ok !== true || receipt.profile !== "app" || !isDeepStrictEqual(receipt.subject, registry.records["booking-calendly"].subject)) throw new Error();
-              requireAppRuntimeEvidence(receipt, "app-calendly");
-              const files = contractForGeneratedProject("app-calendly").expectedFiles.map(path => ({ path, content: readFileSync(`${root}/${path}`) }));
-              const build = { fixture: "app-calendly", ...await inspectAppEffectBuild(root, files) };
-              const workerIntegration = { executed: ["app-calendly"], skipped: [] };
-              requireAppRuntimeEvidence({ workerIntegration, appBuildEvidence: [build] }, "app-calendly");
-              writeFileSync(receiptPath, `${JSON.stringify({ ...receipt, evidenceRevision: process.env.GITHUB_SHA, deploymentWorkerIntegration: workerIntegration, deploymentAppBuildEvidence: [build] })}\n`, { mode: 0o600 });
-            } catch {
-              process.stderr.write("{\"ok\":false,\"code\":\"CERTIFICATION_DEPLOYMENT_BUILD_INVALID\"}\n");
-              process.exitCode = 1;
-            }
-          '
-          test "$(wc -l < "$RUNNER_TEMP/booking-calendly-local-receipt.json")" -eq 1
-          test "$(wc -c < "$RUNNER_TEMP/booking-calendly-local-receipt.json")" -le 65536
-          pnpm --dir "$CERTIFICATION_ROOT/apps/web" run browser:install:ci
+          cp tests/capability-certification/fixtures/booking-calendly-provider/booking-calendly-provider.spec.ts "$CERTIFICATION_ROOT/apps/web/tests/e2e/booking-calendly-provider.spec.ts"
+          git -C "$CERTIFICATION_ROOT" add --all
+          git -C "$CERTIFICATION_ROOT" -c user.name="Calendly Certification Workflow" -c user.email="certification@example.invalid" commit -m "Record Calendly certification source"
+          printf 'CALENDLY_GENERATED_REVISION=%s\n' "$(git -C "$CERTIFICATION_ROOT" rev-parse HEAD)" >> "$GITHUB_ENV"
 
-      - name: Deploy certification Worker
+      - name: Prepare staging artifact
         env:
-          CERTIFICATION_ROOT: ${{ runner.temp }}/booking-calendly-certification/project
+          NEXT_PUBLIC_CALENDLY_URL: ${{ secrets.CALENDLY_TEST_URL }}
+        run: |
+          umask 077
+          BUILD_LOG="$EVIDENCE_DIRECTORY/prepared-build.log"
+          trap 'rm -f "$BUILD_LOG"' EXIT
+          exec 3>&2
+          trap 'printf "%s\n" "Calendly staging build or runtime verification failed." >&3' ERR
+          {
+            pnpm --dir "$CERTIFICATION_ROOT/apps/web" run check:environment:deployment
+            pnpm --dir "$CERTIFICATION_ROOT" run build
+            pnpm --dir "$CERTIFICATION_ROOT/apps/web" exec opennextjs-cloudflare build --skipNextBuild
+            pnpm --dir "$CERTIFICATION_ROOT/apps/web" run check:prepared-artifact record staging "$EXPECTED_REVISION" --builder-generated="$CALENDLY_GENERATED_REVISION"
+            pnpm --dir "$CERTIFICATION_ROOT/apps/web" run test:integration:cloudflare
+            node --input-type=module <<'CHECKS'
+          import { createHash } from "node:crypto";
+          import { readFileSync, writeFileSync } from "node:fs";
+          import { isDeepStrictEqual } from "node:util";
+          import { requireAppRuntimeEvidence } from "./scripts/certify-app-local.mjs";
+          import { inspectAppEffectBuild } from "./scripts/verify-app-transition-visuals.mjs";
+          import { contractForGeneratedProject } from "./scripts/verify-generated-skeletons.mjs";
+
+          const { CERTIFICATION_ROOT: root, EVIDENCE_DIRECTORY: directory, GITHUB_SHA, CALENDLY_GENERATED_REVISION } = process.env;
+          const receipt = JSON.parse(readFileSync(`${directory}/local-certification.json`, "utf8"));
+          const registry = JSON.parse(readFileSync("certifications/capabilities.json", "utf8"));
+          if (receipt.ok !== true || receipt.profile !== "app" || receipt.mode !== "popup" ||
+              !isDeepStrictEqual(receipt.subject, registry.records["booking-calendly"].subject)) process.exit(1);
+          requireAppRuntimeEvidence(receipt, "app-calendly");
+          const files = contractForGeneratedProject("app-calendly").expectedFiles.map(path => ({ path, content: readFileSync(`${root}/${path}`) }));
+          const deploymentAppBuildEvidence = [{ fixture: "app-calendly", ...await inspectAppEffectBuild(root, files) }];
+          const deploymentWorkerIntegration = { executed: ["app-calendly"], skipped: [] };
+          requireAppRuntimeEvidence({ workerIntegration: deploymentWorkerIntegration, appBuildEvidence: deploymentAppBuildEvidence }, "app-calendly");
+          const lockfileSha256 = createHash("sha256").update(readFileSync(`${root}/pnpm-lock.yaml`)).digest("hex");
+          const result = { ...receipt, evidenceRevision: GITHUB_SHA, generatedRevision: CALENDLY_GENERATED_REVISION,
+            lockfileSha256, deploymentWorkerIntegration, deploymentAppBuildEvidence };
+          writeFileSync(`${directory}/prepared-candidate.json`, `${JSON.stringify(result)}\n`, { mode: 0o600, flag: "wx" });
+          CHECKS
+          } > "$BUILD_LOG" 2>&1
+
+      - name: Install Chromium
+        run: pnpm --dir "$CERTIFICATION_ROOT/apps/web" run browser:install:ci
+
+      - name: Verify prepared artifact before deployment
+        run: |
+          pnpm --dir "$CERTIFICATION_ROOT/apps/web" run check:prepared-artifact verify staging "$EXPECTED_REVISION" --builder-generated="$CALENDLY_GENERATED_REVISION"
+          test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$EXPECTED_REVISION"
+
+      - name: Deploy closed Worker
+        env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_DEPLOY_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
         run: |
-          test -n "$CLOUDFLARE_ACCOUNT_ID"
-          test -n "$CLOUDFLARE_API_TOKEN"
-          pnpm --dir "$CERTIFICATION_ROOT/apps/web" exec opennextjs-cloudflare deploy --name test-deploy
+          umask 077
+          node scripts/booking-calendly-staging.mjs verify-closed
+          DEPLOY_LOG="$EVIDENCE_DIRECTORY/deploy.log"
+          trap 'rm -f "$DEPLOY_LOG"' EXIT
+          if ! CLOUDFLARE_API_TOKEN="$CLOUDFLARE_DEPLOY_API_TOKEN" WRANGLER_SEND_METRICS=false NO_COLOR=1 FORCE_COLOR=0 \
+            pnpm --dir "$CERTIFICATION_ROOT/apps/web" exec opennextjs-cloudflare deploy --env staging --name integration-test-deploy \
+              -- --x-provision=false --x-auto-create=false > "$DEPLOY_LOG" 2>&1; then
+            printf '%s\n' 'Closed Calendly deployment failed. Verify the live Worker identity and both URL controls before any further action.' >&2
+            exit 1
+          fi
+          node scripts/booking-calendly-staging.mjs record
 
-      - name: Test deployed application behavior
-        env:
-          CERTIFICATION_ROOT: ${{ runner.temp }}/booking-calendly-certification/project
-          PLAYWRIGHT_DEPLOYED_URL: ${{ vars.DEPLOY_URL }}
-        run: |
-          test -n "$PLAYWRIGHT_DEPLOYED_URL"
-          pnpm --dir "$CERTIFICATION_ROOT/apps/web" run test:e2e:deployed
-
-      - name: Upload local certification receipt
+      - name: Upload parked Worker identity
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: booking-calendly-local-receipt
-          path: ${{ runner.temp }}/booking-calendly-local-receipt.json
+          name: booking-calendly-parked-worker-identity
+          path: ${{ runner.temp }}/booking-calendly-staging/worker-identity.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Open protected Worker route
+        id: open
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_DEPLOY_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
+        run: node scripts/booking-calendly-staging.mjs open
+
+      - name: Verify protected readiness
+        env:
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: node scripts/booking-calendly-staging.mjs ready
+
+      - name: Test deployed Calendly behavior
+        timeout-minutes: 3
+        env:
+          CALENDLY_TEST_URL: ${{ secrets.CALENDLY_TEST_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: |
+          umask 077
+          BROWSER_LOG="$EVIDENCE_DIRECTORY/browser.log"
+          trap 'rm -f "$BROWSER_LOG"' EXIT
+          if ! pnpm --dir "$CERTIFICATION_ROOT/apps/web" run test:e2e:deployed booking-calendly-provider.spec.ts > "$BROWSER_LOG" 2>&1; then
+            printf '%s\n' 'The protected Calendly popup or fallback check failed.' >&2
+            exit 1
+          fi
+          printf '%s\n' '{"popupSchedulingControls":true,"fallbackApprovedUrlReturnedHtml":true,"bookingSubmitted":false}' > "$EVIDENCE_DIRECTORY/provider-journey.json"
+
+      - name: Close protected Worker route
+        id: close
+        if: always() && (steps.open.outcome == 'success' || steps.open.outcome == 'failure' || steps.open.outcome == 'cancelled')
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_DEPLOY_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
+        run: node scripts/booking-calendly-staging.mjs close
+
+      - name: Verify closed anonymous access
+        id: closed_access
+        if: always() && steps.close.outcome == 'success'
+        run: node scripts/booking-calendly-staging.mjs closed-access
+
+      - name: Upload staging closure evidence
+        if: always() && steps.closed_access.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: booking-calendly-staging-closure
+          path: ${{ runner.temp }}/booking-calendly-staging/closure-receipt.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload protected staging receipt
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: booking-calendly-staging-receipt
+          path: |
+            ${{ runner.temp }}/booking-calendly-staging/prepared-candidate.json
+            ${{ runner.temp }}/booking-calendly-staging/readiness.json
+            ${{ runner.temp }}/booking-calendly-staging/provider-journey.json
+            ${{ runner.temp }}/booking-calendly-staging/closure-receipt.json
           if-no-files-found: error
           retention-days: 7

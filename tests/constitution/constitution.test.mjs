@@ -1448,7 +1448,7 @@ test("ordinary repository CI exposes stable fail-safe quality jobs", async () =>
     resolve(repositoryRoot, ".github/workflows/booking-calendly-certification.yml"),
     "utf8",
   );
-  assert.match(bookingWorkflow, /run test:unit[\s\S]+run test:component[\s\S]+Deploy certification Worker/u);
+  assert.match(bookingWorkflow, /run test:unit[\s\S]+run test:component[\s\S]+Deploy closed Worker/u);
 });
 
 test("generated jobs aggregate rejects incomplete selected verification", async () => {
@@ -2738,7 +2738,6 @@ test("the synthetic client journey workflow is manual, protected, and content-sa
 test("the shared deployment lease is limited to eligible manual jobs", async (context) => {
   const [
     compatibilitySource,
-    calendlySource,
     observabilitySource,
     syntheticClientSource,
     web3formsSource,
@@ -2746,7 +2745,6 @@ test("the shared deployment lease is limited to eligible manual jobs", async (co
     compatibilityRecord,
   ] = await Promise.all([
     readRepositoryFile(".github/workflows/compatibility-proof.yml"),
-    readRepositoryFile(".github/workflows/booking-calendly-certification.yml"),
     readRepositoryFile(
       ".github/workflows/observability-error-diagnostics-certification.yml",
     ),
@@ -2766,7 +2764,6 @@ test("the shared deployment lease is limited to eligible manual jobs", async (co
   assert.equal(compatibility.jobs["verify-and-deploy"].needs, undefined);
 
   for (const [source, subject] of [
-    [calendlySource, "booking-calendly@0.2.0"],
     [web3formsSource, "contact-form-web3forms@0.2.0"],
   ]) {
     await context.test(subject, async () => {
@@ -2797,7 +2794,7 @@ test("the shared deployment lease is limited to eligible manual jobs", async (co
     });
   }
 
-  for (const source of [compatibilitySource, calendlySource, web3formsSource]) {
+  for (const source of [compatibilitySource, web3formsSource]) {
     const workflow = parse(source);
     assert.deepEqual(workflow.jobs["verify-and-deploy"].environment, {
       name: "test-deploy",
@@ -2812,10 +2809,6 @@ test("the shared deployment lease is limited to eligible manual jobs", async (co
   assert.match(
     compatibilitySource,
     /run deploy -- --name test-deploy/u,
-  );
-  assert.match(
-    calendlySource,
-    /opennextjs-cloudflare deploy --name test-deploy/u,
   );
   assert.match(
     web3formsSource,
@@ -2869,205 +2862,90 @@ test("the shared deployment lease is limited to eligible manual jobs", async (co
   assert.match(compatibilityRecord, /shared-test-deployment\.md/u);
 });
 
-test("the historical Calendly deployment job retains manual revision and credential controls", async () => {
-  const source = await readRepositoryFile(
-    ".github/workflows/booking-calendly-certification.yml",
-  );
+test("Calendly uses one exact protected manual deployment through verified closure", async () => {
+  const source = await readRepositoryFile(".github/workflows/booking-calendly-certification.yml");
+  const policy = await readRepositoryFile("docs/governance/shared-test-deployment.md");
   const workflow = parse(source);
-
   assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
-  assert.deepEqual(workflow.on.workflow_dispatch.inputs, {
-    expected_revision: {
-      description: "Exact reviewed revision approved for certification",
-      required: true,
-      type: "string",
-    },
-    calendly_url: {
-      description: "Synthetic Calendly event URL",
-      required: true,
-      type: "string",
-    },
-  });
-  assert.deepEqual(workflow.permissions, { contents: "read" });
+  const inputs = workflow.on.workflow_dispatch.inputs;
+  assert.deepEqual(Object.keys(inputs).sort(), ["analytics_cleanup_run_id", "analytics_exercise_run_id", "expected_revision"]);
+  assert.ok(Object.values(inputs).every(({ type, required }) => type === "string" && required === true));
+  assert.deepEqual(workflow.permissions, { actions: "read", contents: "read" });
+  assert.deepEqual(workflow.concurrency, { group: "integration-test-deploy", "cancel-in-progress": false, queue: "max" });
+  assert.deepEqual(Object.keys(workflow.jobs), ["verify-and-deploy"]);
   const job = workflow.jobs["verify-and-deploy"];
-  assert.deepEqual(job.concurrency, {
-    group: "test-deploy",
-    "cancel-in-progress": false,
-    queue: "max",
-  });
-  assert.equal(job.if, "github.ref == 'refs/heads/main'");
-  assert.equal(job["runs-on"], "ubuntu-24.04");
-  assert.equal(job["timeout-minutes"], 60);
-  assert.deepEqual(job.environment, {
-    name: "test-deploy",
-    url: "${{ vars.DEPLOY_URL }}",
-  });
-  assert.doesNotMatch(JSON.stringify(job.env ?? {}), /\$\{\{\s*runner\./u);
+  assert.match(job.if, /github\.repository == 'Egeria-Systems\/egeria-scaffold' && github\.ref == 'refs\/heads\/main' && github\.run_attempt == '1'/u);
+  assert.deepEqual(job.environment, { name: "integration-test-deploy", url: "${{ vars.DEPLOY_URL }}" });
+  assert.equal(job.env.APPLICATION_ENVIRONMENT, "staging");
+  assert.equal(job.env.DEPLOY_URL, job.env.NEXT_PUBLIC_SITE_URL);
+  assert.doesNotMatch(JSON.stringify(job.env), /\$\{\{\s*runner\./u);
 
-  const stepsByName = Object.fromEntries(
-    job.steps.map((step) => [step.name, step]),
-  );
-  const certificationOwner =
-    "${{ runner.temp }}/booking-calendly-certification";
-  const certificationRoot = `${certificationOwner}/project`;
-  assert.deepEqual(
-    stepsByName["Create fresh-added deployment candidate"].env,
-    {
-      CALENDLY_URL: "${{ inputs.calendly_url }}",
-      CERTIFICATION_OWNER: certificationOwner,
-    },
-  );
-  assert.equal(stepsByName["Build builder"].run, "pnpm run build:builder");
-  assert.equal(
-    stepsByName["Test compiled lifecycle behavior"].run,
-    "pnpm --filter @egeria-systems/cli run test",
-  );
-  assert.match(
-    stepsByName["Create fresh-added deployment candidate"].run,
-    /node scripts\/certify-booking-calendly\.mjs [^\n]*--output-root "\$CERTIFICATION_OWNER"/u,
-  );
-  assert.doesNotMatch(
-    stepsByName["Create fresh-added deployment candidate"].run,
-    /pnpm run verify:booking-calendly-certification/u,
-  );
-  assert.doesNotMatch(
-    stepsByName["Create fresh-added deployment candidate"].run,
-    /apps\/cli\/dist\/index\.js create/u,
-  );
-  assert.deepEqual(stepsByName["Build and prepare deployment candidate"].env, {
-    CERTIFICATION_ROOT: certificationRoot,
-  });
-  assert.equal(
-    isPinnedGitHubActionReference(
-      stepsByName["Check out repository"].uses,
-      "actions/checkout",
-    ),
-    true,
-  );
-  assert.deepEqual(stepsByName["Check out repository"].with, {
-    "fetch-depth": 0,
-    ref: "${{ github.sha }}",
-    "persist-credentials": false,
-  });
-  assert.equal(
-    isPinnedGitHubActionReference(
-      stepsByName["Set up pnpm and Node.js"].uses,
-      "pnpm/setup",
-    ),
-    true,
-  );
-  assert.deepEqual(stepsByName["Set up pnpm and Node.js"].with, {
-    version: "11.28.1",
-    runtime: "node@22.23.2",
-    cache: false,
-    install: false,
-  });
-  assert.deepEqual(stepsByName["Verify approved revision"].env, {
-    EXPECTED_REVISION: "${{ inputs.expected_revision }}",
-  });
-  assert.equal(
-    stepsByName["Verify approved revision"].run,
-    "node scripts/verify-approved-revision.mjs",
-  );
-  assert.equal(
-    isPinnedGitHubActionReference(
-      stepsByName["Upload local certification receipt"].uses,
-      "actions/upload-artifact",
-    ),
-    true,
-  );
-  assert.equal(
-    stepsByName["Upload local certification receipt"].with["retention-days"],
-    7,
-  );
+  const steps = Object.fromEntries(job.steps.map(step => [step.name, step]));
+  const checkout = steps["Check out repository"];
+  assert.equal(isPinnedGitHubActionReference(checkout.uses, "actions/checkout"), true);
+  assert.deepEqual(checkout.with, { "fetch-depth": 0, ref: "${{ github.sha }}", "persist-credentials": false });
+  assert.equal(isPinnedGitHubActionReference(steps["Set up pnpm and Node.js"].uses, "pnpm/setup"), true);
+  assert.equal(steps["Verify approved revision"].run, "node scripts/verify-approved-revision.mjs");
+  assert.equal(steps["Verify closed analytics predecessor"].env.ANALYTICS_EXERCISE_RUN_ID, "${{ inputs.analytics_exercise_run_id }}");
+  assert.equal(steps["Verify closed analytics predecessor"].env.ANALYTICS_CLEANUP_RUN_ID, "${{ inputs.analytics_cleanup_run_id }}");
 
-  const revisionIndex = job.steps.findIndex(
-    ({ name }) => name === "Verify approved revision",
-  );
-  const deployIndex = job.steps.findIndex(
-    ({ name }) => name === "Deploy certification Worker",
-  );
-  const candidateIndex = job.steps.findIndex(
-    ({ name }) => name === "Create fresh-added deployment candidate",
-  );
-  const builderBuildIndex = job.steps.findIndex(
-    ({ name }) => name === "Build builder",
-  );
-  const lifecycleTestIndex = job.steps.findIndex(
-    ({ name }) => name === "Test compiled lifecycle behavior",
-  );
-  const unitTestIndex = job.steps.findIndex(
-    ({ name }) => name === "Test deployment candidate unit behavior",
-  );
-  const componentTestIndex = job.steps.findIndex(
-    ({ name }) => name === "Test deployment candidate component behavior",
-  );
-  const buildIndex = job.steps.findIndex(
-    ({ name }) => name === "Build and prepare deployment candidate",
-  );
-  const deployedTestIndex = job.steps.findIndex(
-    ({ name }) => name === "Test deployed application behavior",
-  );
-  assert.ok(
-    revisionIndex > -1 &&
-      revisionIndex < builderBuildIndex &&
-      builderBuildIndex < lifecycleTestIndex &&
-      lifecycleTestIndex < candidateIndex &&
-      candidateIndex < unitTestIndex &&
-      unitTestIndex < componentTestIndex &&
-      componentTestIndex < buildIndex &&
-      buildIndex < deployIndex,
-  );
-  assert.ok(deployIndex < deployedTestIndex);
-  assert.deepEqual(stepsByName["Deploy certification Worker"].env, {
-    CLOUDFLARE_ACCOUNT_ID: "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}",
-    CLOUDFLARE_API_TOKEN: "${{ secrets.CLOUDFLARE_API_TOKEN }}",
-    CERTIFICATION_ROOT: certificationRoot,
+  const ordered = [
+    "Verify approved revision", "Validate protected inputs", "Verify closed analytics predecessor",
+    "Build builder", "Test compiled lifecycle behavior", "Create fresh-added deployment candidate",
+    "Test deployment candidate unit behavior", "Test deployment candidate component behavior",
+    "Prepare staging artifact", "Verify prepared artifact before deployment", "Deploy closed Worker", "Upload parked Worker identity",
+    "Open protected Worker route", "Verify protected readiness", "Test deployed Calendly behavior",
+    "Close protected Worker route", "Verify closed anonymous access",
+  ].map(name => job.steps.findIndex(step => step.name === name));
+  assert.ok(ordered.every((position, index) => position >= 0 && (index === 0 || position > ordered[index - 1])));
+  assert.match(steps["Create fresh-added deployment candidate"].run, /node scripts\/certify-booking-calendly\.mjs --output-root/u);
+  assert.match(steps["Prepare staging artifact"].run, /check:prepared-artifact record staging/u);
+  const verifyArtifact = steps["Verify prepared artifact before deployment"];
+  assert.equal(verifyArtifact.env, undefined);
+  assert.match(verifyArtifact.run, /check:prepared-artifact verify staging[\s\S]+git ls-remote/u);
+  const deploy = steps["Deploy closed Worker"].run;
+  assert.match(deploy, /booking-calendly-staging\.mjs verify-closed[\s\S]+deploy --env staging --name integration-test-deploy[\s\S]+--x-provision=false --x-auto-create=false/u);
+  assert.doesNotMatch(deploy, /check:prepared-artifact|git ls-remote/u);
+  assert.doesNotMatch(deploy, credentialBoundPackageCommandPattern);
+  const browser = steps["Test deployed Calendly behavior"].run;
+  assert.match(browser, /test:e2e:deployed booking-calendly-provider\.spec\.ts[\s\S]+> "\$[A-Z_]+" 2>&1/u);
+  assert.match(browser, /"fallbackApprovedUrlReturnedHtml":true/u);
+  assert.doesNotMatch(browser, /cat |tee |continue-on-error/u);
+  assert.equal(steps["Open protected Worker route"].id, "open");
+  assert.match(steps["Close protected Worker route"].if, /always\(\).*steps\.open\.outcome == 'success'.*steps\.open\.outcome == 'failure'.*steps\.open\.outcome == 'cancelled'/u);
+  assert.equal(steps["Verify closed anonymous access"].env, undefined);
+
+  const boundary = (step, key, reference = key) => ({
+    path: `jobs.verify-and-deploy.steps["${step}"].env.${key}`, reference: `secrets.${reference}`,
   });
+  const controlPlane = step => ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_DEPLOY_API_TOKEN"].map(key => boundary(step, key));
+  const access = step => ["CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET"].map(key => boundary(step, key));
   assertWorkflowSecretBoundary(workflow, [
-    {
-      path: 'jobs.verify-and-deploy.steps["Deploy certification Worker"].env.CLOUDFLARE_ACCOUNT_ID',
-      reference: "secrets.CLOUDFLARE_ACCOUNT_ID",
-    },
-    {
-      path: 'jobs.verify-and-deploy.steps["Deploy certification Worker"].env.CLOUDFLARE_API_TOKEN',
-      reference: "secrets.CLOUDFLARE_API_TOKEN",
-    },
+    boundary("Validate protected inputs", "CALENDLY_TEST_URL"),
+    ...access("Validate protected inputs"),
+    ...controlPlane("Verify closed analytics predecessor"),
+    boundary("Prepare staging artifact", "NEXT_PUBLIC_CALENDLY_URL", "CALENDLY_TEST_URL"),
+    ...controlPlane("Deploy closed Worker"),
+    ...controlPlane("Open protected Worker route"),
+    ...access("Verify protected readiness"),
+    boundary("Test deployed Calendly behavior", "CALENDLY_TEST_URL"),
+    ...access("Test deployed Calendly behavior"),
+    ...controlPlane("Close protected Worker route"),
   ]);
-  assert.deepEqual(
-    stepsByName["Test deployed application behavior"].env,
-    {
-      CERTIFICATION_ROOT: certificationRoot,
-      PLAYWRIGHT_DEPLOYED_URL: "${{ vars.DEPLOY_URL }}",
-    },
-  );
 
-  const secretSteps = job.steps.filter((step) =>
-    JSON.stringify(step).includes("secrets.CLOUDFLARE_"),
-  );
-  assert.deepEqual(
-    secretSteps.map(({ name }) => name),
-    ["Deploy certification Worker"],
-  );
-  assert.doesNotMatch(
-    stepsByName["Deploy certification Worker"].run,
-    credentialBoundPackageCommandPattern,
-  );
-  assert.doesNotMatch(
-    stepsByName["Deploy certification Worker"].run,
-    /calendly/iu,
-  );
-  assert.match(
-    stepsByName["Deploy certification Worker"].run,
-    /opennextjs-cloudflare deploy --name test-deploy/u,
-  );
-  assert.doesNotMatch(source, /^  (?:pull_request|push|schedule):/mu);
-  assert.doesNotMatch(source, /wrangler delete|calendly\.com\/api|provider token/iu);
-
-  assert.match(
-    stepsByName["Create fresh-added deployment candidate"].run,
-    /booking-calendly-local-receipt\.json/u,
-  );
+  const uploads = job.steps.filter(step => /actions\/upload-artifact@/u.test(step.uses ?? ""));
+  assert.deepEqual(uploads.map(step => step.with.name), [
+    "booking-calendly-parked-worker-identity",
+    "booking-calendly-staging-closure",
+    "booking-calendly-staging-receipt",
+  ]);
+  for (const step of uploads) {
+    assert.equal(isPinnedGitHubActionReference(step.uses, "actions/upload-artifact"), true);
+    assert.equal(step.with["if-no-files-found"], "error");
+    assert.doesNotMatch(step.with.path, /test-results|playwright-report|\.log|\.open-next|\*/u);
+  }
+  assert.doesNotMatch(source, /check-hosted-eligibility|--calendly-url|--name test-deploy|provider token|wrangler delete|PLAYWRIGHT_DEPLOYED_URL/u);
+  assert.match(policy, /\[Calendly exercise\]\(#protected-calendly-staging\)/u);
 });
 
 test("repository documentation has no broken local Markdown links", async () => {
