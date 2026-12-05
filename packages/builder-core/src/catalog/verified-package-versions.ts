@@ -5,7 +5,7 @@ import type { ValidationResult } from "../contracts/result.js";
 import { installedStateSchema, type InstalledState } from "../contracts/state.js";
 import type { ApplicationEnvironmentRenderingContext } from "../generation/render-skeleton.js";
 import { declaresCurrentNext, globModuleEntriesPatch, hasCurrentNextFingerprint, installedRecipeLockfileVersion, parsePackageManifest } from "../generation/recipe-lockfiles.js";
-import { usesRetainedDependencies } from "../generation/recipe-lockfile-versions.js";
+import { previousDependencyPolicy, retainedDependencyPolicy, type RetainedDependencyPolicy } from "../generation/recipe-lockfile-versions.js";
 import { analyticsConsentTemplates, healthDeliveryTemplates, observabilityTransportTemplates, retainedSectionTemplates, type AnalyticsConsentView } from "../generation/template-catalog.js";
 import { createApplicationEnvironmentProfileRecipes } from "../profiles/profile-recipes.js";
 import { createCachingRepositoryReader } from "../repository/cache-reader.js";
@@ -46,7 +46,7 @@ export function createGenerationRenderingContext(
 function withInstalledChoices(
   context: ApplicationEnvironmentRenderingContext,
   priorConsentSession: boolean,
-  retainDependencyPolicy: boolean,
+  retainDependencyPolicy: RetainedDependencyPolicy | undefined,
   retainHealthDelivery: boolean,
   retainDuplicateLocalizedNavigation: boolean,
   retainObservabilityTransport: boolean,
@@ -54,7 +54,7 @@ function withInstalledChoices(
   return {
     ...context,
     ...(priorConsentSession ? { retainAnalyticsConsentSession: true } : {}),
-    ...(retainDependencyPolicy ? { retainDependencyPolicy: true } : {}),
+    ...(retainDependencyPolicy === undefined ? {} : { retainDependencyPolicy }),
     ...(retainHealthDelivery ? { retainHealthDelivery: true } : {}),
     ...(retainDuplicateLocalizedNavigation ? { retainDuplicateLocalizedNavigation: true } : {}),
     ...(retainObservabilityTransport ? { retainObservabilityTransport: true } : {}),
@@ -108,7 +108,7 @@ export function createCapabilityChangeRenderingContext(
   return withInstalledChoices(
     context,
     target.preserveInstalledAnalyticsConsent && installed.retainAnalyticsConsentSession === true,
-    installed.retainDependencyPolicy === true,
+    installed.retainDependencyPolicy,
     installed.retainHealthDelivery === true,
     installed.retainDuplicateLocalizedNavigation === true,
     installed.retainObservabilityTransport === true,
@@ -274,7 +274,7 @@ export function createVerifiedProjectSnapshot(
   const lockfileVersion = installedRecipeLockfileVersion(stateValue);
   if (lockfileVersion === undefined || projectValue.ejectedAreas.includes("pnpm-workspace.yaml") ||
       projectValue.ejectedAreas.includes("pnpm-lock.yaml") ||
-      (!usesRetainedDependencies(lockfileVersion) && projectValue.ejectedAreas.includes(globModuleEntriesPatch.path))) return invalidProjectSnapshot();
+      (retainedDependencyPolicy(lockfileVersion) !== true && projectValue.ejectedAreas.includes(globModuleEntriesPatch.path))) return invalidProjectSnapshot();
   const consentView = installedAnalyticsConsentView(projectValue, stateValue);
   if (consentView === undefined) return invalidProjectSnapshot();
   const persistence = projectValue.selectedCapabilities.includes("application-persistence");
@@ -326,7 +326,7 @@ export function createVerifiedProjectSnapshot(
   const observabilityTransport = installedObservabilityTransportView(projectValue, stateValue);
   if (observabilityTransport === undefined) return invalidProjectSnapshot();
   const renderingContext = withInstalledChoices(
-    context, consentView === "session", usesRetainedDependencies(lockfileVersion), healthDelivery === "retained",
+    context, consentView === "session", retainedDependencyPolicy(lockfileVersion), healthDelivery === "retained",
     publicContentRouting.retainDuplicateLocalizedNavigation, observabilityTransport === "retained",
   );
   return { ok: true, value: { catalog: catalog.value, profiles: renderingContext.profiles, renderingContext } };
@@ -398,8 +398,9 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
     if (retainPublicContentRouting && retainDuplicateLocalizedNavigation) return false;
     const retainPersistenceTarget = typeof value === "object" && value !== null &&
       "retainPersistenceTarget" in value && value.retainPersistenceTarget === true ? true : undefined;
-    const retainDependencyPolicy = typeof value === "object" && value !== null &&
-      "retainDependencyPolicy" in value && value.retainDependencyPolicy === true;
+    const installedPolicy = typeof value === "object" && value !== null && "retainDependencyPolicy" in value
+      ? value.retainDependencyPolicy : undefined;
+    const retainDependencyPolicy = installedPolicy === true || installedPolicy === previousDependencyPolicy ? installedPolicy : undefined;
     const retainHealthDelivery = typeof value === "object" && value !== null &&
       "retainHealthDelivery" in value && value.retainHealthDelivery === true;
     const retainObservabilityTransport = typeof value === "object" && value !== null &&

@@ -8,6 +8,9 @@ pmOnFail: error
 minimumReleaseAge: 1440
 
 overrides:
+  "eslint@9.39.5>cross-spawn": "7.1.1"
+  "eslint@10.8.0>cross-spawn": "7.1.1"
+  "eslint@10.9.0>cross-spawn": "7.1.1"
   "@node-minify/core@9.0.2>glob": "14.0.3"
   "@opennextjs/cloudflare@1.20.12>glob": "14.0.3"
   "minimatch@>=7.0.0 <11.0.4": "11.0.4"

@@ -524,7 +524,7 @@ export async function prepareAppProfileTransitionExecution(input: Readonly<{
   const currentLock = await reader.readBytes?.("pnpm-lock.yaml");
   const fromLock = resolveRenderedRecipeLockfileVersion(source);
   const toLock = resolveRenderedRecipeLockfileVersion(target);
-  const expectedTargetLock = recipeLockfileVersion(`app-${targetRecipeVersion}`, renderingContext.retainDependencyPolicy === true);
+  const expectedTargetLock = recipeLockfileVersion(`app-${targetRecipeVersion}`, renderingContext.retainDependencyPolicy);
   if (fromLock === undefined || toLock !== expectedTargetLock) {
     return planningFailure("PROJECT_INSPECTION_INVALID");
   }

@@ -26,7 +26,7 @@ const currentTransitionContexts = { current: createGenerationRenderingContext() 
 const currentSiteAppMigration = `transition-site-${currentTransitionCohorts[0].site.replaceAll(".", "-")}-to-app-${currentTransitionCohorts[0].app.replaceAll(".", "-")}`;
 
 import { parseDocument } from "yaml";
-import { localizedFixtureGit, localizedNavigationPaths, observabilityTransportPaths, readArchivedGeneratedFixture, withPriorLocalizedNavigation, withPriorObservabilityTransport } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
+import { localizedFixtureGit, localizedNavigationPaths, observabilityTransportPaths, readArchivedGeneratedFixture, withPriorLocalizedNavigation, withPriorObservabilityTransport, withPriorSiteDependencyPolicy } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
 import { createBuilderStateSurfaces } from "../dist/generation/builder-state-surfaces.js";
 import { fingerprintJsonValue } from "../dist/ownership/fingerprint.js";
 import {
@@ -671,10 +671,10 @@ test("archived site approval refuses changed state bytes and a fresh dependency 
     assert.deepEqual(repository.writes, []);
     assertUnchanged(repository, snapshotFiles(source));
     if (source === fresh) {
-      assert.equal(core.fingerprintFileContent(source.get("pnpm-lock.yaml")), "sha256:9101b5aa2424c605478b5a986c2456a18e271c3c6f890c0b7400bcd3d050950a");
+      assert.equal(core.fingerprintFileContent(source.get("pnpm-lock.yaml")), "sha256:233140ca560824db1ed90cc512f9d2f46d461141f919719c2456e214767c50dd");
       const applied = await invokeApply(repository, { toProfile: "app", approvedPlanFingerprint: replanned.planFingerprint });
       assert.equal(applied.result.ok, true, JSON.stringify(applied.result));
-      assert.equal(core.fingerprintFileContent(repository.files.get("pnpm-lock.yaml")), "sha256:f4d6328477b11be1cfb1cd1656d7f9751ffe274e272af1a7b11f2a0639d1f523");
+      assert.equal(core.fingerprintFileContent(repository.files.get("pnpm-lock.yaml")), "sha256:dcfc7c3371e3ece8a27a92379d1ffa2016348936b305f9203c247a4f3b39936c");
     }
   }
 });
@@ -682,9 +682,10 @@ test("archived site approval refuses changed state bytes and a fresh dependency 
 test("site transition replays both installed localized approvals and the current view requires its own approval", async () => {
   const current = await loadEntries(resolve(packageRoot,
     "../../fixtures/generated/site-multilingual-0.13.0-next-16.4.5-multilingual-0.1.1"));
+  const previousDependencies = await withPriorSiteDependencyPolicy(current);
   const sources = [
     [await readArchivedGeneratedFixture("site-multilingual"), "sha256:633e79e0c7b47fafefcc94110b3344b7a0aa15ba1fe12aba50d0abe15c12b5ac"],
-    [await withPriorLocalizedNavigation(await withPriorObservabilityTransport(current)),
+    [await withPriorLocalizedNavigation(await withPriorObservabilityTransport(previousDependencies)),
       "sha256:304ddcd12ebdefa1899a949091ae589274b2e225b5a85879ba6e5ede9ed6b4a1"],
   ];
   const catalogs = ["en-CA", "fr-CA"].map(locale => `apps/web/content/${locale}/localized-content.yaml`);

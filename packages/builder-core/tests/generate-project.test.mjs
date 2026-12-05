@@ -95,8 +95,8 @@ test("application environment dependency locks reject retired recipe identities"
     const lock = parseYaml(lockBytes.toString("utf8"));
     const workspace = parseYaml(new TextDecoder().decode(rendered.files.find(({ path }) => path === "pnpm-workspace.yaml").content));
     assert.deepEqual(lock.overrides, workspace.overrides);
-    for (const patched of ["next@16.4.5", "fast-uri@3.1.9", "brace-expansion@1.1.21", "glob@14.0.6", "cross-spawn@7.1.0", "minimatch@11.0.8", "minimatch@3.1.5", "@isaacs/nonrecursive-glob-match@1.1.0", "terser@5.51.3", "ws@8.23.0", "brace-expansion@5.0.12", "body-parser@2.4.0", "undici@6.29.1", "undici@7.30.1", "undici@8.12.2", "zod@4.6.7", "qs@6.16.1", "content-type@2.1.0"]) assert.ok(lock.packages[patched]);
-    for (const vulnerable of ["glob@14.0.3", "cross-spawn@7.0.6", "minimatch@11.0.4", "minimatch@11.0.5", "@isaacs/nonrecursive-glob-match@1.0.3", "terser@5.36.0", "terser@5.49.2", "ws@8.21.0", "next@16.3.3", "fast-uri@3.1.6", "fast-uri@3.1.7", "brace-expansion@1.1.18", "brace-expansion@2.1.4", "brace-expansion@5.0.9", "undici@7.29.0", "undici@8.10.0", "fast-uri@3.1.8", "body-parser@2.3.0", "undici@6.29.0", "undici@7.29.1", "undici@8.10.2", "zod@4.4.3", "zod@4.6.5", "zod@4.6.6", "qs@6.16.0", "content-type@2.0.0", "content-type@2.0.2"]) assert.equal(lock.packages[vulnerable], undefined);
+    for (const patched of ["next@16.4.5", "fast-uri@3.1.9", "brace-expansion@1.1.21", "glob@14.0.6", "cross-spawn@7.1.1", "minimatch@11.0.8", "minimatch@3.1.5", "@isaacs/nonrecursive-glob-match@1.1.0", "terser@5.51.3", "ws@8.23.0", "brace-expansion@5.0.12", "body-parser@2.4.0", "undici@6.29.1", "undici@7.30.1", "undici@8.12.2", "zod@4.6.7", "qs@6.16.1", "content-type@2.1.0"]) assert.ok(lock.packages[patched]);
+    for (const vulnerable of ["glob@14.0.3", "cross-spawn@7.0.6", "cross-spawn@7.1.0", "minimatch@11.0.4", "minimatch@11.0.5", "@isaacs/nonrecursive-glob-match@1.0.3", "terser@5.36.0", "terser@5.49.2", "ws@8.21.0", "next@16.3.3", "fast-uri@3.1.6", "fast-uri@3.1.7", "brace-expansion@1.1.18", "brace-expansion@2.1.4", "brace-expansion@5.0.9", "undici@7.29.0", "undici@8.10.0", "fast-uri@3.1.8", "body-parser@2.3.0", "undici@6.29.0", "undici@7.29.1", "undici@8.10.2", "zod@4.4.3", "zod@4.6.5", "zod@4.6.6", "qs@6.16.0", "content-type@2.0.0", "content-type@2.0.2"]) assert.equal(lock.packages[vulnerable], undefined);
     await withTestRoot(async root => {
       await mkdir(join(root, "apps/web"), { recursive: true });
       await writeFile(join(root, "apps/web/package.json"), manifestBytes);
@@ -2596,8 +2596,8 @@ test("security lock selection requires complete exact recipe manifests", async (
     const lock = parseYaml(bytes.toString("utf8"));
     const workspace = parseYaml(new TextDecoder().decode(rendered.files.find(({ path }) => path === "pnpm-workspace.yaml").content));
     assert.deepEqual(lock.overrides, workspace.overrides);
-    for (const patched of ["next@16.4.5", "fast-uri@3.1.9", "brace-expansion@1.1.21", "glob@14.0.6", "cross-spawn@7.1.0", "minimatch@11.0.8", "minimatch@3.1.5", "@isaacs/nonrecursive-glob-match@1.1.0", "terser@5.51.3", "ws@8.23.0", "brace-expansion@5.0.12", "body-parser@2.4.0", "undici@6.29.1", "undici@7.30.1", "undici@8.12.2", "zod@4.6.7", "qs@6.16.1", "content-type@2.1.0"]) assert.ok(lock.packages[patched]);
-    for (const old of ["glob@14.0.3", "cross-spawn@7.0.6", "minimatch@11.0.4", "minimatch@11.0.5", "@isaacs/nonrecursive-glob-match@1.0.3", "terser@5.36.0", "terser@5.49.2", "ws@8.21.0", "next@16.3.3", "fast-uri@3.1.6", "fast-uri@3.1.7", "brace-expansion@1.1.18", "brace-expansion@2.1.4", "brace-expansion@5.0.9", "undici@7.29.0", "undici@8.10.0", "fast-uri@3.1.8", "body-parser@2.3.0", "undici@6.29.0", "undici@7.29.1", "undici@8.10.2", "zod@4.4.3", "zod@4.6.5", "zod@4.6.6", "qs@6.16.0", "content-type@2.0.0", "content-type@2.0.2"]) assert.equal(lock.packages[old], undefined);
+    for (const patched of ["next@16.4.5", "fast-uri@3.1.9", "brace-expansion@1.1.21", "glob@14.0.6", "cross-spawn@7.1.1", "minimatch@11.0.8", "minimatch@3.1.5", "@isaacs/nonrecursive-glob-match@1.1.0", "terser@5.51.3", "ws@8.23.0", "brace-expansion@5.0.12", "body-parser@2.4.0", "undici@6.29.1", "undici@7.30.1", "undici@8.12.2", "zod@4.6.7", "qs@6.16.1", "content-type@2.1.0"]) assert.ok(lock.packages[patched]);
+    for (const old of ["glob@14.0.3", "cross-spawn@7.0.6", "cross-spawn@7.1.0", "minimatch@11.0.4", "minimatch@11.0.5", "@isaacs/nonrecursive-glob-match@1.0.3", "terser@5.36.0", "terser@5.49.2", "ws@8.21.0", "next@16.3.3", "fast-uri@3.1.6", "fast-uri@3.1.7", "brace-expansion@1.1.18", "brace-expansion@2.1.4", "brace-expansion@5.0.9", "undici@7.29.0", "undici@8.10.0", "fast-uri@3.1.8", "body-parser@2.3.0", "undici@6.29.0", "undici@7.29.1", "undici@8.10.2", "zod@4.4.3", "zod@4.6.5", "zod@4.6.6", "qs@6.16.0", "content-type@2.0.0", "content-type@2.0.2"]) assert.equal(lock.packages[old], undefined);
     for (const [section, key] of [["dependencies", "next"], ["devDependencies", "eslint-config-next"], ["devDependencies", "vitest"], ["dependencies", "effect"], ...(options.applicationPersistence ? [["dependencies", "drizzle-orm"], ["devDependencies", "drizzle-kit"], ["devDependencies", "@cloudflare/workers-types"]] : [])]) {
       assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(rendered.project, { ...manifest, [section]: { ...manifest[section], [key]: "9.9.9" } }), undefined);
     }
@@ -2605,10 +2605,17 @@ test("security lock selection requires complete exact recipe manifests", async (
     const historical = assertSuccess(await core.renderSkeleton(request, {
       ...createGenerationRenderingContext(options.applicationPersistence, options.transactionalEmailResend), retainDependencyPolicy: true,
     }));
-    for (const [view, version, glob, spawn] of [
-      [rendered, expected, "14.0.6(patch_hash=d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca)", "7.1.0"],
-      [historical, expected + "-glob-14.0.3-cross-spawn-7.0.6", "14.0.3", "7.0.6"],
+    const previous = assertSuccess(await core.renderSkeleton(request, {
+      ...createGenerationRenderingContext(options.applicationPersistence, options.transactionalEmailResend),
+      retainDependencyPolicy: "glob-14.0.6-cross-spawn-7.1.0",
+    }));
+    const patchedGlob = "14.0.6(patch_hash=d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca)";
+    for (const [view, suffix, glob, spawn] of [
+      [rendered, "", patchedGlob, "7.1.1"],
+      [previous, ".glob-14.0.6-cross-spawn-7.1.0", patchedGlob, "7.1.0"],
+      [historical, ".glob-14.0.3-cross-spawn-7.0.6", "14.0.3", "7.0.6"],
     ]) {
+      const version = suffix === "" ? expected : expected + "-" + suffix.slice(1);
       const policy = view.files.find(file => file.path === "pnpm-workspace.yaml").content;
       assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(view.project, manifest, policy), version);
       selectedVersions.add(version);
@@ -2618,17 +2625,18 @@ test("security lock selection requires complete exact recipe manifests", async (
         await writeFile(join(root, "pnpm-workspace.yaml"), policy);
         assertSuccess(await verifierModule.prepareLockfile(root, view.project));
         const actual = await readFile(join(root, "pnpm-lock.yaml"));
-        const file = view === rendered ? "pnpm-lock.yaml" : "pnpm-lock.glob-14.0.3-cross-spawn-7.0.6.yaml";
+        const file = "pnpm-lock" + suffix + ".yaml";
+        assert.equal(fileURLToPath(recipeLockfiles.createRecipeLockfileUrl(version)), resolve(packageRoot, "lockfiles/web-recipe-" + expected, file));
         assert.deepEqual(actual, await readFile(resolve(packageRoot, "lockfiles/web-recipe-" + expected, file)));
-        const { snapshots, overrides } = parseYaml(actual.toString());
+        const { snapshots, overrides, patchedDependencies } = parseYaml(actual.toString());
         assert.deepEqual(overrides, parseYaml(new TextDecoder().decode(policy)).overrides);
-        if (view === rendered) {
-          assert.equal(lock.patchedDependencies["glob@14.0.6"], "d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca");
+        if (view !== historical) {
+          assert.equal(patchedDependencies["glob@14.0.6"], "d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca");
           assert.equal(snapshots["glob@" + glob].dependencies.minimatch, "11.0.8");
         }
         for (const [parent, child, value] of [
           ["@node-minify/core@9.0.2", "glob", glob], ["@opennextjs/cloudflare@1.20.12", "glob", glob], ["eslint@9.39.5", "cross-spawn", spawn],
-          ...(view === rendered ? [
+          ...(view !== historical ? [
             ["@typescript-eslint/typescript-estree@8.66.0", "minimatch", "11.0.8"],
             ["@node-minify/terser@9.0.1", "terser", "5.51.3"],
             ["miniflare@5.20261006.0-alpha", "ws", "8.23.0"],
@@ -2646,6 +2654,39 @@ test("security lock selection requires complete exact recipe manifests", async (
     [...recipeLockfiles.supportedRecipeLockfileVersions].sort(),
     "rendered recipe cases cover every supported lockfile version",
   );
+});
+
+
+test("installed cross-spawn controls distinguish the previous workspace from the fresh lock", async context => {
+  const root = new URL("../../../fixtures/generated/app-0.3.0-next-16.4.5/", import.meta.url);
+  const [project, stateText, manifest] = await Promise.all(
+    [".egeria/project.yaml", ".egeria/state.json", "apps/web/package.json"].map(path => readFile(new URL(path, root), "utf8")),
+  );
+  const state = JSON.parse(stateText);
+  const previousWorkspace = "sha256:d2d778675e50a17d6aab90faaa70bd0fa761f71e87a3ecb0df019707685d5e41";
+  const previousLock = "sha256:f4d6328477b11be1cfb1cd1656d7f9751ffe274e272af1a7b11f2a0639d1f523";
+  const freshLock = "sha256:dcfc7c3371e3ece8a27a92379d1ffa2016348936b305f9203c247a4f3b39936c";
+  const installed = lock => ({
+    ...state,
+    managedSurfaces: state.managedSurfaces.map(surface => {
+      if (surface.path === "pnpm-workspace.yaml") return { ...surface, fingerprint: previousWorkspace };
+      if (surface.path === "pnpm-lock.yaml") return { ...surface, fingerprint: lock };
+      return surface;
+    }),
+  });
+
+  await context.test("the previous pair reconstructs its exact retained choice", async () => {
+    const reader = core.createInMemoryRepositoryReader({
+      ".egeria/project.yaml": project, ".egeria/state.json": core.serializeStateJson(installed(previousLock)),
+      "apps/web/package.json": manifest,
+    });
+    const snapshot = assertSuccess(await core.readVerifiedProjectSnapshot(reader));
+    assert.equal(snapshot.renderingContext.retainDependencyPolicy, "glob-14.0.6-cross-spawn-7.1.0");
+    assert.equal(recipeLockfiles.installedRecipeLockfileVersion(installed(previousLock)), "app-0.3.0-next-16.4.5-glob-14.0.6-cross-spawn-7.1.0");
+  });
+  await context.test("the previous workspace rejects the known fresh lock", () => {
+    assert.equal(recipeLockfiles.installedRecipeLockfileVersion(installed(freshLock)), undefined);
+  });
 });
 
 
