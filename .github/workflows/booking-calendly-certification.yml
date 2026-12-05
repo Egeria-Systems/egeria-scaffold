@@ -161,7 +161,6 @@ jobs:
       - name: Verify prepared artifact before deployment
         run: |
           pnpm --dir "$CERTIFICATION_ROOT/apps/web" run check:prepared-artifact verify staging "$EXPECTED_REVISION" --builder-generated="$CALENDLY_GENERATED_REVISION"
-          test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$EXPECTED_REVISION"
 
       - name: Deploy closed Worker
         env:
@@ -170,6 +169,11 @@ jobs:
         run: |
           umask 077
           node scripts/booking-calendly-staging.mjs verify-closed
+          (
+            unset CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_DEPLOY_API_TOKEN
+            remote_main="$(git ls-remote --exit-code origin refs/heads/main)"
+            test "$remote_main" = "$EXPECTED_REVISION"$'\t'refs/heads/main
+          )
           DEPLOY_LOG="$EVIDENCE_DIRECTORY/deploy.log"
           trap 'rm -f "$DEPLOY_LOG"' EXIT
           if ! CLOUDFLARE_API_TOKEN="$CLOUDFLARE_DEPLOY_API_TOKEN" WRANGLER_SEND_METRICS=false NO_COLOR=1 FORCE_COLOR=0 \
@@ -221,6 +225,7 @@ jobs:
         id: close
         if: always() && (steps.open.outcome == 'success' || steps.open.outcome == 'failure' || steps.open.outcome == 'cancelled')
         env:
+          CALENDLY_ROUTE_OPEN_OUTCOME: ${{ steps.open.outcome }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_DEPLOY_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
         run: node scripts/booking-calendly-staging.mjs close

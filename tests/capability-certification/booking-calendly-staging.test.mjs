@@ -69,7 +69,7 @@ function analyticsEvidence({ badCleanup = false, artifactExpired = false, ancest
 
 function cloudflare() {
   const state = {
-    activeWorker: previousWorker, accountSubdomain: "qa-team", failEnable: false, keepOpen: false,
+    activeWorker: previousWorker, accountSubdomain: "qa-team", failEnable: false, deferEnable: false, keepOpen: false,
     split: false, secrets: [], route: { enabled: false, previews_enabled: false },
   };
   const writes = [];
@@ -86,6 +86,10 @@ function cloudflare() {
       assert.equal(resource, "subdomain");
       const update = JSON.parse(options.body);
       writes.push(update);
+      if (update.enabled && state.deferEnable) {
+        state.pendingEnable = update;
+        throw new DOMException("Synthetic update timeout", "TimeoutError");
+      }
       if (update.enabled || !state.keepOpen) state.route = update;
       return state.failEnable && update.enabled ? new Response(null, { status: 503 }) : success({});
     }
@@ -159,33 +163,46 @@ test("records the single provider-confirmed deploy version while closed before a
   assert.deepEqual(writes, []);
   await worker.open(deployment);
   assert.deepEqual(state.route, { enabled: true, previews_enabled: false });
-  await worker.close(deployment);
+  await worker.close(deployment, true);
   assert.deepEqual(state.route, { enabled: false, previews_enabled: false });
   assert.deepEqual(writes, [{ enabled: true, previews_enabled: false }, { enabled: false, previews_enabled: false }]);
 });
 
-test("the exact recorded Worker can be closed after an ambiguous enable response", async () => {
+test("an ambiguous enable still disables the exact recorded Worker and requires reconciliation", async () => {
   const { worker, state, writes } = cloudflare();
   state.activeWorker = deployedWorker;
   state.failEnable = true;
   await assert.rejects(worker.open(deployment));
   assert.equal(state.route.enabled, true);
-  await worker.close(deployment);
+  await assert.rejects(worker.close(deployment, false), { code: "CALENDLY_STAGING_OPEN_UNCONFIRMED" });
   assert.equal(state.route.enabled, false);
   assert.deepEqual(writes, [{ enabled: true, previews_enabled: false }, { enabled: false, previews_enabled: false }]);
+});
+
+test("closure stays unconfirmed when a timed-out enable can land after the closed readback", async () => {
+  const { worker, state, writes } = cloudflare();
+  state.activeWorker = deployedWorker;
+  state.deferEnable = true;
+  await assert.rejects(worker.open(deployment), { name: "TimeoutError" });
+  await assert.rejects(worker.close(deployment, false), { code: "CALENDLY_STAGING_OPEN_UNCONFIRMED" });
+  assert.deepEqual(state.route, { enabled: false, previews_enabled: false });
+  assert.deepEqual(writes, [{ enabled: true, previews_enabled: false }, { enabled: false, previews_enabled: false }]);
+
+  state.route = state.pendingEnable;
+  assert.deepEqual(state.route, { enabled: true, previews_enabled: false });
 });
 
 test("closure refuses to touch a replacement and refuses to report an open route or retained secret", async () => {
   const { worker, state, writes } = cloudflare();
   state.route.enabled = true;
-  await assert.rejects(worker.close(deployment));
+  await assert.rejects(worker.close(deployment, true));
   assert.deepEqual(writes, []);
   state.activeWorker = deployedWorker;
   state.keepOpen = true;
-  await assert.rejects(worker.close(deployment));
+  await assert.rejects(worker.close(deployment, true));
   state.keepOpen = false;
   state.secrets = [{ name: "UNEXPECTED", type: "secret_text" }];
-  await assert.rejects(worker.close(deployment));
+  await assert.rejects(worker.close(deployment, true));
   assert.equal(state.route.enabled, false);
 });
 
@@ -233,6 +250,23 @@ test("readiness refuses anonymous access that appears after an authenticated res
   const request = () => {
     requests += 1;
     if (requests === 1) return new Response(null, { status: 403 });
+    return Response.json({ status: "ok", build: { releaseId: deployedWorker.versionId } });
+  };
+  await assert.rejects(verifyCalendlyStagingReadiness(readiness, { request }), { code: "CALENDLY_STAGING_ANONYMOUS_ALLOWED" });
+  assert.equal(requests, 3);
+});
+
+test("readiness refuses an anonymous HTTP 200 even when its body cannot be cancelled", async () => {
+  let requests = 0;
+  const request = () => {
+    requests += 1;
+    if (requests === 1 || requests === 5) return new Response(null, { status: 403 });
+    if (requests === 3) {
+      const body = new ReadableStream({
+        start(controller) { controller.error(new Error("Synthetic response stream failure")); },
+      });
+      return new Response(body, { status: 200 });
+    }
     return Response.json({ status: "ok", build: { releaseId: deployedWorker.versionId } });
   };
   await assert.rejects(verifyCalendlyStagingReadiness(readiness, { request }), { code: "CALENDLY_STAGING_ANONYMOUS_ALLOWED" });

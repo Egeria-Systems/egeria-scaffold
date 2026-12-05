@@ -64,7 +64,7 @@ export function createCalendlyStagingWorker({ origin, revision, accountId, deplo
       await worker.verifyParked(identity.worker);
       await changeRoute(identity, true);
     },
-    async close(deployment) {
+    async close(deployment, openConfirmed) {
       const identity = requireObservabilityStagingIdentity(deployment, hostname, revision);
       const account = await request(`${workersEndpoint}/subdomain`, { headers });
       const result = await account.json();
@@ -73,6 +73,7 @@ export function createCalendlyStagingWorker({ origin, revision, accountId, deplo
       }
       await changeRoute(identity, false);
       await worker.verifyParked(identity.worker);
+      if (openConfirmed !== true) throw stagingError("OPEN_UNCONFIRMED");
     },
   };
 }
@@ -91,9 +92,10 @@ function probeHealth(site, request, headers) {
 export async function verifyCalendlyAnonymousDenial(origin, request = fetch) {
   const site = requireObservabilityStagingOrigin(origin);
   const response = await probeHealth(site, request, readOnlyHeaders);
-  await response.body?.cancel();
-  if (response.status !== 401 && response.status !== 403) throw stagingError("ANONYMOUS_ALLOWED");
-  return response.status;
+  const { body, status } = response;
+  void body?.cancel().catch(() => {});
+  if (status !== 401 && status !== 403) throw stagingError("ANONYMOUS_ALLOWED");
+  return status;
 }
 
 export async function verifyCalendlyStagingReadiness(
@@ -191,7 +193,7 @@ async function runCommand(command, environment) {
       return;
     case "close": {
       const identity = requireObservabilityStagingIdentity(await read("worker-identity.json"), hostname, revision);
-      await worker.close(identity);
+      await worker.close(identity, environment.CALENDLY_ROUTE_OPEN_OUTCOME === "success");
       await write("closed-worker.json", { ...identity, workersDevEnabled: false, previewUrlsEnabled: false, workerSecretCount: 0 });
       return;
     }

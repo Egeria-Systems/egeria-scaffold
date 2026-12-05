@@ -2902,17 +2902,21 @@ test("Calendly uses one exact protected manual deployment through verified closu
   assert.match(steps["Prepare staging artifact"].run, /check:prepared-artifact record staging/u);
   const verifyArtifact = steps["Verify prepared artifact before deployment"];
   assert.equal(verifyArtifact.env, undefined);
-  assert.match(verifyArtifact.run, /check:prepared-artifact verify staging[\s\S]+git ls-remote/u);
+  assert.match(verifyArtifact.run, /check:prepared-artifact verify staging/u);
   const deploy = steps["Deploy closed Worker"].run;
-  assert.match(deploy, /booking-calendly-staging\.mjs verify-closed[\s\S]+deploy --env staging --name integration-test-deploy[\s\S]+--x-provision=false --x-auto-create=false/u);
-  assert.doesNotMatch(deploy, /check:prepared-artifact|git ls-remote/u);
+  assert.match(deploy, /booking-calendly-staging\.mjs verify-closed\s+\(\s+unset CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_DEPLOY_API_TOKEN\s+remote_main="\$\(git ls-remote --exit-code origin refs\/heads\/main\)"/u);
+  assert.match(deploy, /test "\$remote_main" = "\$EXPECTED_REVISION"\$'\\t'refs\/heads\/main\s+\)[\s\S]+deploy --env staging --name integration-test-deploy[\s\S]+--x-provision=false --x-auto-create=false/u);
+  assert.doesNotMatch(deploy, /check:prepared-artifact/u);
   assert.doesNotMatch(deploy, credentialBoundPackageCommandPattern);
   const browser = steps["Test deployed Calendly behavior"].run;
   assert.match(browser, /test:e2e:deployed booking-calendly-provider\.spec\.ts[\s\S]+> "\$[A-Z_]+" 2>&1/u);
   assert.match(browser, /"fallbackApprovedUrlReturnedHtml":true/u);
   assert.doesNotMatch(browser, /cat |tee |continue-on-error/u);
   assert.equal(steps["Open protected Worker route"].id, "open");
-  assert.match(steps["Close protected Worker route"].if, /always\(\).*steps\.open\.outcome == 'success'.*steps\.open\.outcome == 'failure'.*steps\.open\.outcome == 'cancelled'/u);
+  const close = steps["Close protected Worker route"];
+  assert.match(close.if, /always\(\).*steps\.open\.outcome == 'success'.*steps\.open\.outcome == 'failure'.*steps\.open\.outcome == 'cancelled'/u);
+  assert.equal(close.env.CALENDLY_ROUTE_OPEN_OUTCOME, "${{ steps.open.outcome }}");
+  assert.equal(steps["Verify closed anonymous access"].if, "always() && steps.close.outcome == 'success'");
   assert.equal(steps["Verify closed anonymous access"].env, undefined);
 
   const boundary = (step, key, reference = key) => ({
