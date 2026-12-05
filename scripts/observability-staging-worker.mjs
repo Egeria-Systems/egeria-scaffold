@@ -333,7 +333,7 @@ export function selectObservabilityStagingArtifact(list, run, name) {
   return artifact;
 }
 
-function readGitHubEvidence(token, directory) {
+export function readGitHubEvidence(token, directory) {
   if (!/^\S+$/u.test(token ?? "")) throw stagingError("PREDECESSOR_INVALID");
   const base = `https://api.github.com/repos/${repository}/actions`;
   const headers = { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" };
