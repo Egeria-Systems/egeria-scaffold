@@ -646,6 +646,7 @@ test("the manual workflow is main-only, revision-bound, pinned, and step-secret-
   assert.deepEqual(workflow.on.workflow_dispatch.inputs, {
     expected_revision: { description: "Exact reviewed main revision approved for certification", required: true, type: "string" },
     reuse_revision: { description: "Exact earlier exercise revision whose retained identities should be reused", required: false, type: "string" },
+    observability_cleanup_run_id: { description: "Successful observability cleanup or reconciliation for Workers hostname reuse", required: false, type: "string" },
     exercise_revision: { description: "Exact earlier exercise revision to clean up; required only for cleanup", required: false, type: "string" },
     mode: { description: "Exercise or retain and disable the exact task resources", required: true, type: "choice", options: ["exercise", "cleanup"] },
   });
@@ -681,6 +682,7 @@ test("the manual workflow is main-only, revision-bound, pinned, and step-secret-
     EXPECTED_REVISION: "${{ inputs.expected_revision }}",
     EXERCISE_REVISION: "${{ inputs.exercise_revision }}",
     REUSE_REVISION: "${{ inputs.reuse_revision }}",
+    OBSERVABILITY_CLEANUP_RUN_ID: "${{ inputs.observability_cleanup_run_id }}",
   });
   assert.match(steps["Verify checked out subject"].run, /node scripts\/verify-approved-revision\.mjs/u);
   assert.match(
@@ -1026,6 +1028,7 @@ test("cleanup admission separates the approved executor from an ancestral exerci
       GITHUB_REF: "refs/heads/main",
       GITHUB_SHA: executorRevision,
       EXPECTED_REVISION: executorRevision,
+      GITHUB_RUN_ATTEMPT: "1",
       CERTIFICATION_MODE: "cleanup",
       EXERCISE_REVISION: earlierRevision,
       GITHUB_ENV: environmentPath,
@@ -1045,6 +1048,8 @@ test("cleanup admission separates the approved executor from an ancestral exerci
     const reused = await run({ CERTIFICATION_MODE: "exercise", EXERCISE_REVISION: "", REUSE_REVISION: earlierRevision });
     assert.equal(reused.status, 0, reused.stderr);
     assert.equal(await readFile(environmentPath, "utf8"), `EXERCISE_REVISION=${executorRevision}\nREUSE_REVISION=${earlierRevision}\nRESOURCE_REVISION=${earlierRevision}\n`);
+    const handoff = { CERTIFICATION_MODE: "exercise", EXERCISE_REVISION: "", REUSE_REVISION: earlierRevision, OBSERVABILITY_CLEANUP_RUN_ID: "812" };
+    assert.equal((await run(handoff)).status, 0);
     for (const [name, overrides] of [
       ["missing exercise", { EXERCISE_REVISION: "" }],
       ["malformed exercise", { EXERCISE_REVISION: "main" }],
@@ -1054,6 +1059,10 @@ test("cleanup admission separates the approved executor from an ancestral exerci
       ["wrong ref", { GITHUB_REF: "refs/heads/other" }],
       ["exercise override", { CERTIFICATION_MODE: "exercise" }],
       ["cleanup reuse input", { REUSE_REVISION: earlierRevision }],
+      ["cleanup handoff input", { OBSERVABILITY_CLEANUP_RUN_ID: "812" }],
+      ["handoff with no analytics predecessor", { ...handoff, REUSE_REVISION: "" }],
+      ["malformed handoff run", { ...handoff, OBSERVABILITY_CLEANUP_RUN_ID: "main" }],
+      ["handoff rerun", { ...handoff, GITHUB_RUN_ATTEMPT: "2" }],
       ["unrelated reuse", { CERTIFICATION_MODE: "exercise", EXERCISE_REVISION: "", REUSE_REVISION: unrelatedRevision }],
       ["malformed reuse", { CERTIFICATION_MODE: "exercise", EXERCISE_REVISION: "", REUSE_REVISION: "main" }],
       ["same revision reuse", { CERTIFICATION_MODE: "exercise", EXERCISE_REVISION: "", REUSE_REVISION: executorRevision }],
@@ -1171,6 +1180,123 @@ test("reuse envelopes preserve resource identities and refuse mixed provenance",
     const invalid = structuredClone(input);
     mutate(invalid);
     assert.throws(() => prepareAnalyticsCertificationReuse(invalid), { code: "ANALYTICS_PROVIDER_EVIDENCE_INVALID" });
+  }
+});
+
+test("analytics adopts only a verified closed Worker after observability cleanup", async () => {
+  const workflow = parseYaml(await readFile(workflowPath, "utf8"));
+  const steps = Object.fromEntries(workflow.jobs.certify.steps.map((step) => [step.name, step]));
+  const program = (name) => /node --input-type=module -e '\n([\s\S]*?)\n\s*'/u.exec(steps[name].run)[1];
+  const directory = await mkdtemp(join(tmpdir(), "analytics-worker-handoff-"));
+  try {
+    const headSha = (await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: repositoryRoot })).stdout.trim();
+    const reuseRevision = "b".repeat(40);
+    const { siteIdentity, workerIdentity } = measuredEvidence();
+    Object.assign(siteIdentity, { headSha: reuseRevision, hostname: workersDevHostname });
+    Object.assign(workerIdentity, { headSha: reuseRevision, hostname: workersDevHostname });
+    const previous = { ...workerIdentity, headSha, worker: { ...workerIdentity.worker, versionId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeee0" } };
+    const retained = { ...previous, worker: { name: "integration-test-deploy", deploymentId: "11111111-2222-4333-8444-555555555556", versionId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeee1" } };
+    const receipt = {
+      runId: "812", exerciseRunId: "811", cleanupTag: "observability-cleanup-810-1", previous, retained,
+      workersDevEnabled: false, previewsEnabled: false, temporarySecretsPresent: false,
+    };
+    const archiveDirectory = join(directory, "archives");
+    await mkdir(archiveDirectory);
+    const archive = async (stem, member, document) => {
+      await writeFile(join(archiveDirectory, member), JSON.stringify(document));
+      await execFileAsync("zip", ["-q", `${stem}.zip`, member], { cwd: archiveDirectory });
+      return (await readFile(join(archiveDirectory, `${stem}.zip`))).toString("base64");
+    };
+    const archives = {
+      21: await archive("exercise", "worker-identity.json", previous),
+      22: await archive("cleanup", "cleanup-identity.json", receipt),
+      23: await archive("invalid-cleanup", "cleanup-identity.json", { ...receipt, exerciseRunId: "812" }),
+    };
+    const boundary = `
+      const archives = ${JSON.stringify(archives)};
+      const retained = ${JSON.stringify(retained.worker)};
+      const fault = process.env.TEST_HANDOFF_FAULT;
+      const json = (body) => Response.json(body);
+      const provider = (result) => json({ success: true, result });
+      globalThis.fetch = async (input, init = {}) => {
+        const { hostname, pathname } = new URL(input);
+        if (hostname !== process.env.TEST_HANDOFF_API || (init.method ?? "GET") !== "GET") process.exit(70);
+        if (hostname === "api.github.com") {
+          const run = /\\/runs\\/(811|812)$/u.exec(pathname)?.[1];
+          if (run) return json({
+            id: Number(run), path: fault === "unrelated-run" && run === "812" ? ".github/workflows/analytics-certification.yml" : ".github/workflows/observability-error-diagnostics-certification.yml",
+            status: "completed", conclusion: fault === "failed-cleanup" && run === "812" ? "failure" : "success",
+            head_branch: "main", run_attempt: 1, head_sha: process.env.HEAD_SHA, event: "workflow_dispatch",
+            created_at: "2026-12-04T21:30:00Z", updated_at: "2026-12-04T21:20:00Z",
+          });
+          const artifactRun = /\\/runs\\/(811|812)\\/artifacts$/u.exec(pathname)?.[1];
+          if (artifactRun) return json({ total_count: 1, artifacts: [{
+            id: artifactRun === "811" ? 21 : fault === "invalid-receipt" ? 23 : 22,
+            name: artifactRun === "811" ? "observability-staging-worker-identity" : "observability-staging-cleanup-identity",
+            expired: fault === "expired-receipt",
+            workflow_run: { id: Number(artifactRun), head_sha: process.env.HEAD_SHA, head_branch: "main" },
+          }] });
+          const bytes = archives[/\\/artifacts\\/(21|22|23)\\/zip$/u.exec(pathname)?.[1]];
+          if (bytes) {
+            const archive = Buffer.from(bytes, "base64");
+            return new Response(archive, { headers: { "content-length": String(archive.length) } });
+          }
+        } else {
+          if (pathname.endsWith("/workers/subdomain")) return provider({ subdomain: "qa-account" });
+          if (pathname.endsWith("/scripts/integration-test-deploy")) return provider({});
+          if (pathname.endsWith("/deployments")) return provider([{
+            id: fault === "different-deployment" ? ${JSON.stringify(exactDeploymentId)} : retained.deploymentId,
+            created_on: "2026-12-04T21:28:00Z",
+            versions: [{ version_id: fault === "different-version" ? ${JSON.stringify(exactVersionId)} : retained.versionId, percentage: 100 }],
+          }]);
+          if (pathname.endsWith("/subdomain")) return provider({ enabled: fault === "open-hostname", previews_enabled: fault === "open-preview" });
+          if (pathname.endsWith("/secrets")) return provider(fault === "residual-secret" ? [{ name: "BETTER_STACK_SOURCE_TOKEN", type: "secret_text" }] : []);
+        }
+        process.exit(71);
+      };
+    `;
+    const run = (step, api, fault = "", url = `https://${workersDevHostname}`) => {
+      const bindings = {
+        "${{ github.sha }}": headSha,
+        "${{ vars.DEPLOY_URL }}": url,
+        "${{ runner.temp }}/analytics-certification-evidence": directory,
+        "${{ inputs.observability_cleanup_run_id }}": "812",
+        "${{ github.token }}": "synthetic-github-token",
+        "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}": "a".repeat(32),
+        "${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}": "synthetic-deployment-token",
+      };
+      const environment = {
+        PATH: process.env.PATH, REUSE_REVISION: reuseRevision, TEST_HANDOFF_API: api, TEST_HANDOFF_FAULT: fault,
+      };
+      for (const [name, expression] of Object.entries(steps[step].env)) {
+        if (Object.hasOwn(bindings, expression)) environment[name] = bindings[expression];
+      }
+      return spawnSync(process.execPath, ["--input-type=module", "--eval", boundary + program(step)], {
+        cwd: repositoryRoot, encoding: "utf8", env: environment,
+      });
+    };
+    const prepare = "Prepare private identity envelopes";
+    const deploy = "Deploy dedicated certification Worker";
+    const read = async (name) => JSON.parse(await readFile(join(directory, `${name}-identity.json`), "utf8"));
+    for (const fault of ["unrelated-run", "failed-cleanup", "invalid-receipt", "expired-receipt"]) {
+      await writeFile(join(directory, "site-identity.json"), JSON.stringify(siteIdentity));
+      await writeFile(join(directory, "worker-identity.json"), JSON.stringify(workerIdentity));
+      assert.equal(run(prepare, "api.github.com", fault).status, 1, fault);
+      assert.deepEqual(await read("site"), siteIdentity, fault);
+      assert.deepEqual(await read("worker"), workerIdentity, fault);
+    }
+    assert.equal(run(prepare, "api.github.com", "", `https://${exactHostname}`).status, 1);
+    const admitted = run(prepare, "api.github.com");
+    assert.equal(admitted.status, 0, admitted.stderr);
+    assert.deepEqual(await read("site"), { ...siteIdentity, headSha });
+    assert.deepEqual(await read("worker"), retained);
+    const closed = run(deploy, "api.cloudflare.com");
+    assert.equal(closed.status, 0, closed.stderr);
+    for (const fault of ["different-deployment", "different-version", "open-hostname", "open-preview", "residual-secret"]) {
+      assert.equal(run(deploy, "api.cloudflare.com", fault).status, 1, fault);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
 });
 

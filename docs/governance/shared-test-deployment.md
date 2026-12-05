@@ -93,6 +93,10 @@ This verifies the named Cloudflare controls. If the exercise used a custom hostn
 
 For a later approved exercise, supply `reuse_revision` naming the prior ancestral exercise instead of creating replacement resources. The workflow downloads that revision's unique, unexpired identity artifacts, validates their provenance, and refuses mismatched or missing known resources. It accepts the retained Worker only while both URL controls remain disabled; deployment then records the new exact deployment/version. Omitting `reuse_revision` permits fresh creation only when the resources do not exist. `exercise_revision` remains cleanup-only. All current-main, environment-review, account-scope, exclusive-lease, privacy, and no-spend preflights apply again.
 
+### Reuse after observability cleanup
+
+For a `workers.dev` exercise after [Better Stack cleanup](#protected-better-stack-staging), supply `reuse_revision` for the earlier analytics exercise and `observability_cleanup_run_id` for the successful observability cleanup or reconciliation. Complete the operator disposition before dispatch. On the first attempt, the workflow validates both earlier analytics identities and admits the replacement Worker from the unique, unexpired cleanup receipt on an ancestral main revision. The manual site still needs its original hostname, tag, token digest and disabled automatic injection. Immediately before deployment, the existing deploy credential must read the exact retained Worker deployment and version at 100 percent, both URL controls off and an empty Worker secret list.
+
 Identity-only artifacts retain for 90 days to support subsequent test runs; build and redacted execution receipts retain for seven days. Preserve the private identity/recovery evidence before artifact expiry. Expired, missing, duplicate, or inconsistent provenance stops automated reuse and requires a separately reviewed identity-reconciliation procedure for the same retained resources. It never authorizes deletion, blind adoption, or broadening credentials to work around the missing evidence.
 
 ### Cloudflare-provided analytics hostname
@@ -121,7 +125,7 @@ On failure, the workflow retains any recorded deployment or cleaned version UUID
 
 If cleanup removed the temporary secrets but could not complete verification, confirm the exact active Worker version in Cloudflare. Approve the read-only `reconcile` dispatch with `expected_revision`, the original `exercise_run_id`, the failed `observability_cleanup_run_id` and the exact `expected_cleaned_version` UUID. The workflow validates the failed cleanup artifact against the original exercise identity and reads the tag from the [Cloudflare Workers Version API](https://developers.cloudflare.com/api/resources/workers/subresources/beta/subresources/workers/subresources/versions/methods/get/). It issues a cleanup identity receipt only when the active deployment contains just that replacement version, the tag matches the failed attempt, both URL controls are off and no Worker secrets remain. Before reuse, record the verified deployment and version and complete the operator disposition. Missing evidence or an identity mismatch keeps the lease held. Obtain separate approval for any corrective provider write.
 
-Keep the retained Worker, Cloudflare Web Analytics site, GA4 records and historical artifacts. Identity-only artifacts retain for 90 days and sanitized execution receipts for seven days. A later analytics run needs a reviewed Worker identity handoff from observability cleanup before it can reuse the retained site.
+Keep the retained Worker, Cloudflare Web Analytics site, GA4 records and historical artifacts. Identity-only artifacts retain for 90 days and sanitized execution receipts for seven days. Follow [reuse after observability cleanup](#reuse-after-observability-cleanup) for a later analytics exercise.
 
 ## Dedicated synthetic staging
 
