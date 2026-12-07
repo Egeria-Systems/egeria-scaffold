@@ -62,7 +62,7 @@ function literalSpecifier(node) {
 }
 
 function matchesModule(dependency, module) {
-  return dependency === module || dependency === `${module}.ts`;
+  return dependency === module || dependency === `${module}.ts` || dependency === `${module}.js`;
 }
 
 function isFallbackCopyImport(importer, dependency, node) {

@@ -22,7 +22,7 @@ async function createWebProject(t, files) {
       target: "ES2022",
       types: [],
     },
-    include: ["cloudflare-env.d.ts", "src", "tests"],
+    include: ["cloudflare-env.d.ts", "src/**/*.ts", "src/**/*.tsx", "tests/**/*.ts", "tests/**/*.tsx"],
   };
   await writeFile(configPath, JSON.stringify(config));
   for (const [name, contents] of Object.entries(files)) {
@@ -122,6 +122,33 @@ test("detects resolved provider types in annotations, re-exports and inferred si
     ["src/domain/ports.ts", "QueryPort", "SQL"],
     ["src/domain/ports.ts", "WorkerPort", "CloudflareEnv"],
   ].sort());
+});
+
+test("checks protected TypeScript modules reached through .mjs and .cjs imports", async (t) => {
+  const { root, configPath } = await createWebProject(t, {
+    ...resolvedProviderSources,
+    "src/domain/worker-port.mts": "export type WorkerPort = (bindings: CloudflareEnv) => void;",
+    "src/application/query-port.cts": 'export type QueryPort = (query: import("drizzle-orm").SQL) => void;',
+    "src/domain/portable-port.mts": "export type PortablePort = (request: Request) => Response;",
+    "src/infrastructure/worker-adapter.cts": "export type WorkerAdapter = (bindings: CloudflareEnv) => void;",
+    "src/infrastructure/consumer.ts": `
+      import type { WorkerPort } from "../domain/worker-port.mjs";
+      import type { QueryPort } from "../application/query-port.cjs";
+      import type { PortablePort } from "../domain/portable-port.mjs";
+      import type { WorkerAdapter } from "./worker-adapter.cjs";
+      export type ConsumerPorts = [WorkerPort, QueryPort, PortablePort, WorkerAdapter];
+    `,
+  });
+  assertOrdinaryTypecheckPasses(configPath);
+
+  const { checkApplicationBoundaryTypes } = await import("../typescript/application-boundaries.mjs");
+  const diagnostics = checkApplicationBoundaryTypes(typescript, configPath);
+  assert.deepEqual(diagnostics.map(({ code, file, start, length }) => [
+    relative(root, file.fileName).split(sep).join("/"), code, file.text.slice(start, start + length),
+  ]).sort(), [
+    ["src/application/query-port.cts", 98001, "QueryPort"],
+    ["src/domain/worker-port.mts", 98001, "WorkerPort"],
+  ]);
 });
 
 test("preserves unrelated types, private declarations, and adapters outside the protected exports", async (t) => {

@@ -61,7 +61,7 @@ export function checkApplicationBoundaryTypes(typescript, configPath) {
   for (const file of program.getSourceFiles()) {
     const [source, layer] = projectPath(file).split(sep);
     if (source !== "src" || (layer !== "domain" && layer !== "application") ||
-        !/\.tsx?$/.test(file.fileName) || !isProjectFile(file)) continue;
+        !/\.(?:ts|tsx|mts|cts)$/.test(file.fileName) || !isProjectFile(file)) continue;
     const module = checker.getSymbolAtLocation(file);
     if (!module) continue;
 
