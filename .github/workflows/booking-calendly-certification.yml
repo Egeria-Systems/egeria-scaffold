@@ -160,7 +160,9 @@ jobs:
 
       - name: Pin the disposable staging candidate
         run: |
-          cp tests/capability-certification/fixtures/booking-calendly-provider/booking-calendly-provider.spec.ts "$CERTIFICATION_ROOT/apps/web/tests/e2e/booking-calendly-provider.spec.ts"
+          cp tests/capability-certification/fixtures/booking-calendly-provider/booking-calendly-provider.spec.ts \
+            tests/capability-certification/fixtures/booking-calendly-provider/provider-traffic.ts \
+            "$CERTIFICATION_ROOT/apps/web/tests/e2e/"
           git -C "$CERTIFICATION_ROOT" add --all
           git -C "$CERTIFICATION_ROOT" -c user.name="Calendly Certification Workflow" -c user.email="certification@example.invalid" commit -m "Record Calendly certification source"
           printf 'CALENDLY_GENERATED_REVISION=%s\n' "$(git -C "$CERTIFICATION_ROOT" rev-parse HEAD)" >> "$GITHUB_ENV"

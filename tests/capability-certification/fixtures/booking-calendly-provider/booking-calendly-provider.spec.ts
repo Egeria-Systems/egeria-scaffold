@@ -1,7 +1,8 @@
 import {
-  test as base, expect, type APIResponse, type BrowserContext, type Frame,
+  test as base, expect, type APIRequest, type APIResponse, type BrowserContext, type Frame,
 } from "@playwright/test";
 import { assertTransportDiagnostics, createApplicationTransport } from "./application-transport";
+import { createCalendlyPopupTraffic, type CalendlyCalendar } from "./provider-traffic";
 
 const providerOrigin = "https://calendly.com";
 const providerAssetOrigin = "https://assets.calendly.com";
@@ -20,8 +21,49 @@ function expectedEvent() {
   return event;
 }
 
-async function routeCalendlyBrowser(context: BrowserContext, applicationOrigin: string, event: URL) {
+async function providerCalendarReached(frame: Frame, calendar: CalendlyCalendar): Promise<boolean> {
+  return frame.evaluate(({ month, availableDays }) => {
+    const initialDate = new Date(month + "-01T00:00:00Z");
+    const displayMonth = (locale: string) =>
+      new Intl.DateTimeFormat(locale, { month: "long", year: "numeric", timeZone: "UTC" }).format(initialDate).toLowerCase();
+    const monthDisplays = new Set([displayMonth("en-US"), displayMonth(navigator.language)]);
+    const formatDay = new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric", weekday: "long", timeZone: "UTC" });
+
+    function visible(element: Element): boolean {
+      return element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible" &&
+        !element.closest('[hidden], [aria-hidden="true"]');
+    }
+
+    function matchesAvailableDate(button: Element): boolean {
+      const dataDate = button.getAttribute("data-date") ?? button.parentElement?.getAttribute("data-date");
+      if (dataDate) return availableDays.includes(dataDate);
+      const label = (button.getAttribute("aria-label") ?? button.getAttribute("title") ?? "").trim();
+      if (availableDays.some(day => {
+        const dateLabel = formatDay.format(new Date(day + "T00:00:00Z"));
+        return label === dateLabel || label === dateLabel + ", " + month.slice(0, 4);
+      })) return true;
+      // Adjacent-month padding cannot contain these day numbers.
+      const dayNumber = (button.textContent ?? "").trim();
+      return /^(?:[89]|1\d|2[0-3])$/u.test(dayNumber) &&
+        availableDays.includes(month + "-" + dayNumber.padStart(2, "0"));
+    }
+
+    const calendarSelector = '[data-testid="calendar"]';
+    const daySelector = 'table > tbody[data-testid="calendar-table"] > tr > td[role="gridcell"] > button';
+    return Array.from(document.querySelectorAll(calendarSelector)).some(pane => {
+      const labels = Array.from(pane.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"],[aria-live],div,span,p'));
+      if (!labels.some(label => label.closest(calendarSelector) === pane && visible(label) &&
+          monthDisplays.has((label.textContent ?? "").replace(/\s+/gu, " ").trim().toLowerCase()))) return false;
+      return Array.from(pane.querySelectorAll(daySelector)).some(button =>
+        button.closest(calendarSelector) === pane && visible(button) &&
+        !button.closest(':disabled,[aria-disabled="true"]') && matchesAvailableDate(button));
+    });
+  }, calendar);
+}
+
+async function routeCalendlyBrowser(context: BrowserContext, applicationOrigin: string, event: URL, requestFactory: APIRequest) {
   const audit = { frameDocuments: 0, topLevelDocuments: 0, unexpectedDocuments: 0 };
+  const popup = createCalendlyPopupTraffic(event, requestFactory);
   let armed = false;
   let documentAttempts = 0;
   let eventFrame: Frame | undefined;
@@ -51,6 +93,7 @@ async function routeCalendlyBrowser(context: BrowserContext, applicationOrigin: 
       documentAttempts += 1;
     } else if (frame !== eventFrame || request.method() !== "GET" || destination.origin !== providerAssetOrigin ||
         !destination.pathname.startsWith("/assets/") || !schedulingAssetTypes.has(request.resourceType())) {
+      if (await popup.handle(route, eventFrame)) return;
       await route.abort("blockedbyclient");
       return;
     }
@@ -79,7 +122,14 @@ async function routeCalendlyBrowser(context: BrowserContext, applicationOrigin: 
       await response?.dispose();
     }
   });
-  return { audit, arm() { armed = true; } };
+  return {
+    audit,
+    arm() { armed = true; },
+    async calendarReached() {
+      const calendar = popup.calendar;
+      return Boolean(eventFrame && calendar && await providerCalendarReached(eventFrame, calendar));
+    },
+  };
 }
 
 const test = base.extend<{
@@ -97,7 +147,7 @@ const test = base.extend<{
       if (!transport.settings.protectedStaging) throw new Error("CALENDLY_PROTECTED_STAGING_REQUIRED");
       assertTransportDiagnostics(transport.settings, information.project.use);
       await transport.installBrowserProtection(context);
-      const provider = await routeCalendlyBrowser(context, transport.settings.origin, event);
+      const provider = await routeCalendlyBrowser(context, transport.settings.origin, event, playwright.request);
       await transport.waitForApplication();
       await use({ event, provider, open: transport.openApplicationPage });
       await transport.dispose();
@@ -107,6 +157,9 @@ const test = base.extend<{
     }
   },
 });
+
+test.describe.configure({ retries: 0 });
+test.use({ locale: "en-US", timezoneId: "UTC" });
 
 test("the booking popup reaches the real event scheduling controls", async ({ page, stage }) => {
   await stage.open(page, "/");
@@ -118,9 +171,10 @@ test("the booking popup reaches the real event scheduling controls", async ({ pa
   const dialog = page.getByTestId("booking-dialog");
   await expect(dialog).toBeVisible();
   await expect(dialog.getByTestId("booking-frame")).toHaveAttribute("src", stage.event.href);
-  const schedule = dialog.frameLocator('[data-testid="booking-frame"]');
-  await expect(schedule.getByText(/^Select a Date (?:&|and) Time$/iu).first()).toBeVisible();
-  await expect(schedule.getByRole("button", { name: /^(?:\d{1,2}$|(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b.*\d)/iu }).first()).toBeVisible();
+  await expect.poll(() => stage.provider.calendarReached(), {
+    message: "Expected the initial Calendly month and an enabled date confirmed by its availability response",
+    timeout: 15000,
+  }).toBe(true);
   await dialog.getByRole("button").click();
   await expect(dialog).not.toBeVisible();
   await expect(dialog.getByTestId("booking-frame")).toHaveCount(0);
