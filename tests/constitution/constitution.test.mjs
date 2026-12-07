@@ -3811,7 +3811,7 @@ test("capability delivery requires a separately planned certification task", asy
 
   assert.match(
     enforcementMap,
-    /INV-CAPABILITY-CERTIFICATION[^\n]+actual tracked registry coverage[^\n]+exact current subjects[^\n]+remain pending[^\n]+historical evidence[^\n]+prior descriptor digests/i,
+    /INV-CAPABILITY-CERTIFICATION[^\n]+actual tracked registry coverage[^\n]+exact current subjects[^\n]+registry records current status and accepted evidence[^\n]+historical receipts[^\n]+prior descriptor digests/i,
   );
   assert.match(
     enforcementMap,
@@ -4147,9 +4147,17 @@ test("executable capability certification ownership is current", async () => {
     readRepositoryFile("certifications/capabilities.json"),
   ]);
 
-  for (const document of [overview, capabilityModel, enforcementMap, roadmap]) {
-    assert.match(document, /certifications\/capabilities\.json/u);
-    assert.match(document, /(?:pending|separate certification)/iu);
+  for (const document of [
+    rootReadme,
+    overview,
+    capabilityModel,
+    enforcementMap,
+    roadmap,
+    builderCoreInstructions,
+    builderCoreReadme,
+    packageOwnership,
+  ]) {
+    assert.match(document, /\[certification registry\]\([^)\n]*certifications\/capabilities\.json\)/u);
   }
   assert.match(
     capabilityModel,
@@ -4157,7 +4165,7 @@ test("executable capability certification ownership is current", async () => {
   );
   assert.match(
     enforcementMap,
-    /exact current subjects[^\n]+remain pending[^\n]+all-certified[^\n]+every pending subject[^\n]+historical[^\n]+prior descriptor digests/iu,
+    /exact current subjects[^\n]+registry records current status and accepted evidence[^\n]+all-certified[^\n]+rejects every pending subject[^\n]+historical receipts[^\n]+prior descriptor digests/iu,
   );
   const registry = JSON.parse(registrySource);
   assert.deepEqual(Object.keys(registry.records), [
@@ -4182,10 +4190,15 @@ test("executable capability certification ownership is current", async () => {
     ["multilingual", `docs/superpowers/plans/capability-repairs/2026-11-18-multilingual-section-links-${compactLabel("gate", "-", "2")}.md`],
   ]);
   for (const [identifier, record] of Object.entries(registry.records)) {
-    assert.equal(record.status, "pending");
+    assert.match(record.status, /^(?:pending|certified)$/u, identifier);
     assert.equal(record.taskPlan, taskPlanOverrides.get(identifier)
       ?? "docs/superpowers/plans/2026-11-04-environment-generation-certification-handoff.md");
-    assert.deepEqual(record.evidence, []);
+    const requiredKinds = record.status === "certified" ? record.requiredEvidence : [];
+    assert.deepEqual(record.evidence.map(({ kind }) => kind), requiredKinds, identifier);
+    for (const evidence of record.evidence) {
+      assert.equal(evidence.outcome, "passed", identifier);
+      assert.deepEqual(evidence.subject, record.subject, identifier);
+    }
   }
   assert.match(
     rootReadme,
@@ -4253,7 +4266,7 @@ test("executable capability certification ownership is current", async () => {
   );
   assert.match(
     enforcementMap,
-    /exact current subjects[^\n]+remain pending[^\n]+all-certified[^\n]+every pending subject[^\n]+historical[^\n]+prior descriptor digests/iu,
+    /exact current subjects[^\n]+registry records current status and accepted evidence[^\n]+all-certified[^\n]+rejects every pending subject[^\n]+historical receipts[^\n]+prior descriptor digests/iu,
   );
   assert.match(
     reviewProtocol,
@@ -4350,17 +4363,7 @@ test("canonical documentation records visual regression and the client-ready clo
       /standards@0\.4\.0[^\n]+fresh-scaffold[^\n]+d7f9dac6e25d5dde32015968d0912b45e73644e7/iu,
     );
   }
-  for (const currentContractOwner of [
-    capabilityModel,
-    enforcementMap,
-    overview,
-    packageOwnership,
-    roadmap,
-    builderInstructions,
-  ]) {
-    assert.match(currentContractOwner, /\bsubjects\b[^\n]+\b(?:pending|empty evidence)\b/iu);
-  }
-  assert.match(capabilityModel, /All fourteen current registry records are pending[^\n]+separate required evidence[^\n]+no inherited successful receipt/iu);
+  assert.match(capabilityModel, /At environment activation, all fourteen registry records were pending[^\n]+separate required evidence[^\n]+no inherited successful receipt/iu);
   assert.match(capabilityModel, /At that historical boundary, admission passed for fourteen records[^\n]+closure rejected its eight pending subjects/iu);
 
   assert.match(
@@ -4949,7 +4952,7 @@ test("canonical documentation accepts profile-transition execution and records t
   ]) {
     assert.match(historicalCertificationOwner, multilingualEligibilityPattern);
   }
-  assert.match(builderCoreInstructions, /All fourteen current subjects remain pending with empty evidence/iu);
+  assert.match(builderCoreInstructions, /Keep descriptor admission distinct from closure[^\n]+\[certification registry\][^\n]+records current status and accepted evidence/iu);
 
   for (const semanticStatusConsumer of [rootReadme, builderCoreReadme]) {
     assert.match(semanticStatusConsumer, semanticLifecycleClosurePattern);
@@ -5004,7 +5007,7 @@ test("canonical documentation accepts profile-transition execution and records t
   }
   assert.match(
     enforcementMap,
-    /INV-CAPABILITY-CERTIFICATION[^\n]+exact current subjects[^\n]+remain pending[^\n]+historical evidence[^\n]+prior descriptor digests/iu,
+    /INV-CAPABILITY-CERTIFICATION[^\n]+exact current subjects[^\n]+registry records current status and accepted evidence[^\n]+historical receipts[^\n]+prior descriptor digests/iu,
   );
 
   assert.match(
