@@ -2815,7 +2815,7 @@ test("the shared deployment lease is limited to eligible manual jobs", async () 
   assert.match(compatibilityRecord, /shared-test-deployment\.md/u);
 });
 
-test("the Web3Forms staging workflow admits one isolated native browser exercise and requires exact closure", async () => {
+test("the Web3Forms staging workflow admits one isolated native browser exercise and requires exact closure", async (context) => {
   const source = await readRepositoryFile(".github/workflows/web3forms-certification.yml");
   const workflow = parse(source);
   const policy = await readRepositoryFile("docs/governance/shared-test-deployment.md");
@@ -2843,9 +2843,10 @@ test("the Web3Forms staging workflow admits one isolated native browser exercise
   assert.deepEqual(protectedJob.permissions, { actions: "read", contents: "read" });
   assert.deepEqual(protectedJob.environment, { name: "integration-test-deploy", url: "${{ vars.DEPLOY_URL }}" });
   assert.equal(protectedJob["timeout-minutes"], 60);
+  assert.doesNotMatch(JSON.stringify(protectedJob.env), /\brunner\s*(?:\.|\[)/u, "job env cannot use the runner context");
 
   const order = [
-    "Check out repository", "Set up pnpm and Node.js", "Verify approved revision", "Validate protected inputs",
+    "Check out repository", "Set up pnpm and Node.js", "Verify approved revision", "Set runner work paths", "Validate protected inputs",
     "Verify closed staging predecessor", "Install builder dependencies", "Check capability admission", "Build builder",
     "Prepare exact generated site", "Verify deployment candidate dependencies", "Check generated site",
     "Pin generated site source", "Prepare staging artifact", "Install Chromium", "Test generated staging site in Workerd",
@@ -2856,6 +2857,19 @@ test("the Web3Forms staging workflow admits one isolated native browser exercise
   ];
   const steps = Object.fromEntries(protectedJob.steps.map(step => [step.name, step]));
   assert.deepEqual(protectedJob.steps.map(step => step.name), order);
+  const temporary = await mkdtemp(join(tmpdir(), "egeria-web3forms-runner-"));
+  context.after(() => rm(temporary, { recursive: true, force: true }));
+  const runnerTemp = join(temporary, "runner temp");
+  const environmentFile = join(temporary, "gh-env");
+  await execFileAsync("/bin/bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", steps["Set runner work paths"].run], {
+    cwd: temporary, env: { RUNNER_TEMP: runnerTemp, GITHUB_ENV: environmentFile }, timeout: 5000,
+  });
+  assert.equal(await readFile(environmentFile, "utf8"), [
+    "CERTIFICATION_OWNER=" + runnerTemp + "/web3forms-certification",
+    "CERTIFICATION_ROOT=" + runnerTemp + "/web3forms-certification/project",
+    "EVIDENCE_DIRECTORY=" + runnerTemp + "/web3forms-staging",
+    "",
+  ].join("\n"));
   for (const step of protectedJob.steps) {
     assert.equal(step["continue-on-error"], undefined, step.name);
     if (!order.slice(-4).includes(step.name)) assert.equal(step.if, undefined, step.name);

@@ -80,9 +80,6 @@ jobs:
       NEXT_PUBLIC_SITE_URL: ${{ vars.DEPLOY_URL }}
       BUILD_SOURCE_REVISION: ${{ github.sha }}
       EXPECTED_REVISION: ${{ inputs.expected_revision }}
-      CERTIFICATION_OWNER: ${{ runner.temp }}/web3forms-certification
-      CERTIFICATION_ROOT: ${{ runner.temp }}/web3forms-certification/project
-      EVIDENCE_DIRECTORY: ${{ runner.temp }}/web3forms-staging
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -101,6 +98,14 @@ jobs:
 
       - name: Verify approved revision
         run: node scripts/verify-approved-revision.mjs
+
+      - name: Set runner work paths
+        run: |
+          {
+            printf 'CERTIFICATION_OWNER=%s/web3forms-certification\n' "$RUNNER_TEMP"
+            printf 'CERTIFICATION_ROOT=%s/web3forms-certification/project\n' "$RUNNER_TEMP"
+            printf 'EVIDENCE_DIRECTORY=%s/web3forms-staging\n' "$RUNNER_TEMP"
+          } >> "$GITHUB_ENV"
 
       - name: Validate protected inputs
         env:
