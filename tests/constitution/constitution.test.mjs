@@ -2866,15 +2866,19 @@ test("Calendly uses one exact protected manual deployment through verified closu
   const source = await readRepositoryFile(".github/workflows/booking-calendly-certification.yml");
   const policy = await readRepositoryFile("docs/governance/shared-test-deployment.md");
   const workflow = parse(source);
+  const qualityWorkflow = parse(await readRepositoryFile(".github/workflows/repository-quality.yml"));
   assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
   const inputs = workflow.on.workflow_dispatch.inputs;
   assert.deepEqual(Object.keys(inputs).sort(), ["analytics_cleanup_run_id", "analytics_exercise_run_id", "expected_revision"]);
   assert.ok(Object.values(inputs).every(({ type, required }) => type === "string" && required === true));
   assert.deepEqual(workflow.permissions, { actions: "read", contents: "read" });
   assert.deepEqual(workflow.concurrency, { group: "integration-test-deploy", "cancel-in-progress": false, queue: "max" });
-  assert.deepEqual(Object.keys(workflow.jobs), ["verify-and-deploy"]);
+  assert.deepEqual(Object.keys(workflow.jobs), ["verify-compiled-cli", "verify-and-deploy"]);
+  const cliVerification = workflow.jobs["verify-compiled-cli"];
   const job = workflow.jobs["verify-and-deploy"];
-  assert.match(job.if, /github\.repository == 'Egeria-Systems\/egeria-scaffold' && github\.ref == 'refs\/heads\/main' && github\.run_attempt == '1'/u);
+  assert.equal(job.if, "github.repository == 'Egeria-Systems/egeria-scaffold' && github.ref == 'refs/heads/main' && github.run_attempt == '1'");
+  assert.deepEqual(job.needs, ["verify-compiled-cli"]);
+  assert.equal(job["timeout-minutes"], 60);
   assert.deepEqual(job.environment, { name: "integration-test-deploy", url: "${{ vars.DEPLOY_URL }}" });
   assert.equal(job.env.APPLICATION_ENVIRONMENT, "staging");
   assert.equal(job.env.DEPLOY_URL, job.env.NEXT_PUBLIC_SITE_URL);
@@ -2886,12 +2890,43 @@ test("Calendly uses one exact protected manual deployment through verified closu
   assert.deepEqual(checkout.with, { "fetch-depth": 0, ref: "${{ github.sha }}", "persist-credentials": false });
   assert.equal(isPinnedGitHubActionReference(steps["Set up pnpm and Node.js"].uses, "pnpm/setup"), true);
   assert.equal(steps["Verify approved revision"].run, "node scripts/verify-approved-revision.mjs");
+  const lifecycleGroups = qualityWorkflow.jobs["cli-lifecycle-cases"].strategy.matrix.group;
+  const compiledCliTest = "pnpm --filter @egeria-systems/cli run test";
+  assert.equal(cliVerification.if, job.if);
+  assert.equal(cliVerification["runs-on"], "ubuntu-24.04");
+  assert.equal(cliVerification["timeout-minutes"], 45);
+  assert.equal(cliVerification.environment, undefined);
+  assert.equal(cliVerification.env, undefined);
+  assert.equal(cliVerification["continue-on-error"], undefined);
+  assert.deepEqual(cliVerification.permissions, { contents: "read" });
+  assert.deepEqual(cliVerification.strategy, {
+    "fail-fast": false,
+    "max-parallel": 4,
+    matrix: { group: ["contracts", ...lifecycleGroups] },
+  });
+  assert.deepEqual(cliVerification.steps, [
+    checkout,
+    steps["Set up pnpm and Node.js"],
+    {
+      name: "Verify approved revision",
+      env: { EXPECTED_REVISION: "${{ inputs.expected_revision }}" },
+      run: "node scripts/verify-approved-revision.mjs",
+    },
+    { name: "Install builder dependencies", run: "pnpm install --frozen-lockfile" },
+    { name: "Build builder", run: "pnpm run build:builder" },
+    {
+      name: "Test compiled CLI scope",
+      env: { EGERIA_CLI_TEST_SCOPE: "${{ matrix.group }}" },
+      run: compiledCliTest,
+    },
+  ]);
+  assert.ok(job.steps.every(step => step.run !== compiledCliTest));
   assert.equal(steps["Verify closed analytics predecessor"].env.ANALYTICS_EXERCISE_RUN_ID, "${{ inputs.analytics_exercise_run_id }}");
   assert.equal(steps["Verify closed analytics predecessor"].env.ANALYTICS_CLEANUP_RUN_ID, "${{ inputs.analytics_cleanup_run_id }}");
 
   const ordered = [
     "Verify approved revision", "Validate protected inputs", "Verify closed analytics predecessor",
-    "Build builder", "Test compiled lifecycle behavior", "Create fresh-added deployment candidate",
+    "Build builder", "Create fresh-added deployment candidate",
     "Test deployment candidate unit behavior", "Test deployment candidate component behavior",
     "Prepare staging artifact", "Verify prepared artifact before deployment", "Deploy closed Worker", "Upload parked Worker identity",
     "Open protected Worker route", "Verify protected readiness", "Test deployed Calendly behavior",
