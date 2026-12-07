@@ -85,11 +85,30 @@ test("preparation checks compiled site generation without exposing its public fo
   assert.equal((await lstat(input.outputRoot)).mode & 0o777, 0o700);
 });
 
+test("preparation can verify a site with contact and multilingual routing together", async context => {
+  const input = await temporaryInput(context);
+  const capabilities = [
+    "standards", "content-files", "section-composition", "deployment-cloudflare",
+    "observability", "site-routing", "contact-form-web3forms", "multilingual",
+  ];
+  const result = await prepareWeb3FormsCertification({ ...input, multilingual: true }, adapters());
+
+  assert.deepEqual(result.selectedCapabilities, capabilities);
+  assert.deepEqual(result.subject, subject);
+  const projectRoot = join(input.outputRoot, "project");
+  const projectSource = await readFile(join(projectRoot, ".egeria/project.yaml"), "utf8");
+  assert.match(projectSource, /capabilitySettings: \{\}/u);
+  assert.doesNotMatch(projectSource, /accessKey|00000000-0000-4000-8000-000000000001/u);
+  await access(join(projectRoot, "apps/web/tests/e2e/multilingual-routing.spec.ts"));
+  await access(join(projectRoot, "apps/web/content/fr-CA/contact-form-web3forms.yaml"));
+  assert.equal(JSON.stringify(result).includes(accessKey), false);
+});
+
 test("invalid preparation inputs cannot create a candidate", async context => {
   for (const changed of [
     { accessKey: undefined }, { accessKey: "not-a-form" },
     { accessKey: `${accessKey}\n` }, { revision: "main" },
-    { outputRoot: "relative-candidate" },
+    { outputRoot: "relative-candidate" }, { multilingual: "true" }, { multilingual: null },
   ]) {
     const input = await temporaryInput(context);
     await assert.rejects(prepareWeb3FormsCertification({ ...input, ...changed }, adapters()), {
@@ -228,15 +247,19 @@ test("repository changes during preparation prevent a completed summary", async 
   }, git)), { code: "CERTIFICATION_WORKTREE_DIRTY" });
 });
 
-test("direct CLI refuses extra arguments without printing configuration", async () => {
-  let failure;
-  try {
-    await execute(process.execPath, [join(repositoryRoot, "scripts/prepare-web3forms-certification.mjs"), "--extra"], {
-      env: { PATH: process.env.PATH, WEB3FORMS_ACCESS_KEY: accessKey }, encoding: "utf8",
-    });
-  } catch (error) { failure = error; }
-  assert.equal(failure?.code, 2);
-  assert.equal(failure.stdout, "");
-  assert.deepEqual(JSON.parse(failure.stderr), { ok: false, code: "CERTIFICATION_ARGUMENT_INVALID" });
-  assert.equal(failure.stderr.includes(accessKey), false);
+test("direct CLI refuses extra or repeated arguments without printing configuration", async () => {
+  for (const args of [["--extra"], ["--multilingual", "--multilingual"]]) {
+    await assert.rejects(
+      execute(process.execPath, [join(repositoryRoot, "scripts/prepare-web3forms-certification.mjs"), ...args], {
+        env: { PATH: process.env.PATH, WEB3FORMS_ACCESS_KEY: accessKey }, encoding: "utf8",
+      }),
+      error => {
+        assert.equal(error.code, 2);
+        assert.equal(error.stdout, "");
+        assert.deepEqual(JSON.parse(error.stderr), { ok: false, code: "CERTIFICATION_ARGUMENT_INVALID" });
+        assert.equal(error.stderr.includes(accessKey), false);
+        return true;
+      },
+    );
+  }
 });

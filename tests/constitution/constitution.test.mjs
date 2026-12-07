@@ -2735,12 +2735,11 @@ test("the synthetic client journey workflow is manual, protected, and content-sa
   assert.doesNotMatch(source, /^  (?:pull_request|push|schedule):/mu);
 });
 
-test("the shared deployment lease is limited to eligible manual jobs", async (context) => {
+test("the shared deployment lease is limited to eligible manual jobs", async () => {
   const [
     compatibilitySource,
     observabilitySource,
     syntheticClientSource,
-    web3formsSource,
     policy,
     compatibilityRecord,
   ] = await Promise.all([
@@ -2749,7 +2748,6 @@ test("the shared deployment lease is limited to eligible manual jobs", async (co
       ".github/workflows/observability-error-diagnostics-certification.yml",
     ),
     readRepositoryFile(".github/workflows/synthetic-client-journey.yml"),
-    readRepositoryFile(".github/workflows/web3forms-certification.yml"),
     readRepositoryFile("docs/governance/shared-test-deployment.md"),
     readRepositoryFile("docs/compatibility/nextjs-cloudflare.md"),
   ]);
@@ -2763,56 +2761,11 @@ test("the shared deployment lease is limited to eligible manual jobs", async (co
   assert.deepEqual(compatibility.concurrency, sharedLease);
   assert.equal(compatibility.jobs["verify-and-deploy"].needs, undefined);
 
-  for (const [source, subject] of [
-    [web3formsSource, "contact-form-web3forms@0.2.0"],
-  ]) {
-    await context.test(subject, async () => {
-      const workflow = parse(source);
-      assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
-      assert.equal(workflow.concurrency, undefined);
-      assert.equal(workflow.env, undefined);
-      assert.equal(workflow.defaults, undefined);
-      assert.deepEqual(Object.keys(workflow.jobs).sort(), ["check-hosted-eligibility", "verify-and-deploy"]);
-      const refusal = workflow.jobs["check-hosted-eligibility"];
-      const message = `Shared hosted certification is unavailable for ${subject}. See docs/governance/shared-test-deployment.md for protected staging requirements.`;
-      const expectedRun = `printf '%s\\n' '${message}' >&2\nexit 1\n`;
-      assert.deepEqual(refusal, {
-        "runs-on": "ubuntu-24.04",
-        permissions: {},
-        steps: [{ name: "Refuse shared hosted certification", run: expectedRun }],
-      });
-      const hosted = workflow.jobs["verify-and-deploy"];
-      assert.equal(hosted.needs, "check-hosted-eligibility");
-      assert.equal(hosted.if, "github.ref == 'refs/heads/main'");
-      assert.deepEqual(hosted.concurrency, sharedLease);
-      await assert.rejects(
-        execFileAsync("/bin/sh", ["-c", refusal.steps[0].run], {
-          cwd: tmpdir(), env: {}, timeout: 2000, maxBuffer: 4096,
-        }),
-        { code: 1, killed: false, signal: null, stdout: "", stderr: `${message}\n` },
-      );
-    });
-  }
-
-  for (const source of [compatibilitySource, web3formsSource]) {
-    const workflow = parse(source);
-    assert.deepEqual(workflow.jobs["verify-and-deploy"].environment, {
-      name: "test-deploy",
-      url: "${{ vars.DEPLOY_URL }}",
-    });
-    assert.doesNotMatch(
-      source,
-      /vars\.(?:COMPATIBILITY_URL|BOOKING_CALENDLY_CERTIFICATION_URL|OBSERVABILITY_DIAGNOSTICS_CERTIFICATION_URL)/u,
-    );
-  }
-
+  assert.deepEqual(compatibility.jobs["verify-and-deploy"].environment, { name: "test-deploy", url: "${{ vars.DEPLOY_URL }}" });
+  assert.doesNotMatch(compatibilitySource, /vars\.(?:COMPATIBILITY_URL|BOOKING_CALENDLY_CERTIFICATION_URL|OBSERVABILITY_DIAGNOSTICS_CERTIFICATION_URL)/u);
   assert.match(
     compatibilitySource,
     /run deploy -- --name test-deploy/u,
-  );
-  assert.match(
-    web3formsSource,
-    /opennextjs-cloudflare deploy --name test-deploy/u,
   );
 
   const observability = parse(observabilitySource);
@@ -2860,6 +2813,170 @@ test("the shared deployment lease is limited to eligible manual jobs", async (co
   assert.match(policy, /protected staging[\s\S]+CF_ACCESS_CLIENT_ID[\s\S]+CF_ACCESS_CLIENT_SECRET/iu);
   assert.match(policy, /self-approval[\s\S]+distinct[\s\S]+reviewer/iu);
   assert.match(compatibilityRecord, /shared-test-deployment\.md/u);
+});
+
+test("the Web3Forms staging workflow admits one isolated native browser exercise and requires exact closure", async () => {
+  const source = await readRepositoryFile(".github/workflows/web3forms-certification.yml");
+  const workflow = parse(source);
+  const policy = await readRepositoryFile("docs/governance/shared-test-deployment.md");
+  assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
+  assert.deepEqual(Object.keys(workflow.on.workflow_dispatch.inputs), ["expected_revision"]);
+  assert.equal(workflow.on.workflow_dispatch.inputs.expected_revision.required, true);
+  assert.deepEqual(workflow.permissions, { contents: "read" });
+  assert.equal(workflow.env, undefined);
+  assert.deepEqual(workflow.concurrency, { group: "integration-test-deploy", "cancel-in-progress": false, queue: "max" });
+  assert.deepEqual(Object.keys(workflow.jobs), ["verify-compiled-cli", "verify-and-deploy"]);
+
+  const prerequisites = workflow.jobs["verify-compiled-cli"];
+  const protectedJob = workflow.jobs["verify-and-deploy"];
+  const firstAttempt = "github.repository == 'Egeria-Systems/egeria-scaffold' && github.ref == 'refs/heads/main' && github.run_attempt == '1'";
+  assert.equal(prerequisites.if, firstAttempt);
+  assert.equal(protectedJob.if, firstAttempt);
+  assert.deepEqual(prerequisites.permissions, { contents: "read" });
+  assert.equal(prerequisites.environment, undefined);
+  assert.equal(prerequisites["timeout-minutes"], 45);
+  assert.deepEqual(prerequisites.strategy.matrix, { group: ["contracts", "contact"] });
+  assert.deepEqual(prerequisites.steps.at(-1).env, { EGERIA_CLI_TEST_SCOPE: "${{ matrix.group }}" });
+  assert.equal(prerequisites.steps.at(-1).run, "pnpm --filter @egeria-systems/cli run test");
+  assert.doesNotMatch(JSON.stringify(prerequisites), /secrets\./u);
+  assert.deepEqual(protectedJob.needs, ["verify-compiled-cli"]);
+  assert.deepEqual(protectedJob.permissions, { actions: "read", contents: "read" });
+  assert.deepEqual(protectedJob.environment, { name: "integration-test-deploy", url: "${{ vars.DEPLOY_URL }}" });
+  assert.equal(protectedJob["timeout-minutes"], 60);
+
+  const order = [
+    "Check out repository", "Set up pnpm and Node.js", "Verify approved revision", "Validate protected inputs",
+    "Verify closed staging predecessor", "Install builder dependencies", "Check capability admission", "Build builder",
+    "Prepare exact generated site", "Verify deployment candidate dependencies", "Check generated site",
+    "Pin generated site source", "Prepare staging artifact", "Install Chromium", "Test generated staging site in Workerd",
+    "Deploy closed Worker", "Upload parked Worker identity",
+    "Open protected Worker route", "Verify protected readiness", "Test protected staging site",
+    "Record protected browser outcomes", "Close protected Worker route", "Verify closed anonymous access",
+    "Upload staging closure evidence", "Upload protected staging receipt",
+  ];
+  const steps = Object.fromEntries(protectedJob.steps.map(step => [step.name, step]));
+  assert.deepEqual(protectedJob.steps.map(step => step.name), order);
+  for (const step of protectedJob.steps) {
+    assert.equal(step["continue-on-error"], undefined, step.name);
+    if (!order.slice(-4).includes(step.name)) assert.equal(step.if, undefined, step.name);
+  }
+
+  const access = ["CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET"];
+  const deployment = ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_DEPLOY_API_TOKEN"];
+  const secretSteps = new Map([
+    ["Validate protected inputs", access], ["Verify closed staging predecessor", deployment],
+    ["Deploy closed Worker", deployment], ["Open protected Worker route", deployment],
+    ["Verify protected readiness", access], ["Test protected staging site", access],
+    ["Close protected Worker route", deployment],
+  ]);
+  for (const step of protectedJob.steps) {
+    const references = [...JSON.stringify(step).matchAll(/secrets\.([A-Z_]+)/gu)].map(([, key]) => key);
+    assert.deepEqual(references.sort(), [...(secretSteps.get(step.name) ?? [])].sort(), step.name);
+    const token = JSON.stringify(step).includes("github.token");
+    assert.equal(token, step.name === "Verify closed staging predecessor", step.name);
+  }
+  assert.equal(protectedJob.env.DEPLOY_URL, undefined);
+  assert.doesNotMatch(JSON.stringify(protectedJob.env), /secrets\.|github\.token/u);
+  assert.doesNotMatch(source, /secrets\.WEB3FORMS_ACCESS_KEY|--name test-deploy|environment:\s*production/u);
+  assert.match(steps["Prepare exact generated site"].run, /prepare-web3forms-certification\.mjs --multilingual/u);
+  assert.match(steps["Verify deployment candidate dependencies"].run, /--frozen-lockfile[\s\S]+audit --audit-level moderate[\s\S]+audit signatures/u);
+  assert.match(steps["Prepare staging artifact"].run, /check:prepared-artifact record staging.*--builder-generated=/u);
+  const fixtureUuid = "00000000-0000-4000-8000-000000000001";
+  assert.equal(steps["Prepare staging artifact"].env.NEXT_PUBLIC_WEB3FORMS_ACCESS_KEY, fixtureUuid);
+  assert.equal(steps["Test generated staging site in Workerd"].env.DEPLOY_URL, undefined);
+  for (const step of [steps["Test generated staging site in Workerd"], steps["Test protected staging site"]]) {
+    assert.equal(step.env.CONTACT_TEST_EXPECTED_ACCESS_KEY, fixtureUuid);
+    assert.match(step.run, /web3forms-contact\.spec\.ts site-quality\.spec\.ts site-routing\.spec\.ts multilingual-routing\.spec\.ts/u);
+    assert.match(step.run, /--project=chromium --workers=1 --retries=0/u);
+  }
+  assert.match(steps["Deploy closed Worker"].run,
+    /web3forms-staging\.mjs verify-closed[\s\S]+unset CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_DEPLOY_API_TOKEN[\s\S]+check:prepared-artifact verify staging[\s\S]+git ls-remote --exit-code origin refs\/heads\/main[\s\S]+opennextjs-cloudflare deploy --env staging --name integration-test-deploy[\s\S]+--x-provision=false --x-auto-create=false[\s\S]+web3forms-staging\.mjs record/u);
+  assert.equal(steps["Open protected Worker route"].id, "open");
+  const close = steps["Close protected Worker route"];
+  assert.equal(close.if, "always() && (steps.open.outcome == 'success' || steps.open.outcome == 'failure' || steps.open.outcome == 'cancelled')");
+  assert.equal(close.env.WEB3FORMS_ROUTE_OPEN_OUTCOME, "${{ steps.open.outcome }}");
+  assert.equal(close.run, "node scripts/web3forms-staging.mjs close");
+  assert.equal(steps["Verify closed anonymous access"].if, "always() && steps.close.outcome == 'success'");
+  assert.equal(steps["Upload staging closure evidence"].if, "always() && steps.closed_access.outcome == 'success'");
+  assert.equal(steps["Upload staging closure evidence"].with["retention-days"], 90);
+  assert.equal(steps["Upload protected staging receipt"].with["retention-days"], 7);
+  assert.doesNotMatch(JSON.stringify(protectedJob.steps.filter(step => step.uses?.startsWith("actions/upload-artifact"))), /deploy\.log|browser-report\.json|test-results|playwright-report/u);
+  assert.match(policy, /Protected Web3Forms staging[\s\S]+47917238124[\s\S]+16107973993[\s\S]+16107762964/u);
+});
+
+test("the Web3Forms deploy shell stops on tampered artifacts or stale main before any Worker write", async (context) => {
+  const workflow = parse(await readRepositoryFile(".github/workflows/web3forms-certification.yml"));
+  const deploy = workflow.jobs["verify-and-deploy"].steps.find(step => step.name === "Deploy closed Worker");
+  const directory = await mkdtemp(join(tmpdir(), "egeria-web3forms-deploy-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const trace = join(directory, "trace");
+  const artifact = join(directory, "artifact");
+  const shellCommands = {
+    node: String.raw`#!/bin/bash
+      set -eu
+      [[ "$1" == scripts/web3forms-staging.mjs ]]
+      [[ "$CLOUDFLARE_DEPLOY_API_TOKEN" == synthetic ]]
+      case "$2" in
+        verify-closed) printf 'worker-read\n' >> "$WEB3FORMS_TEST_TRACE" ;;
+        record) printf 'record\n' >> "$WEB3FORMS_TEST_TRACE" ;;
+        *) exit 98 ;;
+      esac
+    `,
+    git: String.raw`#!/bin/bash
+      set -eu
+      [[ "$*" == "ls-remote --exit-code origin refs/heads/main" ]]
+      if printenv CLOUDFLARE_ACCOUNT_ID >/dev/null || printenv CLOUDFLARE_DEPLOY_API_TOKEN >/dev/null; then exit 97; fi
+      printf 'main-read\n' >> "$WEB3FORMS_TEST_TRACE"
+      printf '%s\trefs/heads/main\n' "$WEB3FORMS_TEST_REMOTE"
+    `,
+    pnpm: String.raw`#!/bin/bash
+      set -eu
+      [[ "$1" == --dir && "$2" == "$CERTIFICATION_ROOT/apps/web" ]]
+      shift 2
+      case "$*" in
+        "run check:prepared-artifact verify staging $EXPECTED_REVISION --builder-generated=$GENERATED_REVISION")
+          if printenv CLOUDFLARE_ACCOUNT_ID >/dev/null || printenv CLOUDFLARE_DEPLOY_API_TOKEN >/dev/null; then exit 97; fi
+          printf 'artifact-check\n' >> "$WEB3FORMS_TEST_TRACE"
+          read -r material < "$WEB3FORMS_TEST_ARTIFACT"
+          if [[ "$material" != "verified bytes" ]]; then exit 23; fi
+          ;;
+        "exec opennextjs-cloudflare deploy --env staging --name integration-test-deploy -- --x-provision=false --x-auto-create=false")
+          [[ "$CLOUDFLARE_API_TOKEN" == synthetic ]]
+          printf 'deploy\n' >> "$WEB3FORMS_TEST_TRACE"
+          ;;
+        *) exit 98 ;;
+      esac
+    `,
+  };
+  for (const [command, script] of Object.entries(shellCommands)) {
+    await writeFile(join(directory, command), script, { mode: 0o700 });
+  }
+  const revision = "a".repeat(40);
+  const baseEnvironment = {
+    PATH: directory + ":/usr/bin:/bin",
+    EVIDENCE_DIRECTORY: directory,
+    CERTIFICATION_ROOT: join(directory, "generated"),
+    EXPECTED_REVISION: revision,
+    GENERATED_REVISION: "c".repeat(40),
+    CLOUDFLARE_ACCOUNT_ID: "synthetic",
+    CLOUDFLARE_DEPLOY_API_TOKEN: "synthetic",
+    WEB3FORMS_TEST_TRACE: trace,
+    WEB3FORMS_TEST_ARTIFACT: artifact,
+  };
+  for (const [contents, remote, status, expected] of [
+    ["tampered bytes\n", revision, 23, ["worker-read", "artifact-check"]],
+    ["verified bytes\n", "b".repeat(40), 1, ["worker-read", "artifact-check", "main-read"]],
+    ["verified bytes\n", revision, 0, ["worker-read", "artifact-check", "main-read", "deploy", "record"]],
+  ]) {
+    await writeFile(trace, "");
+    await writeFile(artifact, contents);
+    const invocation = execFileAsync("/bin/bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", deploy.run], {
+      cwd: directory, env: { ...baseEnvironment, WEB3FORMS_TEST_REMOTE: remote }, timeout: 5000,
+    });
+    if (status === 0) await invocation;
+    else await assert.rejects(invocation, { code: status });
+    assert.deepEqual((await readFile(trace, "utf8")).trimEnd().split("\n"), expected);
+  }
 });
 
 test("Calendly uses one exact protected manual deployment through verified closure", async () => {

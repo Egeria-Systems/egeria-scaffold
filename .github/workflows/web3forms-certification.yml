@@ -4,35 +4,30 @@ on:
   workflow_dispatch:
     inputs:
       expected_revision:
-        description: Exact reviewed revision approved for certification
+        description: Exact reviewed revision approved for the controlled staging exercise
         required: true
         type: string
 
 permissions:
   contents: read
 
-jobs:
-  check-hosted-eligibility:
-    runs-on: ubuntu-24.04
-    permissions: {}
-    steps:
-      - name: Refuse shared hosted certification
-        run: |
-          printf '%s\n' 'Shared hosted certification is unavailable for contact-form-web3forms@0.2.0. See docs/governance/shared-test-deployment.md for protected staging requirements.' >&2
-          exit 1
+concurrency:
+  group: integration-test-deploy
+  cancel-in-progress: false
+  queue: max
 
-  verify-and-deploy:
-    needs: check-hosted-eligibility
-    concurrency:
-      group: test-deploy
-      cancel-in-progress: false
-      queue: max
-    if: github.ref == 'refs/heads/main'
+jobs:
+  verify-compiled-cli:
+    name: Compiled CLI (${{ matrix.group }})
+    if: github.repository == 'Egeria-Systems/egeria-scaffold' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    environment:
-      name: test-deploy
-      url: ${{ vars.DEPLOY_URL }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [contracts, contact]
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -57,78 +52,276 @@ jobs:
       - name: Install builder dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Build builder
+        run: pnpm run build:builder
+
+      - name: Test compiled CLI scope
+        env:
+          EGERIA_CLI_TEST_SCOPE: ${{ matrix.group }}
+        run: pnpm --filter @egeria-systems/cli run test
+
+  verify-and-deploy:
+    needs: [verify-compiled-cli]
+    if: github.repository == 'Egeria-Systems/egeria-scaffold' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+    environment:
+      name: integration-test-deploy
+      url: ${{ vars.DEPLOY_URL }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      APPLICATION_ENVIRONMENT: staging
+      CLOUDFLARE_ENV: staging
+      NEXT_PUBLIC_SITE_URL: ${{ vars.DEPLOY_URL }}
+      BUILD_SOURCE_REVISION: ${{ github.sha }}
+      EXPECTED_REVISION: ${{ inputs.expected_revision }}
+      CERTIFICATION_OWNER: ${{ runner.temp }}/web3forms-certification
+      CERTIFICATION_ROOT: ${{ runner.temp }}/web3forms-certification/project
+      EVIDENCE_DIRECTORY: ${{ runner.temp }}/web3forms-staging
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up pnpm and Node.js
+        uses: pnpm/setup@fbda4c85fc2e1e08721cd8763afea8f48d60f024
+        with:
+          version: 11.28.1
+          runtime: node@22.23.2
+          cache: false
+          install: false
+
+      - name: Verify approved revision
+        run: node scripts/verify-approved-revision.mjs
+
+      - name: Validate protected inputs
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: node scripts/web3forms-staging.mjs validate
+
+      - name: Verify closed staging predecessor
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          GITHUB_TOKEN: ${{ github.token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_DEPLOY_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
+        run: node scripts/web3forms-staging.mjs preflight
+
+      - name: Install builder dependencies
+        run: pnpm install --frozen-lockfile
+
       - name: Check capability admission
         run: pnpm run check:capability-certification
 
       - name: Build builder
         run: pnpm run build:builder
 
-      - name: Prepare exact deployment candidate
-        env:
-          EXPECTED_REVISION: ${{ inputs.expected_revision }}
-          CERTIFICATION_OWNER: ${{ runner.temp }}/web3forms-certification
-          WEB3FORMS_ACCESS_KEY: ${{ secrets.WEB3FORMS_ACCESS_KEY }}
+      - name: Prepare exact generated site
         run: |
           umask 077
-          node scripts/prepare-web3forms-certification.mjs > "$RUNNER_TEMP/web3forms-preparation-receipt.json"
-          test "$(wc -l < "$RUNNER_TEMP/web3forms-preparation-receipt.json")" -eq 1
-          test "$(wc -c < "$RUNNER_TEMP/web3forms-preparation-receipt.json")" -le 65536
+          node scripts/prepare-web3forms-certification.mjs --multilingual > "$EVIDENCE_DIRECTORY/site-preparation.json"
 
       - name: Verify deployment candidate dependencies
-        env:
-          CERTIFICATION_ROOT: ${{ runner.temp }}/web3forms-certification/project
         run: |
           pnpm --dir "$CERTIFICATION_ROOT" install --frozen-lockfile
           pnpm --dir "$CERTIFICATION_ROOT" peers check
           pnpm --dir "$CERTIFICATION_ROOT" audit --audit-level moderate
           pnpm --dir "$CERTIFICATION_ROOT" audit signatures
-          node --input-type=module -e '
-            import { readFileSync } from "node:fs";
-            const names = ["next", "@opennextjs/cloudflare", "react", "vitest", "@playwright/test", "wrangler"];
-            const versions = Object.fromEntries(names.map(name => [name, JSON.parse(readFileSync(`${process.env.CERTIFICATION_ROOT}/apps/web/node_modules/${name}/package.json`, "utf8")).version]));
-            process.stdout.write(`${JSON.stringify({ installedPackageVersions: versions })}\n`);
-          '
 
-      - name: Check deployment candidate
-        env:
-          CERTIFICATION_ROOT: ${{ runner.temp }}/web3forms-certification/project
+      - name: Check generated site
         run: |
           pnpm --dir "$CERTIFICATION_ROOT" run lint
           pnpm --dir "$CERTIFICATION_ROOT/apps/web" run cf-typegen
           pnpm --dir "$CERTIFICATION_ROOT" run typecheck
           pnpm --dir "$CERTIFICATION_ROOT" run test:unit
           pnpm --dir "$CERTIFICATION_ROOT" run test:component
-          pnpm --dir "$CERTIFICATION_ROOT" run build:cloudflare
 
-      - name: Check controlled contact behavior in workerd
-        env:
-          CERTIFICATION_ROOT: ${{ runner.temp }}/web3forms-certification/project
+      - name: Pin generated site source
         run: |
-          pnpm --dir "$CERTIFICATION_ROOT/apps/web" run browser:install:ci
-          pnpm --dir "$CERTIFICATION_ROOT/apps/web" exec playwright test --config playwright.preview.config.ts --project chromium --retries 0 tests/e2e/web3forms-contact.spec.ts
+          git -C "$CERTIFICATION_ROOT" init -b main
+          git -C "$CERTIFICATION_ROOT" add --all
+          git -C "$CERTIFICATION_ROOT" -c user.name="Web3Forms Certification Workflow" -c user.email="certification@example.invalid" commit -m "Record generated Web3Forms certification site"
+          printf 'GENERATED_REVISION=%s\n' "$(git -C "$CERTIFICATION_ROOT" rev-parse HEAD)" >> "$GITHUB_ENV"
 
-      - name: Deploy certification Worker
+      - name: Prepare staging artifact
         env:
-          CERTIFICATION_ROOT: ${{ runner.temp }}/web3forms-certification/project
+          NEXT_PUBLIC_WEB3FORMS_ACCESS_KEY: "00000000-0000-4000-8000-000000000001"
+        run: |
+          umask 077
+          BUILD_LOG="$EVIDENCE_DIRECTORY/prepared-build.log"
+          trap 'rm -f "$BUILD_LOG"' EXIT
+          exec 3>&2
+          trap 'printf "%s\n" "Web3Forms staging build or artifact preparation failed." >&3' ERR
+          {
+            pnpm --dir "$CERTIFICATION_ROOT/apps/web" run check:environment:deployment
+            pnpm --dir "$CERTIFICATION_ROOT" run build
+            pnpm --dir "$CERTIFICATION_ROOT/apps/web" exec opennextjs-cloudflare build --skipNextBuild
+            pnpm --dir "$CERTIFICATION_ROOT/apps/web" run check:prepared-artifact record staging "$EXPECTED_REVISION" --builder-generated="$GENERATED_REVISION"
+          } > "$BUILD_LOG" 2>&1
+          node --input-type=module <<'RECEIPT'
+          import { createHash } from "node:crypto";
+          import { readFileSync, writeFileSync } from "node:fs";
+          const { CERTIFICATION_ROOT, EVIDENCE_DIRECTORY, EXPECTED_REVISION, GENERATED_REVISION } = process.env;
+          const prepared = JSON.parse(readFileSync(EVIDENCE_DIRECTORY + "/site-preparation.json", "utf8"));
+          if (prepared.ok !== true || prepared.evidenceRevision !== EXPECTED_REVISION ||
+              !prepared.selectedCapabilities?.includes("multilingual")) process.exit(1);
+          const lockfileSha256 = createHash("sha256").update(readFileSync(CERTIFICATION_ROOT + "/pnpm-lock.yaml")).digest("hex");
+          writeFileSync(EVIDENCE_DIRECTORY + "/prepared-candidate.json", JSON.stringify({
+            ...prepared, generatedRevision: GENERATED_REVISION, lockfileSha256,
+            target: "staging", providerMode: "intercepted",
+          }) + "\n", { flag: "wx", mode: 0o600 });
+          RECEIPT
+
+      - name: Install Chromium
+        run: pnpm --dir "$CERTIFICATION_ROOT/apps/web" run browser:install:ci
+
+      - name: Test generated staging site in Workerd
+        timeout-minutes: 8
+        env:
+          CONTACT_TEST_EXPECTED_ACCESS_KEY: "00000000-0000-4000-8000-000000000001"
+        run: |
+          umask 077
+          PREVIEW_REPORT="$EVIDENCE_DIRECTORY/preview-report.json"
+          PREVIEW_LOG="$EVIDENCE_DIRECTORY/preview.log"
+          trap 'rm -f "$PREVIEW_REPORT" "$PREVIEW_LOG"' EXIT
+          pnpm --dir "$CERTIFICATION_ROOT/apps/web" run test:transport --retries=0
+          if ! PLAYWRIGHT_JSON_OUTPUT_FILE="$PREVIEW_REPORT" pnpm --dir "$CERTIFICATION_ROOT/apps/web" run test:e2e:preview \
+            web3forms-contact.spec.ts site-quality.spec.ts site-routing.spec.ts multilingual-routing.spec.ts \
+            --project=chromium --workers=1 --retries=0 --reporter=json \
+            --grep-invert 'unavailable contact|sends a synthetic browser error through the same-origin route' > "$PREVIEW_LOG" 2>&1; then
+            printf '%s\n' 'Web3Forms staged Workerd browser verification failed.' >&2
+            exit 1
+          fi
+          node --input-type=module <<'RECEIPT'
+          import { writeFileSync } from "node:fs";
+          import { readWeb3FormsBrowserReport } from "./scripts/web3forms-staging.mjs";
+          const directory = process.env.EVIDENCE_DIRECTORY;
+          const report = await readWeb3FormsBrowserReport(directory + "/preview-report.json");
+          writeFileSync(directory + "/preview-journey.json", JSON.stringify(report) + "\n", { flag: "wx", mode: 0o600 });
+          RECEIPT
+
+      - name: Deploy closed Worker
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_DEPLOY_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
         run: |
-          test -n "$CLOUDFLARE_ACCOUNT_ID"
-          test -n "$CLOUDFLARE_API_TOKEN"
-          pnpm --dir "$CERTIFICATION_ROOT/apps/web" exec opennextjs-cloudflare deploy --name test-deploy
+          umask 077
+          node scripts/web3forms-staging.mjs verify-closed
+          (
+            unset CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_DEPLOY_API_TOKEN
+            pnpm --dir "$CERTIFICATION_ROOT/apps/web" run check:prepared-artifact verify staging "$EXPECTED_REVISION" --builder-generated="$GENERATED_REVISION"
+            remote_main="$(git ls-remote --exit-code origin refs/heads/main)"
+            test "$remote_main" = "$EXPECTED_REVISION"$'\t'refs/heads/main
+          )
+          DEPLOY_LOG="$EVIDENCE_DIRECTORY/deploy.log"
+          trap 'rm -f "$DEPLOY_LOG"' EXIT
+          if ! CLOUDFLARE_API_TOKEN="$CLOUDFLARE_DEPLOY_API_TOKEN" WRANGLER_SEND_METRICS=false NO_COLOR=1 FORCE_COLOR=0 \
+            pnpm --dir "$CERTIFICATION_ROOT/apps/web" exec opennextjs-cloudflare deploy --env staging --name integration-test-deploy \
+              -- --x-provision=false --x-auto-create=false > "$DEPLOY_LOG" 2>&1; then
+            printf '%s\n' 'Closed Worker deployment failed. Verify the live Worker identity and URL controls before proceeding.' >&2
+            exit 1
+          fi
+          node scripts/web3forms-staging.mjs record
 
-      - name: Check deployed site quality and routing
-        env:
-          CERTIFICATION_ROOT: ${{ runner.temp }}/web3forms-certification/project
-          PLAYWRIGHT_DEPLOYED_URL: ${{ vars.DEPLOY_URL }}
-        run: |
-          test -n "$PLAYWRIGHT_DEPLOYED_URL"
-          pnpm --dir "$CERTIFICATION_ROOT/apps/web" exec playwright test --config playwright.deployed.config.ts --project chromium --retries 0 tests/e2e/site-quality.spec.ts tests/e2e/site-routing.spec.ts
-
-      - name: Upload preparation receipt
+      - name: Upload parked Worker identity
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: web3forms-preparation-receipt
-          path: ${{ runner.temp }}/web3forms-preparation-receipt.json
+          name: web3forms-staging-parked-worker-identity
+          path: ${{ runner.temp }}/web3forms-staging/worker-identity.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Open protected Worker route
+        id: open
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_DEPLOY_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
+        run: node scripts/web3forms-staging.mjs open
+
+      - name: Verify protected readiness
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: node scripts/web3forms-staging.mjs ready
+
+      - name: Test protected staging site
+        timeout-minutes: 6
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          CONTACT_TEST_EXPECTED_ACCESS_KEY: "00000000-0000-4000-8000-000000000001"
+        run: |
+          umask 077
+          BROWSER_REPORT="$EVIDENCE_DIRECTORY/browser-report.json"
+          BROWSER_LOG="$EVIDENCE_DIRECTORY/browser.log"
+          trap 'rm -f "$BROWSER_LOG"' EXIT
+          if ! PLAYWRIGHT_JSON_OUTPUT_FILE="$BROWSER_REPORT" pnpm --dir "$CERTIFICATION_ROOT/apps/web" run test:e2e:deployed \
+            web3forms-contact.spec.ts site-quality.spec.ts site-routing.spec.ts multilingual-routing.spec.ts \
+            --project=chromium --workers=1 --retries=0 --reporter=json \
+            --grep-invert 'unavailable contact|sends a synthetic browser error through the same-origin route' > "$BROWSER_LOG" 2>&1; then
+            rm -f "$BROWSER_REPORT"
+            printf '%s\n' 'Web3Forms protected browser verification failed.' >&2
+            exit 1
+          fi
+
+      - name: Record protected browser outcomes
+        id: browser_receipt
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+        run: |
+          trap 'rm -f "$EVIDENCE_DIRECTORY/browser-report.json"' EXIT
+          node scripts/web3forms-staging.mjs browser-receipt
+
+      - name: Close protected Worker route
+        id: close
+        if: always() && (steps.open.outcome == 'success' || steps.open.outcome == 'failure' || steps.open.outcome == 'cancelled')
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          WEB3FORMS_ROUTE_OPEN_OUTCOME: ${{ steps.open.outcome }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_DEPLOY_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
+        run: node scripts/web3forms-staging.mjs close
+
+      - name: Verify closed anonymous access
+        id: closed_access
+        if: always() && steps.close.outcome == 'success'
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+        run: node scripts/web3forms-staging.mjs closed-access
+
+      - name: Upload staging closure evidence
+        if: always() && steps.closed_access.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: web3forms-staging-closure
+          path: ${{ runner.temp }}/web3forms-staging/closure-receipt.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload protected staging receipt
+        if: success() && steps.browser_receipt.outcome == 'success' && steps.closed_access.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: web3forms-staging-receipt
+          path: |
+            ${{ runner.temp }}/web3forms-staging/prepared-candidate.json
+            ${{ runner.temp }}/web3forms-staging/preview-journey.json
+            ${{ runner.temp }}/web3forms-staging/readiness.json
+            ${{ runner.temp }}/web3forms-staging/browser-journey.json
+            ${{ runner.temp }}/web3forms-staging/closure-receipt.json
           if-no-files-found: error
           retention-days: 7

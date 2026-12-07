@@ -30,7 +30,7 @@ const profile = "site";
 const recipeVersion = "0.13.0";
 const projectName = "acme-web3forms-certification";
 const displayName = "Web3Forms Certification";
-const expectedCapabilities = [
+const defaultCapabilities = [
   "standards", "content-files", "section-composition", "deployment-cloudflare",
   "observability", "site-routing", capability,
 ];
@@ -65,7 +65,8 @@ const errorCodes = {
 function validInput(input) {
   return input !== null && typeof input === "object" &&
     typeof input.revision === "string" && exactRevisionPattern.test(input.revision) &&
-    Object.keys(input).every(key => ["revision", "outputRoot"].includes(key)) &&
+    Object.keys(input).every(key => ["revision", "outputRoot", "multilingual"].includes(key)) &&
+    (input.multilingual === undefined || typeof input.multilingual === "boolean") &&
     typeof input.outputRoot === "string" && isAbsolute(input.outputRoot);
 }
 
@@ -113,7 +114,7 @@ async function runCli(adapters, arguments_, code) {
   }
 }
 
-async function requireProject(projectRoot) {
+async function requireProject(projectRoot, expectedCapabilities) {
   try {
     const project = parseProjectYaml(await readFile(join(projectRoot, ".egeria/project.yaml"), "utf8"));
     if (!project.ok || project.value.originProfile !== profile ||
@@ -154,9 +155,11 @@ export async function prepareWeb3FormsCertification(input, adapters = { runComma
     throw createError("CERTIFICATION_OUTPUT_ROOT_INVALID");
   }
   const projectRoot = join(input.outputRoot, "project");
+  const expectedCapabilities = input.multilingual ? [...defaultCapabilities, "multilingual"] : defaultCapabilities;
   const created = await runCli(adapters, [
     "create", "--profile", profile, "--name", projectName, "--display-name", displayName,
     "--directory", projectRoot, "--contact-form-web3forms",
+    ...(input.multilingual ? ["--multilingual"] : []),
   ], "CERTIFICATION_CREATE_INVALID");
   if (created.profile !== profile || !isDeepStrictEqual(created.capabilities, expectedCapabilities)) {
     throw createError("CERTIFICATION_CREATE_INVALID");
@@ -183,11 +186,12 @@ export async function prepareWeb3FormsCertification(input, adapters = { runComma
   if (diff.result?.equal !== true || !isDeepStrictEqual(diff.result.differences, [])) {
     throw createError("CERTIFICATION_DIFF_INVALID");
   }
-  await requireProject(projectRoot);
+  await requireProject(projectRoot, expectedCapabilities);
   if (!(await pathIdentityMatches(owner))) throw createError("CERTIFICATION_OUTPUT_ROOT_INVALID");
   await requireAuthority(preflight, input.revision);
   return {
     ok: true, capability, subject, evidenceRevision: input.revision, profile, recipeVersion,
+    ...(input.multilingual ? { selectedCapabilities: expectedCapabilities } : {}),
     checks: ["compiled-cli-create", "state-inference", "healthy-diagnostics", "exact-diff"],
   };
 }
@@ -195,11 +199,14 @@ export async function prepareWeb3FormsCertification(input, adapters = { runComma
 await runCertificationCli({
   moduleUrl: import.meta.url,
   parseArguments: arguments_ => {
+    const multilingual = arguments_.length === 1 && arguments_[0] === "--multilingual";
+    if (arguments_.length !== 0 && !multilingual) return undefined;
     const input = {
       revision: process.env.EXPECTED_REVISION,
       outputRoot: process.env.CERTIFICATION_OWNER,
+      multilingual,
     };
-    return arguments_.length === 0 && validInput(input) ? input : undefined;
+    return validInput(input) ? input : undefined;
   },
   certify: prepareWeb3FormsCertification,
   isCertificationError,
