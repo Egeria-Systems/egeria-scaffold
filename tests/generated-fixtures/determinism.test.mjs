@@ -451,6 +451,9 @@ test("generated app enforces the installed packed provider boundaries", async (c
 
   const identifier = "app-provider-boundaries";
   const contract = contractForGeneratedProject(identifier);
+  const lockfileFixture = contractForGeneratedProject("app-persistence-email");
+  const expectedLockfile = await readFile(resolve(repositoryRoot, lockfileFixture.relativeRoot, "pnpm-lock.yaml"));
+  const expectedLockFingerprint = createHash("sha256").update(expectedLockfile).digest("hex");
   const capabilities = [
     ["standards", "0.10.0"],
     ["deployment-cloudflare", "0.14.0"],
@@ -504,7 +507,7 @@ test("generated app enforces the installed packed provider boundaries", async (c
       assert.equal((await readFile(join(root, ".egeria/migrations.jsonl"))).length, 0);
       const lock = await readFile(join(root, "pnpm-lock.yaml"), "utf8");
       assertPortablePublicLockfile(lock);
-      assert.equal(createHash("sha256").update(lock).digest("hex"), "ac963ac90d5735a09ddf038ef30b32622e9b5ea0c2593d7122aaccb7ff430590");
+      assert.equal(createHash("sha256").update(lock).digest("hex"), expectedLockFingerprint);
       snapshots.push(snapshot);
     }
     assert.deepEqual(snapshots[1], snapshots[0]);
