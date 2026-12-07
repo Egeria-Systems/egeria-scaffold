@@ -172,11 +172,14 @@ async function installPackedStandards(run, root, web, sourceRoot, store, packed,
   assert.match(resolution.tarball, /^file:/u);
   assert.equal(await realpath(resolve(root, resolution.tarball.slice("file:".length))), packed.archive);
   assertDependencyChanges(pristine, installed, await readLockfile(join(sourceRoot, "pnpm-lock.yaml")), archiveSnapshot, fallbackSnapshot, diagnostic);
-  const dependencies = installed.snapshots[archiveSnapshot].dependencies;
+  const packedManifest = JSON.parse(packed.shipped.get("package.json"));
+  const { dependencies, optionalDependencies } = installed.snapshots[archiveSnapshot];
   assert.deepEqual(dependencyVersions(dependencies), {
     eslint: manifest.devDependencies.eslint,
-    "typescript-eslint": JSON.parse(packed.shipped.get("package.json")).dependencies["typescript-eslint"],
+    "typescript-eslint": packedManifest.dependencies["typescript-eslint"],
   });
+  assert.deepEqual(dependencyVersions(optionalDependencies), packedManifest.optionalDependencies ?? {},
+    `packed optional dependencies: ${archiveSnapshot}`);
 
   const requireFromWeb = createRequire(manifestPath);
   const packageRoot = dirname(requireFromWeb.resolve(`${standardsName}/package.json`));
@@ -196,7 +199,7 @@ async function installPackedStandards(run, root, web, sourceRoot, store, packed,
   assert.equal(typePath, join(packageRoot, "typescript/application-boundaries.mjs"));
   diagnostic({
     archiveSha256: packed.sha256, integrity: packed.integrity, archiveSnapshot,
-    manifest: JSON.parse(packed.shipped.get("package.json")),
+    manifest: packedManifest,
     members: [...packed.shipped].map(([path, content]) => ({ path, sha256: sha256(content) })),
     packageRoot, lintPath, typePath,
   });

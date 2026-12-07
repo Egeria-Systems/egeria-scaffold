@@ -151,6 +151,103 @@ test("checks protected TypeScript modules reached through .mjs and .cjs imports"
   ]);
 });
 
+for (const { name, sources, expected } of [
+  {
+    name: "checks the public value of a CommonJS export assignment",
+    sources: {
+      "src/application/worker-port.cts": "function port(env: CloudflareEnv) { return env; }\nexport = port;",
+      "src/application/portable-port.cts": "function port(request: Request) { return request; }\nexport = port;",
+      "src/infrastructure/consumer.ts": `
+        import worker from "../application/worker-port.cjs";
+        import portable from "../application/portable-port.cjs";
+        export const ports = [worker, portable];
+      `,
+    },
+    expected: [["src/application/worker-port.cts", "export = port;", "CloudflareEnv"]],
+  },
+  {
+    name: "checks the directly exposed members of a provider namespace",
+    sources: {
+      "node_modules/portable-query/package.json": '{"name":"portable-query","types":"index.d.ts"}',
+      "node_modules/portable-query/index.d.ts": "export interface SQL { readonly query: string }",
+      "src/domain/worker-queries.ts": 'export * as queries from "drizzle-orm";',
+      "src/domain/portable-queries.ts": 'export * as queries from "portable-query";',
+    },
+    expected: [["src/domain/worker-queries.ts", "queries", "SQL"]],
+  },
+  {
+    name: "checks the instantiated signature of a bound public value",
+    sources: {
+      "src/application/bound-ports.ts": `
+        function worker(prefix: string, env: CloudflareEnv): string { return prefix + env.binding; }
+        function portable(prefix: string, request: Request): string { return prefix + request.url; }
+        export const workerPort = worker.bind(undefined, "x");
+        export const portablePort = portable.bind(undefined, "x");
+      `,
+    },
+    expected: [["src/application/bound-ports.ts", "workerPort", "CloudflareEnv"]],
+  },
+  {
+    name: "checks bound callables returned by public factories",
+    sources: {
+      "src/application/factories.ts": `
+        function worker(prefix: string, env: CloudflareEnv): string { return prefix + env.binding; }
+        function portable(prefix: string, request: Request): string { return prefix + request.url; }
+        export function createWorkerPort() { return worker.bind(undefined, "x"); }
+        export async function createWorkerPortAsync() { return worker.bind(undefined, "x"); }
+        export async function createPortablePort() { return portable.bind(undefined, "x"); }
+        interface RecursiveFactory<Input> { (input: Input): RecursiveFactory<readonly Input[]>; }
+        export declare const recursiveFactory: RecursiveFactory<Request>;
+      `,
+    },
+    expected: [
+      ["src/application/factories.ts", "createWorkerPort", "CloudflareEnv"],
+      ["src/application/factories.ts", "createWorkerPortAsync", "CloudflareEnv"],
+    ],
+  },
+  {
+    name: "rejects a provider-bearing public constructor while preserving private constructors",
+    sources: {
+      "src/application/constructors.ts": `
+        export class WorkerPort {
+          constructor(env: CloudflareEnv) { void env; }
+        }
+        export class PrivateWorkerPort {
+          private constructor(env: CloudflareEnv) { void env; }
+        }
+        export class PrivateOverloadedWorkerPort {
+          private constructor(env: CloudflareEnv);
+          private constructor(env: CloudflareEnv) { void env; }
+        }
+        class Adapter {
+          private read(env: CloudflareEnv): string { return env.binding; }
+          publish() { return this.read; }
+        }
+        export const publishedPort = new Adapter().publish();
+      `,
+    },
+    expected: [
+      ["src/application/constructors.ts", "WorkerPort", "CloudflareEnv"],
+      ["src/application/constructors.ts", "publishedPort", "CloudflareEnv"],
+    ],
+  },
+]) {
+  test(name, async (t) => {
+    const { root, configPath } = await createWebProject(t, { ...resolvedProviderSources, ...sources });
+    assertOrdinaryTypecheckPasses(configPath);
+
+    const { checkApplicationBoundaryTypes } = await import("../typescript/application-boundaries.mjs");
+    const diagnostics = checkApplicationBoundaryTypes(typescript, configPath);
+    assert.deepEqual(diagnostics.map(({ category, code, file, start, length, messageText }) => [
+      category,
+      code,
+      relative(root, file.fileName).split(sep).join("/"),
+      file.text.slice(start, start + length),
+      /\b(CloudflareEnv|SQL)\b/.exec(messageText)?.[1],
+    ]), expected.map((entry) => [typescript.DiagnosticCategory.Error, 98001, ...entry]));
+  });
+}
+
 test("preserves unrelated types, private declarations, and adapters outside the protected exports", async (t) => {
   const { configPath } = await createWebProject(t, {
     ...resolvedProviderSources,

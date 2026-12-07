@@ -58,31 +58,46 @@ export function checkApplicationBoundaryTypes(typescript, configPath) {
     return symbol?.flags & typescript.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
   }
 
+  function reportExport(file, declaration, name, exported) {
+    const origins = providerOrigins(typescript, checker, resolveAlias, isProjectFile, forbiddenOrigin, exported);
+    if (origins.size === 0) return;
+    const span = declaration.name ?? declaration;
+    const start = span.getStart(file);
+    for (const origin of origins) {
+      diagnostics.push({
+        category: typescript.DiagnosticCategory.Error,
+        code: 98001,
+        file,
+        start,
+        length: span.getEnd() - start,
+        messageText: `Export '${name}' exposes provider type '${origin}'.`,
+      });
+    }
+  }
+
   for (const file of program.getSourceFiles()) {
     const [source, layer] = projectPath(file).split(sep);
     if (source !== "src" || (layer !== "domain" && layer !== "application") ||
         !/\.(?:ts|tsx|mts|cts)$/.test(file.fileName) || !isProjectFile(file)) continue;
+
+    const assignment = file.statements.find((statement) =>
+      typescript.isExportAssignment(statement) && statement.isExportEquals);
+    if (assignment) {
+      const { expression } = assignment;
+      const name = typescript.isIdentifier(expression) ? expression.text : "export =";
+      reportExport(file, assignment, name, {
+        symbol: checker.getSymbolAtLocation(expression),
+        valueType: checker.getTypeAtLocation(expression),
+      });
+      continue;
+    }
+
     const module = checker.getSymbolAtLocation(file);
     if (!module) continue;
-
     for (const exported of checker.getExportsOfModule(module)) {
-      const origins = providerOrigins(typescript, checker, resolveAlias, isProjectFile, forbiddenOrigin, exported);
-      if (origins.size === 0) continue;
       const declaration = exported.declarations?.find((entry) => entry.getSourceFile() === file) ??
         file.statements.find((statement) => starExports(typescript, checker, statement, exported));
-      if (!declaration) continue;
-      const span = declaration.name ?? declaration;
-      const start = span.getStart(file);
-      for (const origin of origins) {
-        diagnostics.push({
-          category: typescript.DiagnosticCategory.Error,
-          code: 98001,
-          file,
-          start,
-          length: span.getEnd() - start,
-          messageText: `Export '${exported.getName()}' exposes provider type '${origin}'.`,
-        });
-      }
+      if (declaration) reportExport(file, declaration, exported.getName(), { symbol: exported });
     }
   }
   return diagnostics;
@@ -100,6 +115,7 @@ function providerOrigins(typescript, checker, resolveAlias, isProjectFile, forbi
   const origins = new Set();
   const visitedSymbols = new Set();
   const visitedDeclarations = new Set();
+  const visitedSignatures = new Set();
   const visitedTypes = new Set();
   // Recursive generics can produce a new Type for each instantiation of the same shape.
   const activeTypeSymbols = new Set();
@@ -120,7 +136,16 @@ function providerOrigins(typescript, checker, resolveAlias, isProjectFile, forbi
       return;
     }
     const declarations = symbol.declarations?.filter(isVisibleDeclaration);
-    if (!declarations?.length) return;
+    if (!declarations?.length) {
+      if (symbol.flags & typescript.SymbolFlags.Module) {
+        // A namespace exposes its named exports without exposing their declaration internals.
+        for (const member of checker.getExportsOfModule(symbol)) {
+          const origin = forbiddenOrigin(resolveAlias(member));
+          if (origin) origins.add(origin);
+        }
+      }
+      return;
+    }
     for (const declaration of declarations) visitDeclaration(declaration);
     if (symbol.flags & typescript.SymbolFlags.Type) visitType(checker.getDeclaredTypeOfSymbol(symbol));
     if (symbol.flags & typescript.SymbolFlags.Value) visitType(checker.getTypeOfSymbol(symbol));
@@ -160,6 +185,19 @@ function providerOrigins(typescript, checker, resolveAlias, isProjectFile, forbi
     typescript.forEachChild(node, visitTypeReferences);
   }
 
+  function visitSignature(signature) {
+    if (visitedSignatures.has(signature)) return;
+    visitedSignatures.add(signature);
+    const declaration = signature.getDeclaration();
+    // TypeScript exposes private constructor signatures even though callers cannot use them.
+    if (declaration && typescript.isConstructorDeclaration(declaration) &&
+        (typescript.getCombinedModifierFlags(declaration) & typescript.ModifierFlags.Private)) return;
+    if (isVisibleDeclaration(declaration)) visitDeclaration(declaration);
+    for (const parameter of signature.getParameters()) visitType(checker.getTypeOfSymbol(parameter));
+    visitType(signature.getReturnType());
+    visitType(checker.getTypePredicateOfSignature(signature)?.type);
+  }
+
   function visitType(type) {
     if (!type || visitedTypes.has(type)) return;
     visitedTypes.add(type);
@@ -174,27 +212,25 @@ function providerOrigins(typescript, checker, resolveAlias, isProjectFile, forbi
     }
     if (type.isTypeParameter()) visitType(checker.getBaseConstraintOfType(type));
 
-    // External types contribute their actual arguments, but their internals stay outside the walk.
     const owner = type.getSymbol() ?? type.aliasSymbol;
-    if (!owner?.declarations?.some(isVisibleDeclaration) || activeTypeSymbols.has(owner)) return;
-    activeTypeSymbols.add(owner);
-    for (const property of type.getProperties()) visitSymbol(property);
+    if (owner && activeTypeSymbols.has(owner)) return;
+    if (owner) activeTypeSymbols.add(owner);
+    // A library can own a callable's declaration while the public type exposes its instantiated signature.
     for (const signature of [...type.getCallSignatures(), ...type.getConstructSignatures()]) {
-      const declaration = signature.getDeclaration();
-      if (!isVisibleDeclaration(declaration)) continue;
-      visitDeclaration(declaration);
-      for (const parameter of signature.getParameters()) visitType(checker.getTypeOfSymbol(parameter));
-      visitType(signature.getReturnType());
-      visitType(checker.getTypePredicateOfSignature(signature)?.type);
+      visitSignature(signature);
     }
-    for (const info of checker.getIndexInfosOfType(type)) {
-      if (info.declaration && !isVisibleDeclaration(info.declaration)) continue;
-      if (info.declaration) visitDeclaration(info.declaration);
-      visitType(info.type);
+    if (owner?.declarations?.some(isVisibleDeclaration)) {
+      for (const property of type.getProperties()) visitSymbol(property);
+      for (const info of checker.getIndexInfosOfType(type)) {
+        if (info.declaration && !isVisibleDeclaration(info.declaration)) continue;
+        if (info.declaration) visitDeclaration(info.declaration);
+        visitType(info.type);
+      }
     }
-    activeTypeSymbols.delete(owner);
+    if (owner) activeTypeSymbols.delete(owner);
   }
 
-  visitSymbol(exported);
+  visitSymbol(exported.symbol);
+  visitType(exported.valueType);
   return origins;
 }
