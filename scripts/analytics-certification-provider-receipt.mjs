@@ -2,8 +2,8 @@ import { lstat, readFile, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { requireAppRuntimeEvidence } from "./certify-app-local.mjs";
 import { isAnalyticsStagingHostname, isAnalyticsWorkersDevHostname } from "./lib/analytics-staging-origin.mjs";
+import { hasAppRuntimeEvidence } from "./lib/app-runtime-evidence.mjs";
 
 const exactRepository = "Egeria-Systems/egeria-scaffold";
 const exactHeadRef = "refs/heads/main";
@@ -366,10 +366,9 @@ function requireAppBuild(measurement, context) {
     measurement.recipeVersion !== "0.3.0"
   ) reject();
   try {
-    requireAppRuntimeEvidence(measurement, "app-analytics");
-  } catch {
-    reject();
-  }
+    if (hasAppRuntimeEvidence(measurement, "app-analytics")) return;
+  } catch { /* Report invalid app evidence through the receipt error below. */ }
+  reject();
 }
 
 function requireSiteReadback(measurement, context, identity) {

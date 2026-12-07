@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { cp, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import {
   createCalendlyStagingWorker,
@@ -113,6 +117,44 @@ function cloudflare() {
 }
 
 const previousRuns = { exerciseRunId: "101", cleanupRunId: "102" };
+
+test("validates protected inputs on a clean source checkout", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "calendly-staging-inputs-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  await cp(new URL("../../scripts/", import.meta.url), join(directory, "scripts"), { recursive: true });
+
+  const environment = {
+    DEPLOY_URL: origin,
+    GITHUB_SHA: revision,
+    GITHUB_REF: "refs/heads/main",
+    GITHUB_REPOSITORY: "Egeria-Systems/egeria-scaffold",
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_RUN_ATTEMPT: "1",
+    EXPECTED_REVISION: revision,
+    RUNNER_TEMP: directory,
+    CALENDLY_TEST_URL: "https://calendly.com/qa-team/demo",
+    CF_ACCESS_CLIENT_ID: "synthetic-access-client",
+    CF_ACCESS_CLIENT_SECRET: "synthetic-access-secret",
+  };
+  const validate = overrides => spawnSync(process.execPath, ["scripts/booking-calendly-staging.mjs", "validate"], {
+    cwd: directory, env: { ...environment, ...overrides }, encoding: "utf8", timeout: 5_000,
+  });
+
+  const admitted = validate({});
+  assert.ifError(admitted.error);
+  assert.equal(admitted.status, 0, admitted.stderr);
+  assert.equal(admitted.stderr, "");
+
+  for (const [overrides, code] of [
+    [{ CALENDLY_TEST_URL: "https://calendly.com/qa-team/demo?extra=1" }, "CALENDLY_STAGING_EVENT_INVALID"],
+    [{ CF_ACCESS_CLIENT_SECRET: "" }, "CALENDLY_STAGING_ACCESS_INVALID"],
+  ]) {
+    const refused = validate(overrides);
+    assert.ifError(refused.error);
+    assert.equal(refused.status, 1, refused.stderr);
+    assert.equal(refused.stderr, `${code}\n`);
+  }
+});
 
 test("accepts one canonical event URL and rejects other URLs", () => {
   const event = "https://calendly.com/qa-team/demo";
