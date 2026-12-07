@@ -9,11 +9,15 @@ on:
         type: string
       analytics_exercise_run_id:
         description: Successful analytics exercise that recorded the parked Worker
-        required: true
+        required: false
         type: string
       analytics_cleanup_run_id:
         description: Successful paired analytics cleanup that closed the parked Worker
-        required: true
+        required: false
+        type: string
+      calendly_closed_run_id:
+        description: Approved first-attempt Calendly run that left the exact Worker closed
+        required: false
         type: string
 
 permissions:
@@ -109,15 +113,19 @@ jobs:
 
       - name: Validate protected inputs
         env:
+          ANALYTICS_EXERCISE_RUN_ID: ${{ inputs.analytics_exercise_run_id }}
+          ANALYTICS_CLEANUP_RUN_ID: ${{ inputs.analytics_cleanup_run_id }}
+          CALENDLY_CLOSED_RUN_ID: ${{ inputs.calendly_closed_run_id }}
           CALENDLY_TEST_URL: ${{ secrets.CALENDLY_TEST_URL }}
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: node scripts/booking-calendly-staging.mjs validate
 
-      - name: Verify closed analytics predecessor
+      - name: Verify closed staging predecessor
         env:
           ANALYTICS_EXERCISE_RUN_ID: ${{ inputs.analytics_exercise_run_id }}
           ANALYTICS_CLEANUP_RUN_ID: ${{ inputs.analytics_cleanup_run_id }}
+          CALENDLY_CLOSED_RUN_ID: ${{ inputs.calendly_closed_run_id }}
           GITHUB_TOKEN: ${{ github.token }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_DEPLOY_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}

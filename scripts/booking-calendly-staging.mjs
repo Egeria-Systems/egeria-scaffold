@@ -13,10 +13,17 @@ import {
 } from "./observability-staging-worker.mjs";
 
 const workerName = "integration-test-deploy";
+const repository = "Egeria-Systems/egeria-scaffold";
 const userAgent = "egeria-booking-calendly-staging";
 const requestTimeout = 5000;
 const maximumReadinessRequests = 8;
 const readOnlyHeaders = { "User-Agent": userAgent };
+const approvedClosedRun = {
+  id: "47798686605",
+  revision: "46bb563a465263915ed492207952743aa7f366a2",
+  parkedArtifactId: 16053082036,
+  closureArtifactId: 16052896278,
+};
 
 function stagingError(reason) {
   const code = `CALENDLY_STAGING_${reason}`;
@@ -30,7 +37,40 @@ export function requireCalendlyEventUrl(value) {
   return value;
 }
 
-export function createCalendlyStagingWorker({ origin, revision, accountId, deploymentToken, controlPlaneFetch = fetch }) {
+function requirePredecessorInputs({ exerciseRunId = "", cleanupRunId = "", closedRunId = "" }) {
+  if (closedRunId === "") {
+    const runIdPattern = /^[1-9][0-9]{0,15}$/u;
+    if (runIdPattern.test(exerciseRunId) && runIdPattern.test(cleanupRunId) && exerciseRunId !== cleanupRunId) {
+      return { exerciseRunId, cleanupRunId };
+    }
+  } else if (closedRunId === approvedClosedRun.id && exerciseRunId === "" && cleanupRunId === "") {
+    return { closedRunId };
+  }
+  throw stagingError("PREDECESSOR_INVALID");
+}
+
+async function readClosedCalendlyPredecessor({ closedRunId, hostname, revision }, evidence) {
+  try {
+    const run = await evidence.readRun(closedRunId);
+    if (run?.id !== Number(approvedClosedRun.id) || run.path !== ".github/workflows/booking-calendly-certification.yml" ||
+        run.event !== "workflow_dispatch" || run.head_branch !== "main" || run.run_attempt !== 1 ||
+        run.status !== "completed" || run.conclusion !== "failure" || run.head_sha !== approvedClosedRun.revision ||
+        run.repository?.full_name !== repository || run.head_repository?.full_name !== repository ||
+        run.head_sha === revision || !await evidence.requireAncestor(run.head_sha)) throw stagingError("PREDECESSOR_INVALID");
+    const parked = await evidence.readArtifact(run, "booking-calendly-parked-worker-identity", "worker-identity.json", false, approvedClosedRun.parkedArtifactId);
+    const closure = await evidence.readArtifact(run, "booking-calendly-staging-closure", "closure-receipt.json", false, approvedClosedRun.closureArtifactId);
+    const identity = requireObservabilityStagingIdentity(parked, hostname, run.head_sha);
+    const closedIdentity = requireObservabilityStagingIdentity(closure, hostname, run.head_sha);
+    if (identity.worker.deploymentId !== closedIdentity.worker.deploymentId || identity.worker.versionId !== closedIdentity.worker.versionId ||
+        closure.workersDevEnabled !== false || closure.previewUrlsEnabled !== false || closure.workerSecretCount !== 0 ||
+        (closure.anonymousStatus !== 401 && closure.anonymousStatus !== 403)) throw stagingError("PREDECESSOR_INVALID");
+    return closedIdentity;
+  } catch {
+    throw stagingError("PREDECESSOR_INVALID");
+  }
+}
+
+export function createCalendlyStagingWorker({ origin, revision, accountId, deploymentToken, controlPlaneFetch = fetch, anonymousFetch = fetch }) {
   const { hostname } = requireObservabilityStagingOrigin(origin);
   const worker = createObservabilityStagingWorker({ origin, revision, accountId, deploymentToken, controlPlaneFetch });
   const workersEndpoint = `https://api.cloudflare.com/client/v4/accounts/${accountId}/workers`;
@@ -49,8 +89,12 @@ export function createCalendlyStagingWorker({ origin, revision, accountId, deplo
 
   return {
     async admit(previousRuns, evidence) {
-      const predecessor = await readAnalyticsPredecessor({ ...previousRuns, hostname }, evidence);
+      const selected = requirePredecessorInputs(previousRuns);
+      const predecessor = selected.closedRunId
+        ? await readClosedCalendlyPredecessor({ closedRunId: selected.closedRunId, hostname, revision }, evidence)
+        : await readAnalyticsPredecessor({ ...selected, hostname }, evidence);
       await worker.preflight(predecessor);
+      if (selected.closedRunId) await verifyCalendlyAnonymousDenial(origin, anonymousFetch);
       return predecessor;
     },
     verifyClosed(predecessor) { return worker.preflight(predecessor); },
@@ -135,12 +179,13 @@ async function readBoundedFile(path, maximum) {
 
 async function runCommand(command, environment) {
   const {
-    DEPLOY_URL: origin, GITHUB_SHA: revision, GITHUB_REF: ref, GITHUB_REPOSITORY: repository,
+    DEPLOY_URL: origin, GITHUB_SHA: revision, GITHUB_REF: ref, GITHUB_REPOSITORY: runRepository,
     GITHUB_EVENT_NAME: eventName, GITHUB_RUN_ATTEMPT: attempt, RUNNER_TEMP: runnerTemp,
     ANALYTICS_EXERCISE_RUN_ID: exerciseRunId, ANALYTICS_CLEANUP_RUN_ID: cleanupRunId,
+    CALENDLY_CLOSED_RUN_ID: closedRunId,
     CF_ACCESS_CLIENT_ID: clientId, CF_ACCESS_CLIENT_SECRET: clientSecret,
   } = environment;
-  if (process.argv.length !== 3 || repository !== "Egeria-Systems/egeria-scaffold" || ref !== "refs/heads/main" ||
+  if (process.argv.length !== 3 || runRepository !== repository || ref !== "refs/heads/main" ||
       eventName !== "workflow_dispatch" || attempt !== "1" || !/^[0-9a-f]{40}$/u.test(revision ?? "") ||
       revision !== environment.EXPECTED_REVISION || !runnerTemp || !isAbsolute(runnerTemp)) throw stagingError("DISPATCH_INVALID");
 
@@ -152,6 +197,7 @@ async function runCommand(command, environment) {
   if (command === "validate") {
     requireCalendlyEventUrl(environment.CALENDLY_TEST_URL);
     accessHeaders(clientId, clientSecret);
+    requirePredecessorInputs({ exerciseRunId, cleanupRunId, closedRunId });
     return;
   }
   if (command === "ready") {
@@ -174,7 +220,7 @@ async function runCommand(command, environment) {
   switch (command) {
     case "preflight": {
       await mkdir(directory, { mode: 0o700 });
-      const predecessor = await worker.admit({ exerciseRunId, cleanupRunId }, readGitHubEvidence(environment.GITHUB_TOKEN, directory));
+      const predecessor = await worker.admit({ exerciseRunId, cleanupRunId, closedRunId }, readGitHubEvidence(environment.GITHUB_TOKEN, directory));
       await write("predecessor.json", predecessor);
       return;
     }

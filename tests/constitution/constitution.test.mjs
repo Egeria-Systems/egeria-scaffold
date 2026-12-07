@@ -2869,8 +2869,11 @@ test("Calendly uses one exact protected manual deployment through verified closu
   const qualityWorkflow = parse(await readRepositoryFile(".github/workflows/repository-quality.yml"));
   assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
   const inputs = workflow.on.workflow_dispatch.inputs;
-  assert.deepEqual(Object.keys(inputs).sort(), ["analytics_cleanup_run_id", "analytics_exercise_run_id", "expected_revision"]);
-  assert.ok(Object.values(inputs).every(({ type, required }) => type === "string" && required === true));
+  assert.deepEqual(Object.keys(inputs).sort(), ["analytics_cleanup_run_id", "analytics_exercise_run_id", "calendly_closed_run_id", "expected_revision"]);
+  for (const [name, { type, required }] of Object.entries(inputs)) {
+    assert.equal(type, "string");
+    assert.equal(required, name === "expected_revision");
+  }
   assert.deepEqual(workflow.permissions, { actions: "read", contents: "read" });
   assert.deepEqual(workflow.concurrency, { group: "integration-test-deploy", "cancel-in-progress": false, queue: "max" });
   assert.deepEqual(Object.keys(workflow.jobs), ["verify-compiled-cli", "verify-and-deploy"]);
@@ -2921,11 +2924,19 @@ test("Calendly uses one exact protected manual deployment through verified closu
     },
   ]);
   assert.ok(job.steps.every(step => step.run !== compiledCliTest));
-  assert.equal(steps["Verify closed analytics predecessor"].env.ANALYTICS_EXERCISE_RUN_ID, "${{ inputs.analytics_exercise_run_id }}");
-  assert.equal(steps["Verify closed analytics predecessor"].env.ANALYTICS_CLEANUP_RUN_ID, "${{ inputs.analytics_cleanup_run_id }}");
+  const predecessorInputs = {
+    ANALYTICS_EXERCISE_RUN_ID: "${{ inputs.analytics_exercise_run_id }}",
+    ANALYTICS_CLEANUP_RUN_ID: "${{ inputs.analytics_cleanup_run_id }}",
+    CALENDLY_CLOSED_RUN_ID: "${{ inputs.calendly_closed_run_id }}",
+  };
+  for (const step of job.steps) {
+    const boundInputs = Object.fromEntries(Object.entries(step.env ?? {}).filter(([key]) => Object.hasOwn(predecessorInputs, key)));
+    assert.deepEqual(boundInputs, ["Validate protected inputs", "Verify closed staging predecessor"].includes(step.name) ? predecessorInputs : {});
+  }
+  assert.equal(steps["Verify closed staging predecessor"].run, "node scripts/booking-calendly-staging.mjs preflight");
 
   const ordered = [
-    "Verify approved revision", "Validate protected inputs", "Verify closed analytics predecessor",
+    "Verify approved revision", "Validate protected inputs", "Verify closed staging predecessor",
     "Build builder", "Create fresh-added deployment candidate",
     "Test deployment candidate unit behavior", "Test deployment candidate component behavior",
     "Prepare staging artifact", "Verify prepared artifact before deployment", "Deploy closed Worker", "Upload parked Worker identity",
@@ -2962,7 +2973,7 @@ test("Calendly uses one exact protected manual deployment through verified closu
   assertWorkflowSecretBoundary(workflow, [
     boundary("Validate protected inputs", "CALENDLY_TEST_URL"),
     ...access("Validate protected inputs"),
-    ...controlPlane("Verify closed analytics predecessor"),
+    ...controlPlane("Verify closed staging predecessor"),
     boundary("Prepare staging artifact", "NEXT_PUBLIC_CALENDLY_URL", "CALENDLY_TEST_URL"),
     ...controlPlane("Deploy closed Worker"),
     ...controlPlane("Open protected Worker route"),

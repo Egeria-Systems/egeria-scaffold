@@ -324,10 +324,11 @@ export function createObservabilityStagingWorker({ origin, revision, accountId, 
   };
 }
 
-export function selectObservabilityStagingArtifact(list, run, name) {
+export function selectObservabilityStagingArtifact(list, run, name, expectedArtifactId) {
   const artifact = list?.artifacts?.[0];
   if (list?.total_count !== 1 || !Array.isArray(list.artifacts) || list.artifacts.length !== 1 ||
       artifact?.name !== name || artifact.expired !== false || !Number.isSafeInteger(artifact.id) || artifact.id <= 0 ||
+      (expectedArtifactId !== undefined && artifact.id !== expectedArtifactId) ||
       artifact.workflow_run?.id !== run.id || artifact.workflow_run.head_sha !== run.head_sha ||
       artifact.workflow_run.head_branch !== "main") throw stagingError("PREDECESSOR_INVALID");
   return artifact;
@@ -353,10 +354,10 @@ export function readGitHubEvidence(token, directory) {
         return true;
       } catch { return false; }
     },
-    async readArtifact(run, name, member, revisionNamed = false) {
+    async readArtifact(run, name, member, revisionNamed = false, expectedArtifactId) {
       const path = revisionNamed ? "artifacts" : `runs/${run.id}/artifacts`;
       const list = await read(`${path}?name=${encodeURIComponent(name)}&per_page=100`);
-      const artifact = selectObservabilityStagingArtifact(list, run, name);
+      const artifact = selectObservabilityStagingArtifact(list, run, name, expectedArtifactId);
       let response = await request(`${base}/artifacts/${artifact.id}/zip`, headers, "manual");
       if (response.status === 302) {
         const location = URL.parse(response.headers.get("location") ?? "");

@@ -30,6 +30,38 @@ const identity = (headSha, worker) => ({ headSha, hostname, environment: name, i
 const predecessor = identity(predecessorRevision, previousWorker);
 const deployment = identity(revision, deployedWorker);
 const deployOutput = `Current Version ID: ${deployedWorker.versionId}\n`;
+const closedRunId = "47798686605";
+const closedRunRevision = "46bb563a465263915ed492207952743aa7f366a2";
+const closedIdentity = identity(closedRunRevision, previousWorker);
+
+function closedCalendlyEvidence({ runOverrides, parkedOverrides, closureOverrides, missingArtifact, ancestral = true } = {}) {
+  const repository = { full_name: "Egeria-Systems/egeria-scaffold" };
+  const artifacts = [];
+  return {
+    artifacts,
+    async readRun(id) {
+      assert.equal(id, closedRunId);
+      return {
+        id: Number(closedRunId), path: ".github/workflows/booking-calendly-certification.yml",
+        event: "workflow_dispatch", head_branch: "main", run_attempt: 1, status: "completed", conclusion: "failure",
+        head_sha: closedRunRevision, repository, head_repository: repository, ...runOverrides,
+      };
+    },
+    async requireAncestor(head) { return ancestral && head === closedRunRevision; },
+    async readArtifact(run, artifact, member, revisionNamed, expectedId) {
+      assert.equal(run.id, Number(closedRunId));
+      assert.equal(revisionNamed, false);
+      artifacts.push([artifact, member, expectedId]);
+      if (artifact === missingArtifact) throw new Error("Synthetic unavailable artifact");
+      if (artifact === "booking-calendly-parked-worker-identity") return { ...closedIdentity, ...parkedOverrides };
+      assert.equal(artifact, "booking-calendly-staging-closure");
+      return {
+        ...closedIdentity, workersDevEnabled: false, previewUrlsEnabled: false,
+        workerSecretCount: 0, anonymousStatus: 403, ...closureOverrides,
+      };
+    },
+  };
+}
 
 function analyticsEvidence({ badCleanup = false, artifactExpired = false, ancestral = true } = {}) {
   const sharedRun = {
@@ -71,12 +103,13 @@ function analyticsEvidence({ badCleanup = false, artifactExpired = false, ancest
   };
 }
 
-function cloudflare() {
+function cloudflare({ anonymousStatus = 403, currentRevision = revision } = {}) {
   const state = {
     activeWorker: previousWorker, accountSubdomain: "qa-team", failEnable: false, deferEnable: false, keepOpen: false,
     split: false, secrets: [], route: { enabled: false, previews_enabled: false },
   };
   const writes = [];
+  const anonymousRequests = [];
   const success = (result) => Response.json({ success: true, result });
   const controlPlaneFetch = async (url, options) => {
     const target = new URL(url);
@@ -111,9 +144,13 @@ function cloudflare() {
     return success({});
   };
   const worker = createCalendlyStagingWorker({
-    origin, revision, accountId: "c".repeat(32), deploymentToken: "synthetic-deploy-token", controlPlaneFetch,
+    origin, revision: currentRevision, accountId: "c".repeat(32), deploymentToken: "synthetic-deploy-token", controlPlaneFetch,
+    anonymousFetch: async (url, options) => {
+      anonymousRequests.push({ url: url.href, headers: options.headers, redirect: options.redirect });
+      return new Response(null, { status: anonymousStatus });
+    },
   });
-  return { worker, state, writes };
+  return { worker, state, writes, anonymousRequests };
 }
 
 const previousRuns = { exerciseRunId: "101", cleanupRunId: "102" };
@@ -135,6 +172,9 @@ test("validates protected inputs on a clean source checkout", async context => {
     CALENDLY_TEST_URL: "https://calendly.com/qa-team/demo",
     CF_ACCESS_CLIENT_ID: "synthetic-access-client",
     CF_ACCESS_CLIENT_SECRET: "synthetic-access-secret",
+    ANALYTICS_EXERCISE_RUN_ID: "101",
+    ANALYTICS_CLEANUP_RUN_ID: "102",
+    CALENDLY_CLOSED_RUN_ID: "",
   };
   const validate = overrides => spawnSync(process.execPath, ["scripts/booking-calendly-staging.mjs", "validate"], {
     cwd: directory, env: { ...environment, ...overrides }, encoding: "utf8", timeout: 5_000,
@@ -144,10 +184,26 @@ test("validates protected inputs on a clean source checkout", async context => {
   assert.ifError(admitted.error);
   assert.equal(admitted.status, 0, admitted.stderr);
   assert.equal(admitted.stderr, "");
+  const closed = validate({ ANALYTICS_EXERCISE_RUN_ID: "", ANALYTICS_CLEANUP_RUN_ID: "", CALENDLY_CLOSED_RUN_ID: closedRunId });
+  assert.ifError(closed.error);
+  assert.equal(closed.status, 0, closed.stderr);
+  assert.equal(closed.stderr, "");
+  const closedWithoutAnalyticsInputs = validate({
+    ANALYTICS_EXERCISE_RUN_ID: undefined, ANALYTICS_CLEANUP_RUN_ID: undefined, CALENDLY_CLOSED_RUN_ID: closedRunId,
+  });
+  assert.ifError(closedWithoutAnalyticsInputs.error);
+  assert.equal(closedWithoutAnalyticsInputs.status, 0, closedWithoutAnalyticsInputs.stderr);
 
   for (const [overrides, code] of [
     [{ CALENDLY_TEST_URL: "https://calendly.com/qa-team/demo?extra=1" }, "CALENDLY_STAGING_EVENT_INVALID"],
     [{ CF_ACCESS_CLIENT_SECRET: "" }, "CALENDLY_STAGING_ACCESS_INVALID"],
+    [{ ANALYTICS_EXERCISE_RUN_ID: "", ANALYTICS_CLEANUP_RUN_ID: "" }, "CALENDLY_STAGING_PREDECESSOR_INVALID"],
+    [{ ANALYTICS_CLEANUP_RUN_ID: "" }, "CALENDLY_STAGING_PREDECESSOR_INVALID"],
+    [{ ANALYTICS_CLEANUP_RUN_ID: "1".repeat(17) }, "CALENDLY_STAGING_PREDECESSOR_INVALID"],
+    [{ ANALYTICS_EXERCISE_RUN_ID: "", ANALYTICS_CLEANUP_RUN_ID: "", CALENDLY_CLOSED_RUN_ID: "47798686606" }, "CALENDLY_STAGING_PREDECESSOR_INVALID"],
+    [{ CALENDLY_CLOSED_RUN_ID: closedRunId }, "CALENDLY_STAGING_PREDECESSOR_INVALID"],
+    [{ ANALYTICS_EXERCISE_RUN_ID: "", CALENDLY_CLOSED_RUN_ID: closedRunId }, "CALENDLY_STAGING_PREDECESSOR_INVALID"],
+    [{ ANALYTICS_CLEANUP_RUN_ID: "", CALENDLY_CLOSED_RUN_ID: closedRunId }, "CALENDLY_STAGING_PREDECESSOR_INVALID"],
   ]) {
     const refused = validate(overrides);
     assert.ifError(refused.error);
@@ -191,6 +247,69 @@ test("admission refuses a different account, split deployment, runtime secrets, 
     await assert.rejects(worker.admit(previousRuns, analyticsEvidence()));
     assert.deepEqual(writes, []);
   }
+});
+
+test("admits the recorded closed Calendly Worker by exact artifact IDs without Cloudflare writes", async () => {
+  const { worker, writes, anonymousRequests } = cloudflare();
+  const evidence = closedCalendlyEvidence();
+  assert.deepEqual(await worker.admit({ closedRunId }, evidence), closedIdentity);
+  assert.deepEqual(evidence.artifacts, [
+    ["booking-calendly-parked-worker-identity", "worker-identity.json", 16053082036],
+    ["booking-calendly-staging-closure", "closure-receipt.json", 16052896278],
+  ]);
+  assert.deepEqual(anonymousRequests, [{
+    url: `${origin}/api/health`, headers: { "User-Agent": "egeria-booking-calendly-staging" }, redirect: "error",
+  }]);
+  assert.deepEqual(writes, []);
+});
+
+test("refuses mismatched Calendly run provenance or closure evidence", async () => {
+  for (const fault of [
+    { runOverrides: { id: 47798686606 } }, { runOverrides: { path: ".github/workflows/analytics-certification.yml" } },
+    { runOverrides: { event: "push" } }, { runOverrides: { head_branch: "another" } }, { runOverrides: { run_attempt: 2 } },
+    { runOverrides: { status: "in_progress" } }, { runOverrides: { conclusion: "cancelled" } },
+    { runOverrides: { repository: { full_name: "unrelated/project" } } },
+    { runOverrides: { head_repository: { full_name: "unrelated/project" } } },
+    { runOverrides: { head_sha: predecessorRevision } }, { ancestral: false },
+    { missingArtifact: "booking-calendly-parked-worker-identity" }, { missingArtifact: "booking-calendly-staging-closure" },
+    { parkedOverrides: { hostname: "other.workers.dev" } },
+    { parkedOverrides: { worker: { ...previousWorker, deploymentId: deployedWorker.deploymentId } } },
+    { closureOverrides: { headSha: predecessorRevision } }, { closureOverrides: { workersDevEnabled: true } },
+    { closureOverrides: { previewUrlsEnabled: true } }, { closureOverrides: { workerSecretCount: 1 } },
+    { closureOverrides: { anonymousStatus: 200 } },
+    { closureOverrides: { worker: { ...previousWorker, versionId: deployedWorker.versionId } } },
+  ]) {
+    const { worker, writes, anonymousRequests } = cloudflare();
+    await assert.rejects(worker.admit({ closedRunId }, closedCalendlyEvidence(fault)), { code: "CALENDLY_STAGING_PREDECESSOR_INVALID" });
+    assert.deepEqual(writes, []);
+    assert.deepEqual(anonymousRequests, []);
+  }
+  const currentRun = cloudflare({ currentRevision: closedRunRevision });
+  await assert.rejects(currentRun.worker.admit({ closedRunId }, closedCalendlyEvidence()), { code: "CALENDLY_STAGING_PREDECESSOR_INVALID" });
+  assert.deepEqual(currentRun.writes, []);
+});
+
+test("refuses the recorded Calendly predecessor when live Cloudflare or anonymous state differs", async () => {
+  const credentialRequired = cloudflare({ anonymousStatus: 401 });
+  assert.deepEqual(await credentialRequired.worker.admit({ closedRunId }, closedCalendlyEvidence({
+    closureOverrides: { anonymousStatus: 401 },
+  })), closedIdentity);
+  assert.deepEqual(credentialRequired.writes, []);
+
+  for (const fault of [
+    { split: true }, { activeWorker: deployedWorker }, { secrets: [{ name: "UNEXPECTED", type: "secret_text" }] },
+    { route: { enabled: true, previews_enabled: false } }, { route: { enabled: false, previews_enabled: true } },
+  ]) {
+    const { worker, state, writes, anonymousRequests } = cloudflare();
+    Object.assign(state, fault);
+    await assert.rejects(worker.admit({ closedRunId }, closedCalendlyEvidence()));
+    assert.deepEqual(writes, []);
+    assert.deepEqual(anonymousRequests, []);
+  }
+  const publicWorker = cloudflare({ anonymousStatus: 200 });
+  await assert.rejects(publicWorker.worker.admit({ closedRunId }, closedCalendlyEvidence()), { code: "CALENDLY_STAGING_ANONYMOUS_ALLOWED" });
+  assert.equal(publicWorker.anonymousRequests.length, 1);
+  assert.deepEqual(publicWorker.writes, []);
 });
 
 test("records the single provider-confirmed deploy version while closed before allowing a route change", async () => {

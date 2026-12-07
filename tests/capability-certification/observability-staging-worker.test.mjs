@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 import {
   createObservabilityStagingWorker,
   readAnalyticsPredecessor,
+  readGitHubEvidence,
   readObservabilityBaselinePredecessor,
   readObservabilityCleanupAttempt,
   readObservabilityCleanupPredecessor,
@@ -358,6 +359,38 @@ test("the same-revision analytics artifact must be unique and owned by the appro
   ]) {
     assert.throws(() => selectObservabilityStagingArtifact(list, run, name), predecessorError);
   }
+});
+
+test("an exact evidence artifact ID still requires the unique original run artifact", () => {
+  const run = { id: 201, head_sha: revision };
+  const name = "booking-calendly-staging-closure";
+  const approved = { id: 123, name, expired: false, workflow_run: { id: run.id, head_sha: revision, head_branch: "main" } };
+  const replacement = { ...approved, id: 456 };
+  assert.equal(selectObservabilityStagingArtifact({ total_count: 1, artifacts: [approved] }, run, name, approved.id), approved);
+  for (const list of [
+    { total_count: 1, artifacts: [replacement] },
+    { total_count: 2, artifacts: [approved, replacement] },
+    { total_count: 1, artifacts: [{ ...approved, expired: true }] },
+  ]) {
+    assert.throws(() => selectObservabilityStagingArtifact(list, run, name, approved.id), predecessorError);
+  }
+});
+
+test("the GitHub evidence adapter refuses a replaced exact-ID artifact before requesting its archive", async (context) => {
+  const run = { id: 201, head_sha: revision };
+  const name = "booking-calendly-staging-closure";
+  const replacement = { id: 456, name, expired: false, workflow_run: { id: run.id, head_sha: revision, head_branch: "main" } };
+  const listUrl = `https://api.github.com/repos/Egeria-Systems/egeria-scaffold/actions/runs/${run.id}/artifacts?name=${name}&per_page=100`;
+  const requested = [];
+  context.mock.method(globalThis, "fetch", async (url) => {
+    requested.push(url);
+    if (url !== listUrl) return new Response(null, { status: 404 });
+    return Response.json({ total_count: 1, artifacts: [replacement] });
+  });
+
+  const evidence = readGitHubEvidence("synthetic-read-token", tmpdir());
+  await assert.rejects(evidence.readArtifact(run, name, "closure-receipt.json", false, 123), predecessorError);
+  assert.deepEqual(requested, [listUrl]);
 });
 
 test("cleanup can reconcile the recorded Worker of a completed failed exercise", async () => {
