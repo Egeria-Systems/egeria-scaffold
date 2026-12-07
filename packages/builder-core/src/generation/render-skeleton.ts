@@ -13,6 +13,7 @@ import {
 } from "../catalog/capability-catalog.js";
 import { createGenerationRenderingContext, isApplicationEnvironmentRenderingContext } from "../catalog/verified-package-versions.js";
 import { currentNextVersion, globModuleEntriesPatch } from "./recipe-lockfiles.js";
+import type { RetainedDependencyPolicy } from "./recipe-lockfile-versions.js";
 import { backgroundJobDeliveryVersions, type ManagedSurfaceDescriptor } from "../contracts/capability.js";
 import {
   type ProjectConfiguration,
@@ -86,8 +87,9 @@ export type SkeletonRenderingContext = Readonly<{
   retainPublicContentRouting?: true;
   retainDuplicateLocalizedNavigation?: true;
   retainPersistenceTarget?: true;
-  retainDependencyPolicy?: true;
+  retainDependencyPolicy?: RetainedDependencyPolicy;
   retainHealthDelivery?: true;
+  retainObservabilityTransport?: true;
 }>;
 
 export type ApplicationEnvironmentRenderingContext = SkeletonRenderingContext;
@@ -537,9 +539,10 @@ export async function renderProjectTemplates(
   retainSections?: true,
   retainPublicContentRouting?: true,
   retainPersistenceTarget?: true,
-  retainDependencyPolicy?: true,
+  retainDependencyPolicy?: RetainedDependencyPolicy,
   retainHealthDelivery?: true,
   retainDuplicateLocalizedNavigation?: true,
+  retainObservabilityTransport?: true,
 ): Promise<ValidationResult<GeneratedFile[]>> {
   const selected = project.selectedCapabilities;
   const analytics = project.capabilitySettings.analytics;
@@ -567,6 +570,7 @@ export async function renderProjectTemplates(
     retainDependencyPolicy,
     retainHealthDelivery,
     retainDuplicateLocalizedNavigation,
+    retainObservabilityTransport,
   );
   if (!templateCatalogResult.ok) {
     return templateCatalogResult;
@@ -736,7 +740,8 @@ export async function renderSkeleton(
     retainsDeploymentConfiguration(renderingContext.catalogSnapshot),
     renderingContext.catalogSnapshot.backgroundJobDelivery === backgroundJobDeliveryVersions.current,
     renderingContext.retainSections, renderingContext.retainPublicContentRouting, renderingContext.retainPersistenceTarget,
-    renderingContext.retainDependencyPolicy, renderingContext.retainHealthDelivery, renderingContext.retainDuplicateLocalizedNavigation);
+    renderingContext.retainDependencyPolicy, renderingContext.retainHealthDelivery, renderingContext.retainDuplicateLocalizedNavigation,
+    renderingContext.retainObservabilityTransport);
   if (!templates.ok) return templates;
   const files = templates.value;
   {

@@ -1260,15 +1260,7 @@ Every implementation increment requires:
 11. a private local review packet under `docs/review-packets/`;
 12. a mandatory pause for user approval unless the user has explicitly delegated that gate in a recorded exception for the named stream.
 
-Reviewer scopes:
-
-- requirements and accepted scope;
-- architecture and anti-overengineering;
-- test evidence;
-- conditional accessibility;
-- conditional security/privacy;
-- conditional Cloudflare/platform;
-- conditional migration/data safety.
+Follow the [independent review assignments](../governance/review-and-contribution.md#independent-review), including implementation methodology review for code and templates that emit code. Require review of each applicable area, including accessibility, security and privacy, Cloudflare and platform behavior, and migration and data safety.
 
 Authority follows the [review and contribution protocol](../governance/review-and-contribution.md). An approved local implementation plan may authorize branches, focused commits, and private reports within its exact scope. Pull-request creation requires a separate explicit request; merge and deployment remain separate gates. Agents may not approve their own work.
 

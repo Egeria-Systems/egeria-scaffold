@@ -3,9 +3,13 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
+import { isAnalyticsWorkersDevHostname } from "./lib/analytics-staging-origin.mjs";
+
 const requestTimeoutMilliseconds = 10_000;
 const readinessPollIntervalMilliseconds = 30_000;
 const maximumReadinessRequests = 6;
+const protectedMaximumReadinessRequests = 5;
+const maximumSyntheticApplicationRequests = 16;
 const maximumReceiptBytes = 4_096;
 const exactRevisionPattern = /^[0-9a-f]{40}$/u;
 const cloudflareVersionIdPattern =
@@ -16,6 +20,11 @@ const subject = Object.freeze({
   descriptorVersion: "0.3.0",
   behaviorContractDigest:
     "sha256:0fa9530d9b2b6de0438cadd400a80909e8f55a5cb6c3d7b3ecc59724088c5f43",
+});
+export const protectedObservabilityDiagnosticsSubject = Object.freeze({
+  descriptorVersion: "0.4.0",
+  behaviorContractDigest:
+    "sha256:1da86ce88e9257fc0d33dfb0a9f379919c32b58f1337c4b4ae9699ded0770a16",
 });
 const browserCases = Object.freeze([
   "browser-error",
@@ -257,25 +266,29 @@ async function readStatus(url, adapters) {
   }
 }
 
-async function waitForReadinessWithAdapters(input, adapters) {
+function readinessUrl(input) {
+  return `${input.baseUrl}api/certification/diagnostics?readiness=${encodeURIComponent(input.cloudflareVersionId)}`;
+}
+
+async function waitForReadinessWithAdapters(input, adapters, selectedSubject = subject, maximumRequests = maximumReadinessRequests) {
   const validatedInput = readReadinessInput(input);
   const validatedAdapters = readReadinessAdapters(adapters);
-  const readinessUrl = `${validatedInput.baseUrl}api/certification/diagnostics?readiness=${encodeURIComponent(validatedInput.cloudflareVersionId)}`;
+  const url = readinessUrl(validatedInput);
 
-  for (let attempt = 1; attempt <= maximumReadinessRequests; attempt += 1) {
-    const status = await readStatus(readinessUrl, validatedAdapters);
+  for (let attempt = 1; attempt <= maximumRequests; attempt += 1) {
+    const status = await readStatus(url, validatedAdapters);
     if (status === 204) {
       return Object.freeze({
         ok: true,
         capability: "observability",
-        version: "0.3.0",
-        subject,
+        version: selectedSubject.descriptorVersion,
+        subject: selectedSubject,
         revision: validatedInput.revision,
         cloudflareVersionId: validatedInput.cloudflareVersionId,
         providerRecordsClaimed: false,
         counts: Object.freeze({
           readinessRequests: attempt,
-          maximumReadinessRequests,
+          maximumReadinessRequests: maximumRequests,
           pollIntervalMilliseconds: readinessPollIntervalMilliseconds,
         }),
         checks: Object.freeze(["canonical-diagnostics-route-ready"]),
@@ -284,7 +297,7 @@ async function waitForReadinessWithAdapters(input, adapters) {
     if (status !== 404 && status !== 503) {
       throw createError("READINESS_STATUS_UNEXPECTED");
     }
-    if (attempt < maximumReadinessRequests) {
+    if (attempt < maximumRequests) {
       await validatedAdapters.wait(readinessPollIntervalMilliseconds);
     }
   }
@@ -292,7 +305,7 @@ async function waitForReadinessWithAdapters(input, adapters) {
   throw createError("READINESS_STATUS_UNEXPECTED");
 }
 
-async function exerciseWithAdapters(input, adapters) {
+async function exerciseWithAdapters(input, adapters, selectedSubject = subject) {
   const validatedInput = readInput(input);
   const validatedAdapters = readAdapters(adapters);
   const requests = createRequests(validatedInput);
@@ -302,8 +315,8 @@ async function exerciseWithAdapters(input, adapters) {
   return Object.freeze({
     ok: true,
     capability: "observability",
-    version: "0.3.0",
-    subject,
+    version: selectedSubject.descriptorVersion,
+    subject: selectedSubject,
     revision: validatedInput.revision,
     cases: serverCases,
     providerRecordsClaimed: false,
@@ -341,12 +354,60 @@ export function exerciseObservabilityErrorDiagnosticsForTesting(
   return exerciseWithAdapters(input, adapters);
 }
 
-function receiptMatches(value, expected) {
+function protectedFetchAdapters(input, adapters) {
+  const origin = new URL(readInput(input).baseUrl);
+  if (origin.port !== "" || !isAnalyticsWorkersDevHostname(origin.hostname)) {
+    throw createError("EXERCISE_BASE_URL_INVALID");
+  }
+  if (![input.clientId, input.clientSecret].every(
+    (value) => typeof value === "string" && /^[\x21-\x7e]+$/u.test(value),
+  )) {
+    throw createError("EXERCISE_ACCESS_INVALID");
+  }
+  const headers = {
+    "CF-Access-Client-Id": input.clientId,
+    "CF-Access-Client-Secret": input.clientSecret,
+  };
+  const fetchWithAccess = (url, options) => {
+    if (new URL(url).origin !== origin.origin) throw createError("EXERCISE_BASE_URL_INVALID");
+    return adapters.fetch(url, { ...options, redirect: "error", headers });
+  };
+  return { ...adapters, fetch: fetchWithAccess };
+}
+
+export async function waitForProtectedObservabilityDiagnosticsReadiness(input, adapters = productionAdapters) {
+  const validatedInput = readReadinessInput(input);
+  const validatedAdapters = readReadinessAdapters(adapters);
+  const receipt = await waitForReadinessWithAdapters(
+    validatedInput,
+    protectedFetchAdapters(input, validatedAdapters),
+    protectedObservabilityDiagnosticsSubject,
+    protectedMaximumReadinessRequests,
+  );
+  const anonymousStatus = await readStatus(readinessUrl(validatedInput), {
+    ...validatedAdapters,
+    fetch: (url, options) => validatedAdapters.fetch(url, { ...options, redirect: "error" }),
+  });
+  if (anonymousStatus !== 401 && anonymousStatus !== 403) {
+    throw createError("READINESS_ANONYMOUS_ACCESS_UNEXPECTED");
+  }
+  return Object.freeze({ ...receipt, anonymousStatus });
+}
+
+export async function exerciseProtectedObservabilityDiagnostics(input, adapters = productionAdapters) {
+  return exerciseWithAdapters(
+    input,
+    protectedFetchAdapters(input, readAdapters(adapters)),
+    protectedObservabilityDiagnosticsSubject,
+  );
+}
+
+function receiptMatches(value, expected, selectedSubject) {
   return (
     value?.ok === true &&
     value.capability === "observability" &&
-    value.version === "0.3.0" &&
-    isDeepStrictEqual(value.subject, subject) &&
+    value.version === selectedSubject.descriptorVersion &&
+    isDeepStrictEqual(value.subject, selectedSubject) &&
     value.revision === expected.revision &&
     value.providerRecordsClaimed === false &&
     isDeepStrictEqual(value.cases, expected.cases) &&
@@ -354,10 +415,11 @@ function receiptMatches(value, expected) {
   );
 }
 
-export function reconcileObservabilityErrorDiagnosticsReceipts(
+function reconcileReceipts(
   routeReceipt,
   browserReceipt,
   revision,
+  selectedSubject,
 ) {
   if (typeof revision !== "string" || !exactRevisionPattern.test(revision)) {
     throw createError("RECEIPT_REVISION_INVALID");
@@ -367,12 +429,12 @@ export function reconcileObservabilityErrorDiagnosticsReceipts(
       revision,
       cases: serverCases,
       counts: routeCounts,
-    }) ||
+    }, selectedSubject) ||
     !receiptMatches(browserReceipt, {
       revision,
       cases: browserCases,
       counts: browserCounts,
-    }) ||
+    }, selectedSubject) ||
     browserReceipt.scope !== "browser-only" ||
     !Array.isArray(browserReceipt.eventIdentifiers) ||
     browserReceipt.eventIdentifiers.length !== 5 ||
@@ -389,8 +451,8 @@ export function reconcileObservabilityErrorDiagnosticsReceipts(
   return Object.freeze({
     ok: true,
     capability: "observability",
-    version: "0.3.0",
-    subject,
+    version: selectedSubject.descriptorVersion,
+    subject: selectedSubject,
     revision,
     cases: Object.freeze([...browserCases, ...serverCases]),
     providerRecordsClaimed: false,
@@ -398,8 +460,8 @@ export function reconcileObservabilityErrorDiagnosticsReceipts(
       cases: 8,
       captureInvocations: 9,
       acceptedOriginals: 8,
-      syntheticApplicationRequests: 10,
-      maximumSyntheticApplicationRequests: 16,
+      syntheticApplicationRequests: routeCounts.syntheticApplicationRequests + browserCounts.syntheticApplicationRequests,
+      maximumSyntheticApplicationRequests,
       expectedWorkersRecords: 9,
       expectedBetterStackRecords: 7,
       diagnosticDeliveryFailures: 1,
@@ -410,6 +472,32 @@ export function reconcileObservabilityErrorDiagnosticsReceipts(
       "bounded-application-requests",
       "controlled-diagnostic-failure",
     ]),
+  });
+}
+
+export function reconcileObservabilityErrorDiagnosticsReceipts(routeReceipt, browserReceipt, revision) {
+  return reconcileReceipts(routeReceipt, browserReceipt, revision, subject);
+}
+
+export function reconcileProtectedObservabilityDiagnosticsReceipts(routeReceipt, browserReceipt, readiness, revision) {
+  const selectedSubject = protectedObservabilityDiagnosticsSubject;
+  const matrix = reconcileReceipts(routeReceipt, browserReceipt, revision, selectedSubject);
+  const authenticatedRequests = readiness?.counts?.readinessRequests;
+  if (readiness?.ok !== true || readiness.capability !== "observability" ||
+      readiness.version !== selectedSubject.descriptorVersion || !isDeepStrictEqual(readiness.subject, selectedSubject) ||
+      readiness.revision !== revision || !cloudflareVersionIdPattern.test(readiness.cloudflareVersionId ?? "") ||
+      readiness.providerRecordsClaimed !== false || ![401, 403].includes(readiness.anonymousStatus) ||
+      readiness.counts?.maximumReadinessRequests !== protectedMaximumReadinessRequests ||
+      !Number.isInteger(authenticatedRequests) || authenticatedRequests < 1 || authenticatedRequests > protectedMaximumReadinessRequests) {
+    throw createError("RECEIPT_READINESS_INVALID");
+  }
+  const readinessRequests = authenticatedRequests + 1;
+  const totalTargetedRequests = matrix.counts.syntheticApplicationRequests + readinessRequests;
+  if (totalTargetedRequests > maximumSyntheticApplicationRequests) throw createError("RECEIPT_READINESS_INVALID");
+  return Object.freeze({
+    ...matrix,
+    cloudflareVersionId: readiness.cloudflareVersionId,
+    counts: Object.freeze({ ...matrix.counts, readinessRequests, totalTargetedRequests }),
   });
 }
 
@@ -469,7 +557,7 @@ async function readReadinessVersionFromReceipt(path, revision) {
   return receipt.cloudflareVersionId;
 }
 
-function parseArguments(arguments_) {
+function parseArguments(arguments_, protectedStaging) {
   if (
     arguments_.length === 7 &&
     arguments_[0] === "--wait-readiness" &&
@@ -496,24 +584,28 @@ function parseArguments(arguments_) {
     };
   }
   if (
-    arguments_.length === 7 &&
+    arguments_.length === (protectedStaging ? 9 : 7) &&
     arguments_[0] === "--reconcile" &&
     arguments_[1] === "--route-receipt" &&
     arguments_[3] === "--browser-receipt" &&
-    arguments_[5] === "--revision"
+    arguments_[5] === "--revision" &&
+    (!protectedStaging || arguments_[7] === "--readiness-receipt")
   ) {
     return {
       kind: "reconcile",
       routeReceiptPath: arguments_[2],
       browserReceiptPath: arguments_[4],
       revision: arguments_[6],
+      readinessReceiptPath: arguments_[8],
     };
   }
   return undefined;
 }
 
 async function runMain() {
-  const input = parseArguments(process.argv.slice(2));
+  const arguments_ = process.argv.slice(2);
+  const protectedStaging = arguments_[0] === "--protected-staging";
+  const input = parseArguments(protectedStaging ? arguments_.slice(1) : arguments_, protectedStaging);
   if (input === undefined) {
     process.stderr.write(
       `${JSON.stringify({ ok: false, code: "EXERCISE_ARGUMENT_INVALID" })}\n`,
@@ -523,23 +615,37 @@ async function runMain() {
   }
 
   try {
+    const credentials = protectedStaging ? {
+      clientId: process.env.CF_ACCESS_CLIENT_ID,
+      clientSecret: process.env.CF_ACCESS_CLIENT_SECRET,
+    } : {};
     let receipt;
     if (input.kind === "readiness") {
-      receipt = await waitForObservabilityErrorDiagnosticsReadiness({
+      const waitForReadiness = protectedStaging
+        ? waitForProtectedObservabilityDiagnosticsReadiness
+        : waitForObservabilityErrorDiagnosticsReadiness;
+      receipt = await waitForReadiness({
         ...input,
-        cloudflareVersionId: await readReadinessVersionFromReceipt(
-          input.deploymentReceiptPath,
-          input.revision,
-        ),
+        ...credentials,
+        cloudflareVersionId: protectedStaging
+          ? await readProtectedReadinessVersion(input)
+          : await readReadinessVersionFromReceipt(input.deploymentReceiptPath, input.revision),
       });
     } else if (input.kind === "exercise") {
-      receipt = await exerciseObservabilityErrorDiagnostics(input);
+      const exercise = protectedStaging
+        ? exerciseProtectedObservabilityDiagnostics
+        : exerciseObservabilityErrorDiagnostics;
+      receipt = await exercise({ ...input, ...credentials });
     } else {
-      receipt = reconcileObservabilityErrorDiagnosticsReceipts(
-        await readBoundedReceipt(input.routeReceiptPath),
-        await readBoundedReceipt(input.browserReceiptPath),
-        input.revision,
-      );
+      const [route, browser] = await Promise.all([
+        readBoundedReceipt(input.routeReceiptPath),
+        readBoundedReceipt(input.browserReceiptPath),
+      ]);
+      receipt = protectedStaging
+        ? reconcileProtectedObservabilityDiagnosticsReceipts(
+          route, browser, await readBoundedReceipt(input.readinessReceiptPath), input.revision,
+        )
+        : reconcileObservabilityErrorDiagnosticsReceipts(route, browser, input.revision);
     }
     process.stdout.write(`${JSON.stringify(receipt)}\n`);
   } catch (error) {
@@ -553,6 +659,19 @@ async function runMain() {
       })}\n`,
     );
     process.exitCode = 1;
+  }
+}
+
+async function readProtectedReadinessVersion(input) {
+  try {
+    const { requireObservabilityStagingIdentity, requireObservabilityStagingOrigin } =
+      await import("./observability-staging-worker.mjs");
+    const { hostname } = requireObservabilityStagingOrigin(input.baseUrl);
+    const receipt = await readBoundedReceipt(input.deploymentReceiptPath);
+    const identity = requireObservabilityStagingIdentity(receipt, hostname, input.revision);
+    return identity.worker.versionId;
+  } catch {
+    throw createError("READINESS_DEPLOYMENT_RECEIPT_INVALID");
   }
 }
 

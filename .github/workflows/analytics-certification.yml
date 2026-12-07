@@ -15,6 +15,10 @@ on:
         description: Exact earlier exercise revision whose retained identities should be reused
         required: false
         type: string
+      observability_cleanup_run_id:
+        description: Successful observability cleanup or reconciliation for Workers hostname reuse
+        required: false
+        type: string
       mode:
         description: Exercise or retain and disable the exact task resources
         required: true
@@ -77,6 +81,7 @@ jobs:
           EXPECTED_REVISION: ${{ inputs.expected_revision }}
           EXERCISE_REVISION: ${{ inputs.exercise_revision }}
           REUSE_REVISION: ${{ inputs.reuse_revision }}
+          OBSERVABILITY_CLEANUP_RUN_ID: ${{ inputs.observability_cleanup_run_id }}
         run: |
           node scripts/verify-approved-revision.mjs
           node --input-type=module -e '
@@ -87,6 +92,9 @@ jobs:
             if (analytics?.descriptorVersion !== "0.2.0") process.exit(1);
             if (analytics?.behaviorContractDigest !== "sha256:5a8ac0ab5ae5b7adbd020c96f209c05d7ebe084215393a5a1f4293fe0480184b") process.exit(1);
             const reuseRevision = process.env.REUSE_REVISION ?? "";
+            const cleanupRunId = process.env.OBSERVABILITY_CLEANUP_RUN_ID ?? "";
+            if (cleanupRunId && (process.env.CERTIFICATION_MODE !== "exercise" || !reuseRevision ||
+                process.env.GITHUB_RUN_ATTEMPT !== "1" || !/^[1-9][0-9]{0,15}$/u.test(cleanupRunId))) process.exit(1);
             let exerciseRevision = process.env.GITHUB_SHA;
             let resourceRevision = reuseRevision;
             if (process.env.CERTIFICATION_MODE === "cleanup") {
@@ -251,11 +259,14 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
           DEPLOY_URL: ${{ vars.DEPLOY_URL }}
           EVIDENCE_DIRECTORY: ${{ runner.temp }}/analytics-certification-evidence
+          OBSERVABILITY_CLEANUP_RUN_ID: ${{ inputs.observability_cleanup_run_id }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           umask 077
           node --input-type=module -e '
             import { readFileSync, writeFileSync } from "node:fs";
             import { prepareAnalyticsCertificationReuse } from "./scripts/analytics-certification-provider-receipt.mjs";
+            import { readGitHubEvidence, readObservabilityCleanupPredecessor, requireObservabilityStagingOrigin } from "./scripts/observability-staging-worker.mjs";
             import { requireAnalyticsStagingOrigin } from "./scripts/lib/analytics-staging-origin.mjs";
             const target = requireAnalyticsStagingOrigin(process.env.DEPLOY_URL);
             const shared = { headSha: process.env.HEAD_SHA, environment: "integration-test-deploy", hostname: target.hostname, identityKnown: false };
@@ -263,6 +274,14 @@ jobs:
             if (process.env.REUSE_REVISION) {
               const read = (name) => JSON.parse(readFileSync(`${process.env.EVIDENCE_DIRECTORY}/${name}-identity.json`, "utf8"));
               identities = prepareAnalyticsCertificationReuse({ context: { headSha: process.env.REUSE_REVISION, environment: shared.environment, hostname: shared.hostname, worker: "integration-test-deploy" }, siteIdentity: read("site"), workerIdentity: read("worker"), headSha: process.env.HEAD_SHA });
+            }
+            const cleanupRunId = process.env.OBSERVABILITY_CLEANUP_RUN_ID;
+            if (cleanupRunId) {
+              if (!identities.siteIdentity.identityKnown || !identities.workerIdentity.identityKnown) process.exit(1);
+              const { hostname } = requireObservabilityStagingOrigin(process.env.DEPLOY_URL);
+              const evidence = readGitHubEvidence(process.env.GITHUB_TOKEN, process.env.EVIDENCE_DIRECTORY);
+              const retained = await readObservabilityCleanupPredecessor({ cleanupRunId, hostname }, evidence);
+              identities.workerIdentity = { ...retained, headSha: shared.headSha };
             }
             const options = { mode: 0o600, flag: process.env.REUSE_REVISION ? "w" : "wx" };
             writeFileSync(`${process.env.EVIDENCE_DIRECTORY}/site-identity.json`, JSON.stringify(identities.siteIdentity), options);
@@ -453,6 +472,7 @@ jobs:
           DEPLOY_URL: ${{ vars.DEPLOY_URL }}
           EVIDENCE_DIRECTORY: ${{ runner.temp }}/analytics-certification-evidence
           CERTIFICATION_ROOT: ${{ runner.temp }}/analytics-certification/project
+          OBSERVABILITY_CLEANUP_RUN_ID: ${{ inputs.observability_cleanup_run_id }}
           GOOGLE_ANALYTICS_MEASUREMENT_ID: ${{ vars.GOOGLE_ANALYTICS_MEASUREMENT_ID }}
           MICROSOFT_CLARITY_PROJECT_ID: ${{ vars.MICROSOFT_CLARITY_PROJECT_ID }}
           GOOGLE_SEARCH_CONSOLE_VERIFICATION_TOKEN: ${{ vars.GOOGLE_SEARCH_CONSOLE_VERIFICATION_TOKEN }}
@@ -464,23 +484,33 @@ jobs:
           node --input-type=module -e '
             import { readFileSync } from "node:fs";
             import { planAnalyticsCertificationCleanup, readAnalyticsCertificationWorker } from "./scripts/analytics-certification-provider-receipt.mjs";
+            import { createObservabilityStagingWorker } from "./scripts/observability-staging-worker.mjs";
             import { requireAnalyticsStagingOrigin } from "./scripts/lib/analytics-staging-origin.mjs";
-            const endpoint = `https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/workers/scripts/integration-test-deploy`;
-            const headers = { Authorization: `Bearer ${process.env.CLOUDFLARE_DEPLOY_API_TOKEN}` };
-            const controlPlaneFetch = (input, init = {}) =>
-              fetch(input, { ...init, signal: AbortSignal.timeout(10_000) });
-            const currentWorker = await readAnalyticsCertificationWorker(controlPlaneFetch, endpoint, headers);
             const read = (kind) => JSON.parse(readFileSync(`${process.env.EVIDENCE_DIRECTORY}/${kind}-identity.json`, "utf8"));
             const workerIdentity = read("worker");
-            if (currentWorker === null) {
-              if (workerIdentity.identityKnown !== false) process.exit(1);
+            if (process.env.OBSERVABILITY_CLEANUP_RUN_ID) {
+              if (workerIdentity.headSha !== process.env.HEAD_SHA) process.exit(1);
+              const staging = createObservabilityStagingWorker({
+                origin: process.env.DEPLOY_URL, revision: process.env.HEAD_SHA,
+                accountId: process.env.CLOUDFLARE_ACCOUNT_ID, deploymentToken: process.env.CLOUDFLARE_DEPLOY_API_TOKEN,
+              });
+              await staging.preflight(workerIdentity);
             } else {
-              if (!process.env.REUSE_REVISION) process.exit(1);
-              const target = requireAnalyticsStagingOrigin(process.env.DEPLOY_URL);
-              planAnalyticsCertificationCleanup({ context: { headSha: process.env.HEAD_SHA, environment: "integration-test-deploy", hostname: target.hostname, worker: "integration-test-deploy" }, siteIdentity: read("site"), workerIdentity, currentSite: null, currentWorker });
-              const response = await controlPlaneFetch(`${endpoint}/subdomain`, { headers });
-              const payload = await response.json();
-              if (!response.ok || payload?.success !== true || payload.result?.enabled !== false || payload.result?.previews_enabled !== false) process.exit(1);
+              const endpoint = `https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/workers/scripts/integration-test-deploy`;
+              const headers = { Authorization: `Bearer ${process.env.CLOUDFLARE_DEPLOY_API_TOKEN}` };
+              const controlPlaneFetch = (input, init = {}) =>
+                fetch(input, { ...init, signal: AbortSignal.timeout(10_000) });
+              const currentWorker = await readAnalyticsCertificationWorker(controlPlaneFetch, endpoint, headers);
+              if (currentWorker === null) {
+                if (workerIdentity.identityKnown !== false) process.exit(1);
+              } else {
+                if (!process.env.REUSE_REVISION) process.exit(1);
+                const target = requireAnalyticsStagingOrigin(process.env.DEPLOY_URL);
+                planAnalyticsCertificationCleanup({ context: { headSha: process.env.HEAD_SHA, environment: "integration-test-deploy", hostname: target.hostname, worker: "integration-test-deploy" }, siteIdentity: read("site"), workerIdentity, currentSite: null, currentWorker });
+                const response = await controlPlaneFetch(`${endpoint}/subdomain`, { headers });
+                const payload = await response.json();
+                if (!response.ok || payload?.success !== true || payload.result?.enabled !== false || payload.result?.previews_enabled !== false) process.exit(1);
+              }
             }
           '
           export NEXT_PUBLIC_ANALYTICS_ENABLED=true

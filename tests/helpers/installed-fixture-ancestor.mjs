@@ -15,6 +15,11 @@ export const localizedNavigationPaths = [
   "apps/web/tests/unit/localized-content.test.ts",
 ];
 
+export const observabilityTransportPaths = [
+  "apps/web/src/infrastructure/observability/server-reporter.ts",
+  "apps/web/tests/unit/observability-environment.test.ts",
+];
+
 // Git identity used when the predecessor's approval fingerprints were captured.
 export const localizedFixtureGit = Object.freeze({
   ok: true,
@@ -27,23 +32,56 @@ export const localizedFixtureGit = Object.freeze({
   }),
 });
 
-export async function withPriorLocalizedNavigation(files) {
+function withEarlierFiles(files, replacements, ownership) {
   const statePath = ".egeria/state.json";
   const restored = new Map(files);
   const state = JSON.parse(Buffer.from(files.get(statePath)).toString());
-  const templates = new URL("packages/builder-core/templates/multilingual/application-environments/public-content-and-routing/", repositoryRoot);
-  for (const path of localizedNavigationPaths) {
+  for (const [path, content] of replacements) {
     assert.ok(files.has(path), path);
-    const content = await readFile(new URL(path, templates));
     const declarations = state.managedSurfaces.filter(surface => surface.path === path);
     assert.equal(declarations.length, 1, path);
-    assert.equal(declarations[0].ownership, "managed", path);
+    assert.equal(declarations[0].ownership, ownership, path);
     declarations[0].fingerprint = core.fingerprintFileContent(content);
     restored.set(path, typeof files.get(path) === "string" ? content.toString() : new Uint8Array(content));
   }
   const stateSource = JSON.stringify(state, null, 2) + "\n";
   restored.set(statePath, typeof files.get(statePath) === "string" ? stateSource : new TextEncoder().encode(stateSource));
   return restored;
+}
+
+async function withEarlierSourceFiles(files, paths, templateDirectory, ownership) {
+  const templates = new URL(templateDirectory, repositoryRoot);
+  const replacements = await Promise.all(paths.map(async path => [path, await readFile(new URL(path, templates))]));
+  return withEarlierFiles(files, replacements, ownership);
+}
+
+export async function withPriorSiteDependencyPolicy(files) {
+  const fixture = generatedFixtureContracts.find(contract => contract.identifier === "site-multilingual");
+  assert.ok(fixture);
+  const policy = "glob-14.0.6-cross-spawn-7.1.0";
+  const rendered = await core.renderSkeleton(requestForFixture(fixture), {
+    ...core.createApplicationEnvironmentRenderingContext(),
+    retainDependencyPolicy: policy,
+  });
+  assert.equal(rendered.ok, true, JSON.stringify(rendered.issues));
+  const version = resolveRenderedRecipeLockfileVersion(rendered.value);
+  assert.equal(version, "site-0.13.0-next-16.4.5-" + policy);
+  const workspace = rendered.value.files.find(({ path }) => path === "pnpm-workspace.yaml")?.content;
+  assert.ok(workspace);
+  return withEarlierFiles(files, [
+    ["pnpm-workspace.yaml", Buffer.from(workspace)],
+    ["pnpm-lock.yaml", await readFile(createRecipeLockfileUrl(version))],
+  ], "managed");
+}
+
+export function withPriorLocalizedNavigation(files) {
+  return withEarlierSourceFiles(files, localizedNavigationPaths,
+    "packages/builder-core/templates/multilingual/application-environments/public-content-and-routing/", "managed");
+}
+
+export function withPriorObservabilityTransport(files) {
+  return withEarlierSourceFiles(files, observabilityTransportPaths,
+    "packages/builder-core/templates/common/application-environments/", "application-owned");
 }
 
 const retainedFixtureDigests = Object.freeze({

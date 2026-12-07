@@ -21,7 +21,7 @@ The [current environment generation](docs/architecture/capability-model.md#curre
 
 Implement only the approved increment. Future capabilities may be documented without creating their runtime code, packages, schemas, workflows, state, bindings, or provider resources. Do not create a production profile in P0.1, compatibility-proof functionality before P0.2, or builder packages before P0.3.
 
-Prefer the smallest resilient change. Every changed line must trace to the approved increment or a directly required correction. Reuse existing patterns and avoid speculative abstractions, generic frameworks, and unrelated refactors.
+Prefer the smallest resilient change. Every changed line must trace to the approved increment or a directly required correction. Reuse existing patterns and avoid speculative abstractions, generic frameworks, and unrelated refactors. Trace the current architecture during [preparation](docs/governance/review-and-contribution.md#gate-1-preparation-evidence), [review the design](docs/governance/review-and-contribution.md#design-of-code-changes) before coding and [verify supported project extensions](docs/governance/review-and-contribution.md#test-driven-implementation).
 
 ## Functional programming discipline
 
@@ -78,7 +78,7 @@ Operational observability and selectable analytics are separate. Cloudflare Web 
 - Use `pnpm run verify:generated-visuals` for the opt-in retained-project OpenNext/workerd screenshot comparisons. The [capability model](docs/architecture/capability-model.md#executable-visual-regression-boundary) owns the visual matrix, baseline-update, diagnostics, and retention policy.
 - Screenshot equality does not establish visual quality, human accessibility, deployed behavior, production readiness, or WCAG conformance.
 - Do not claim that Node, Vitest/jsdom, static, or build checks prove real-browser, workerd, deployment, visual, translation, accessibility-conformance, production-safety, or security properties they do not exercise.
-- Before an increment is complete, dispatch independent read-only requirements, architecture and anti-overengineering, and test-evidence reviewers. Add a specialist only when the changed scope materially requires it.
+- Dispatch all [required independent reviewers](docs/governance/review-and-contribution.md#independent-review), including the additional implementation methodology reviewer for code and templates that emit code.
 - Validate every finding against the current tree. Repair only evidence-backed material defects, rerun affected verification, and record all dispositions.
 - Produce a review packet listing the comparison, changed files, commands and results, reviewer dispositions, risks, deferred work, and rollback/recovery. Follow the [verified-final-diff approval gate](docs/governance/review-and-contribution.md#gate-3-verified-final-diff-approval) for its approval timing.
 

@@ -5,8 +5,8 @@ import type { ValidationResult } from "../contracts/result.js";
 import { installedStateSchema, type InstalledState } from "../contracts/state.js";
 import type { ApplicationEnvironmentRenderingContext } from "../generation/render-skeleton.js";
 import { declaresCurrentNext, globModuleEntriesPatch, hasCurrentNextFingerprint, installedRecipeLockfileVersion, parsePackageManifest } from "../generation/recipe-lockfiles.js";
-import { usesRetainedDependencies } from "../generation/recipe-lockfile-versions.js";
-import { analyticsConsentTemplates, healthDeliveryTemplates, retainedSectionTemplates, type AnalyticsConsentView } from "../generation/template-catalog.js";
+import { previousDependencyPolicy, retainedDependencyPolicy, type RetainedDependencyPolicy } from "../generation/recipe-lockfile-versions.js";
+import { analyticsConsentTemplates, healthDeliveryTemplates, observabilityTransportTemplates, retainedSectionTemplates, type AnalyticsConsentView } from "../generation/template-catalog.js";
 import { createApplicationEnvironmentProfileRecipes } from "../profiles/profile-recipes.js";
 import { createCachingRepositoryReader } from "../repository/cache-reader.js";
 import type { RepositoryReader } from "../repository/repository-reader.js";
@@ -46,16 +46,18 @@ export function createGenerationRenderingContext(
 function withInstalledChoices(
   context: ApplicationEnvironmentRenderingContext,
   priorConsentSession: boolean,
-  retainDependencyPolicy: boolean,
+  retainDependencyPolicy: RetainedDependencyPolicy | undefined,
   retainHealthDelivery: boolean,
   retainDuplicateLocalizedNavigation: boolean,
+  retainObservabilityTransport: boolean,
 ): ApplicationEnvironmentRenderingContext {
   return {
     ...context,
     ...(priorConsentSession ? { retainAnalyticsConsentSession: true } : {}),
-    ...(retainDependencyPolicy ? { retainDependencyPolicy: true } : {}),
+    ...(retainDependencyPolicy === undefined ? {} : { retainDependencyPolicy }),
     ...(retainHealthDelivery ? { retainHealthDelivery: true } : {}),
     ...(retainDuplicateLocalizedNavigation ? { retainDuplicateLocalizedNavigation: true } : {}),
+    ...(retainObservabilityTransport ? { retainObservabilityTransport: true } : {}),
   };
 }
 
@@ -81,6 +83,7 @@ export function renderingContextForApproval(context: ApplicationEnvironmentRende
   delete approvalContext.retainDependencyPolicy;
   delete approvalContext.retainHealthDelivery;
   delete approvalContext.retainDuplicateLocalizedNavigation;
+  delete approvalContext.retainObservabilityTransport;
   return approvalContext;
 }
 
@@ -105,9 +108,10 @@ export function createCapabilityChangeRenderingContext(
   return withInstalledChoices(
     context,
     target.preserveInstalledAnalyticsConsent && installed.retainAnalyticsConsentSession === true,
-    installed.retainDependencyPolicy === true,
+    installed.retainDependencyPolicy,
     installed.retainHealthDelivery === true,
     installed.retainDuplicateLocalizedNavigation === true,
+    installed.retainObservabilityTransport === true,
   );
 }
 
@@ -163,20 +167,36 @@ const localizedNavigationViews = [
   },
 ] as const;
 
-function publicContentAnchorFingerprint(
+function recordedSourceFingerprint(
   state: InstalledState,
   owner: string,
   identifier: string,
   path: string,
   ownership: "managed" | "application-owned",
+  allowEjected = false,
 ): string | undefined {
   const declarations = state.managedSurfaces.filter(surface => surface.identifier === identifier || surface.path === path);
   const [surface] = declarations;
   if (declarations.length !== 1 || surface?.identifier !== identifier ||
-    surface.path !== path || surface.ownership !== ownership ||
+    surface.path !== path ||
+    (surface.ownership !== ownership && !(allowEjected && surface.ownership === "ejected")) ||
     surface.owner.kind !== "capability" || surface.owner.identifier !== owner ||
     surface.fingerprintTarget.kind !== "file" || surface.mergeStrategy !== "replace-file") return undefined;
   return surface.fingerprint;
+}
+
+function installedObservabilityTransportView(project: ProjectConfiguration, state: InstalledState) {
+  const templates = observabilityTransportTemplates.map(({ identifier, path, retained, current }) => ({
+    fingerprint: recordedSourceFingerprint(
+      state, "observability", identifier, path, "application-owned",
+      project.ejectedAreas.includes(path) && state.ejections.includes(path),
+    ),
+    retained,
+    current,
+  }));
+  return (["current", "retained"] as const).find(view =>
+    templates.every(template => template.fingerprint === template[view]),
+  );
 }
 
 function installedPublicContentRouting(
@@ -187,8 +207,8 @@ function installedPublicContentRouting(
   let routing: "retained" | "current" | undefined;
   let retainDuplicateLocalizedNavigation = false;
   if (installedCapabilities.has("multilingual")) {
-    const parser = publicContentAnchorFingerprint(state, "multilingual", ...localizedNavigationParser, "managed");
-    const unit = publicContentAnchorFingerprint(state, "multilingual", ...localizedNavigationUnit, "managed");
+    const parser = recordedSourceFingerprint(state, "multilingual", ...localizedNavigationParser, "managed");
+    const unit = recordedSourceFingerprint(state, "multilingual", ...localizedNavigationUnit, "managed");
     const view = localizedNavigationViews.find(candidate => candidate.parser === parser);
     if (view === undefined || view.unit !== unit ||
       [localizedNavigationParser, localizedNavigationUnit].some(([, path]) =>
@@ -198,7 +218,7 @@ function installedPublicContentRouting(
   }
   for (const [owner, identifier, path, ownership, retained, current] of publicContentRoutingAnchors) {
     if (!installedCapabilities.has(owner)) continue;
-    const fingerprint = publicContentAnchorFingerprint(state, owner, identifier, path, ownership);
+    const fingerprint = recordedSourceFingerprint(state, owner, identifier, path, ownership);
     const anchorRouting = fingerprint === retained ? "retained" : fingerprint === current ? "current" : undefined;
     if (anchorRouting === undefined || (routing !== undefined && routing !== anchorRouting)) return undefined;
     routing = anchorRouting;
@@ -254,7 +274,7 @@ export function createVerifiedProjectSnapshot(
   const lockfileVersion = installedRecipeLockfileVersion(stateValue);
   if (lockfileVersion === undefined || projectValue.ejectedAreas.includes("pnpm-workspace.yaml") ||
       projectValue.ejectedAreas.includes("pnpm-lock.yaml") ||
-      (!usesRetainedDependencies(lockfileVersion) && projectValue.ejectedAreas.includes(globModuleEntriesPatch.path))) return invalidProjectSnapshot();
+      (retainedDependencyPolicy(lockfileVersion) !== true && projectValue.ejectedAreas.includes(globModuleEntriesPatch.path))) return invalidProjectSnapshot();
   const consentView = installedAnalyticsConsentView(projectValue, stateValue);
   if (consentView === undefined) return invalidProjectSnapshot();
   const persistence = projectValue.selectedCapabilities.includes("application-persistence");
@@ -303,9 +323,11 @@ export function createVerifiedProjectSnapshot(
   const hasInstalledFoundation = stateValue.installedCapabilities.some(({ identifier }) => identifier === "app-foundation");
   const healthDelivery = hasInstalledFoundation ? installedHealthDeliveryView(stateValue) : "current";
   if (healthDelivery === undefined) return invalidProjectSnapshot();
+  const observabilityTransport = installedObservabilityTransportView(projectValue, stateValue);
+  if (observabilityTransport === undefined) return invalidProjectSnapshot();
   const renderingContext = withInstalledChoices(
-    context, consentView === "session", usesRetainedDependencies(lockfileVersion), healthDelivery === "retained",
-    publicContentRouting.retainDuplicateLocalizedNavigation,
+    context, consentView === "session", retainedDependencyPolicy(lockfileVersion), healthDelivery === "retained",
+    publicContentRouting.retainDuplicateLocalizedNavigation, observabilityTransport === "retained",
   );
   return { ok: true, value: { catalog: catalog.value, profiles: renderingContext.profiles, renderingContext } };
 }
@@ -376,10 +398,13 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
     if (retainPublicContentRouting && retainDuplicateLocalizedNavigation) return false;
     const retainPersistenceTarget = typeof value === "object" && value !== null &&
       "retainPersistenceTarget" in value && value.retainPersistenceTarget === true ? true : undefined;
-    const retainDependencyPolicy = typeof value === "object" && value !== null &&
-      "retainDependencyPolicy" in value && value.retainDependencyPolicy === true;
+    const installedPolicy = typeof value === "object" && value !== null && "retainDependencyPolicy" in value
+      ? value.retainDependencyPolicy : undefined;
+    const retainDependencyPolicy = installedPolicy === true || installedPolicy === previousDependencyPolicy ? installedPolicy : undefined;
     const retainHealthDelivery = typeof value === "object" && value !== null &&
       "retainHealthDelivery" in value && value.retainHealthDelivery === true;
+    const retainObservabilityTransport = typeof value === "object" && value !== null &&
+      "retainObservabilityTransport" in value && value.retainObservabilityTransport === true;
     const serialized = stringifyCanonicalJson(value);
     return [false, true].some((persistence) =>
       [false, true].some((retainFoundation) =>
@@ -390,6 +415,7 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
           );
           return serialized === stringifyCanonicalJson(withInstalledChoices(
             context, priorSession, retainDependencyPolicy, retainHealthDelivery, retainDuplicateLocalizedNavigation,
+            retainObservabilityTransport,
           ));
         }))),
     );

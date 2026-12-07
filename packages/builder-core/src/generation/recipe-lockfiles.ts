@@ -4,7 +4,7 @@ import { fingerprintFileContent, fingerprintJsonValue } from "../ownership/finge
 import type { RenderedSkeleton } from "./render-skeleton.js";
 import { applicationEnvironmentRecipeVersions } from "../contracts/profile.js";
 
-import { currentNextVersion, recipeLockfileVersion, type EnvironmentLockfileKey, type RecipeLockfileVersion } from "./recipe-lockfile-versions.js";
+import { currentNextVersion, previousDependencyPolicy, recipeLockfileVersion, type EnvironmentLockfileKey, type RecipeLockfileVersion, type RetainedDependencyPolicy } from "./recipe-lockfile-versions.js";
 
 export { createRecipeLockfileUrl, currentNextVersion, supportedRecipeLockfileVersions } from "./recipe-lockfile-versions.js";
 
@@ -19,19 +19,24 @@ export const globModuleEntriesPatch = {
 // Installed state can be reconstructed from controls before reading any package files.
 const dependencyPolicies = [
   { family: "app-0.2.7-persistence",
-    current: { workspace: "sha256:85c132dcc638822c79ba90da6f85e2352773582ed2fdd21aaa90fe4702290445", lock: "sha256:ac963ac90d5735a09ddf038ef30b32622e9b5ea0c2593d7122aaccb7ff430590" },
+    current: { workspace: "sha256:41f5847a7e30e97ffb7aa27462b0a62bb6363753239b181838b33958ebbbf752", lock: "sha256:9a6a6886d73d4d5567b09edc7be5b6d8888019224f3d26cfaa399d1b8ec5c339" },
+    previous: { workspace: "sha256:85c132dcc638822c79ba90da6f85e2352773582ed2fdd21aaa90fe4702290445", lock: "sha256:ac963ac90d5735a09ddf038ef30b32622e9b5ea0c2593d7122aaccb7ff430590" },
     retained: { workspace: "sha256:bce2f25a339e28fdc6ec7d248318ff2b1273a338e23134d760bc67852f23180d", lock: "sha256:e70b7ad107c93d245c32f9f2c7f8424fd1c4a35a2c146679c55f30cc0c977830" } },
   { family: "app-0.3.0",
-    current: { workspace: "sha256:d2d778675e50a17d6aab90faaa70bd0fa761f71e87a3ecb0df019707685d5e41", lock: "sha256:f4d6328477b11be1cfb1cd1656d7f9751ffe274e272af1a7b11f2a0639d1f523" },
+    current: { workspace: "sha256:af684c1555b404eb0aca527dc5817bad7dee3bb3ec23608da13ae4f4fa0a2123", lock: "sha256:dcfc7c3371e3ece8a27a92379d1ffa2016348936b305f9203c247a4f3b39936c" },
+    previous: { workspace: "sha256:d2d778675e50a17d6aab90faaa70bd0fa761f71e87a3ecb0df019707685d5e41", lock: "sha256:f4d6328477b11be1cfb1cd1656d7f9751ffe274e272af1a7b11f2a0639d1f523" },
     retained: { workspace: "sha256:559a5acf71f6950c2ca20e759c54b04f93afb80c3f5a03a6448ad0f73c3dff1d", lock: "sha256:17988722d44ecb809a7d73d7eb553b33f422596f7089ab9ee04900242260c10f" } },
   { family: "portfolio-0.11.7-foundation",
-    current: { workspace: "sha256:1a3a102b7a7d57f608c6701c4c04756e8d90c15b894d049ee6171d6d712719ab", lock: "sha256:aca4fe7bd9bc1aed36bde16dbc42d6ffb90fbe374c54f20f81f6bf962f27f9db" },
+    current: { workspace: "sha256:4fd15852f168c068bf75493c86962da5eec77e7a27809a47910e551fd1261599", lock: "sha256:9ff7746af66fc70c15299816048b319a2b77b9493a535611979ecc745beebba8" },
+    previous: { workspace: "sha256:1a3a102b7a7d57f608c6701c4c04756e8d90c15b894d049ee6171d6d712719ab", lock: "sha256:aca4fe7bd9bc1aed36bde16dbc42d6ffb90fbe374c54f20f81f6bf962f27f9db" },
     retained: { workspace: "sha256:5e0c092b271e3322a583c6a9ce037e8f6943c9719e0658ce8bb8e7bae10d4984", lock: "sha256:526c473aa0bac20c39435216ceac88b6daca911367ac16a9a13dd1ad53fc3070" } },
   { family: "portfolio-0.12.0",
-    current: { workspace: "sha256:e36c15b376ab2005b3096e8634f5f8aafd42c37ead7a4daab0f7b977ee738e71", lock: "sha256:62ee6194af2e1acfab68880ec6c3af15fa207bb99bb427d74aa44b6d8afce9c8" },
+    current: { workspace: "sha256:7a8b765d0c736d490494546fae4bb1a41fa87e4b8efb84ef0d076d7621182316", lock: "sha256:fbdcd712c237a946c4b6bbc38ddb6f067b4ddc50f72fc5f6190c12d9135e6848" },
+    previous: { workspace: "sha256:e36c15b376ab2005b3096e8634f5f8aafd42c37ead7a4daab0f7b977ee738e71", lock: "sha256:62ee6194af2e1acfab68880ec6c3af15fa207bb99bb427d74aa44b6d8afce9c8" },
     retained: { workspace: "sha256:a91e1b66e04605fff44dc168eddd60cab2027adf6218ef89e29fbde892b022da", lock: "sha256:e46a83d2b2fcd45b1368965cc02694cd60d1d9000283341e884287a9df4f3597" } },
   { family: "site-0.13.0",
-    current: { workspace: "sha256:a5721a990945f9da970a4c94c8c2868a6733ecc8a7a6e827466047050c03eace", lock: "sha256:9101b5aa2424c605478b5a986c2456a18e271c3c6f890c0b7400bcd3d050950a" },
+    current: { workspace: "sha256:baa7d94a88e5323d66d2c18c436998ef460a5aa4198e15442ad66dba03a11f8a", lock: "sha256:233140ca560824db1ed90cc512f9d2f46d461141f919719c2456e214767c50dd" },
+    previous: { workspace: "sha256:a5721a990945f9da970a4c94c8c2868a6733ecc8a7a6e827466047050c03eace", lock: "sha256:9101b5aa2424c605478b5a986c2456a18e271c3c6f890c0b7400bcd3d050950a" },
     retained: { workspace: "sha256:25f93c3fceeaa13d129748db36f171706ee5ceef5c55a1e529ffcff762057c6b", lock: "sha256:041c4684a58db5b9e12753ce9f132fd02623cd0d8c87fc6d9a27b9d18a35a6ae" } },
 ] as const;
 
@@ -42,11 +47,15 @@ function recipeFamily(profile: string, foundation: boolean, persistence: boolean
   return profile === "portfolio" ? "portfolio-0.12.0" : "site-0.13.0";
 }
 
-function dependencyPolicy(key: EnvironmentLockfileKey, workspace: string) {
+function dependencyPolicy(
+  key: EnvironmentLockfileKey,
+  workspace: string,
+): { lock: string; retained: RetainedDependencyPolicy | undefined } | undefined {
   // A site with foundation and a default app use the same dependency graph.
   const policy = dependencyPolicies.find(row => row.family === (key === "app-0.2.7" ? "app-0.3.0" : key));
-  if (policy?.current.workspace === workspace) return { ...policy.current, retained: false };
-  if (policy?.retained.workspace === workspace) return { ...policy.retained, retained: true };
+  if (policy?.current.workspace === workspace) return { lock: policy.current.lock, retained: undefined };
+  if (policy?.previous.workspace === workspace) return { lock: policy.previous.lock, retained: previousDependencyPolicy };
+  if (policy?.retained.workspace === workspace) return { lock: policy.retained.lock, retained: true };
   return undefined;
 }
 
@@ -70,9 +79,9 @@ export function installedRecipeLockfileVersion(state: InstalledState): RecipeLoc
   const policy = dependencyPolicy(key, workspace);
   // Read-only render state can precede the lock. A verifier may also have supplied a custom lock.
   if (!policy || (lock !== undefined && lock !== policy.lock && dependencyPolicies.some(row =>
-    row.current.lock === lock || row.retained.lock === lock))) return undefined;
+    row.current.lock === lock || row.previous.lock === lock || row.retained.lock === lock))) return undefined;
   const patch = managedFile(state, globModuleEntriesPatch.identifier, globModuleEntriesPatch.path);
-  if (patch !== (policy.retained ? undefined : globModuleEntriesPatch.fingerprint)) return undefined;
+  if (patch !== (policy.retained === true ? undefined : globModuleEntriesPatch.fingerprint)) return undefined;
   return recipeLockfileVersion(key, policy.retained);
 }
 
@@ -132,7 +141,7 @@ export function resolveRecipeLockfileVersion(
         development["drizzle-kit"] !== "0.31.10" || development["@cloudflare/workers-types"] !== "5.20261006.1") return undefined;
   }
   const key = recipeFamily(profile, foundation, persistence);
-  if (workspace === undefined) return recipeLockfileVersion(key, false);
+  if (workspace === undefined) return recipeLockfileVersion(key);
   const policy = dependencyPolicy(key, fingerprintFileContent(workspace));
   return policy && recipeLockfileVersion(key, policy.retained);
 }

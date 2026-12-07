@@ -3,6 +3,7 @@ import { backgroundJobFiles } from "../catalog/capability-catalog.js";
 import type { ContractIssue, ValidationResult } from "../contracts/result.js";
 import type { ProfileIdentifier } from "../contracts/profile.js";
 import { globModuleEntriesPatch } from "./recipe-lockfiles.js";
+import { previousDependencyPolicy, type RetainedDependencyPolicy } from "./recipe-lockfile-versions.js";
 import { deriveTemplateDestination } from "./render-template.js";
 
 export type TemplateCatalogEntry = Readonly<{
@@ -72,6 +73,21 @@ const commonTemplateSources = textTemplateSources([
   "common/apps/web/tests/visual/home-visual.spec.ts",
   "common/apps/web/vitest.config.ts",
 ] as const);
+
+export const observabilityTransportTemplates = [
+  {
+    identifier: "observability-server-reporter",
+    path: "apps/web/src/infrastructure/observability/server-reporter.ts",
+    retained: "sha256:cf0801c20bd1f87b9b724ffa057ff58027da0fac9160e565c17d1afed8687c65",
+    current: "sha256:e73443113df1379e06e2f38267bbd49fd2287a2f13b75b2c961b2229549f9ec5",
+  },
+  {
+    identifier: "observability-environment-tests",
+    path: "apps/web/tests/unit/observability-environment.test.ts",
+    retained: "sha256:c1fab33b036a8933cf14f43d2ca3d6be26de53e778d6057ca814213f897ecb07",
+    current: "sha256:ba13b3ea76632e59e0009d551a857f8732a52fce374d5ebf467b8700340409c9",
+  },
+] as const;
 
 export const healthDeliveryTemplates = [
   {
@@ -484,17 +500,23 @@ export function createTemplateCatalog(
   retainSections?: true,
   retainPublicContentRouting?: true,
   retainPersistenceTarget?: true,
-  retainDependencyPolicy?: true,
+  retainDependencyPolicy?: RetainedDependencyPolicy,
   retainHealthDelivery?: true,
   retainDuplicateLocalizedNavigation?: true,
+  retainObservabilityTransport?: true,
 ): ValidationResult<readonly TemplateCatalogEntry[]> {
   if (recipeVersion !== applicationEnvironmentRecipeVersions[profile]) {
     return { ok: false, issues: [{ code: "TEMPLATE_CATALOG_INVALID", path: ["recipeVersion"], context: { reason: "unsupported-recipe" } }] };
   }
   const app = profile === "app";
   const productionSite = app || profile === "site";
+  const workspaceSource = retainDependencyPolicy === true
+    ? "common/dependency-security/retained-transitives/pnpm-workspace.yaml"
+    : retainDependencyPolicy === previousDependencyPolicy
+      ? "common/dependency-security/retained-cross-spawn-7.1.0/pnpm-workspace.yaml"
+      : "common/dependency-security/pnpm-workspace.yaml";
   const sources = [
-    ...(retainDependencyPolicy ? [] : [{
+    ...(retainDependencyPolicy === true ? [] : [{
       source: "common/dependency-security/" + globModuleEntriesPatch.path,
       destinationSource: "common/" + globModuleEntriesPatch.path,
       contentKind: "text" as const,
@@ -511,8 +533,7 @@ export function createTemplateCatalog(
       "common/docs/environments.md",
     ])),
     ...commonTemplateSources.map(entry => entry.source === "common/pnpm-workspace.yaml"
-      ? { ...entry, source: retainDependencyPolicy ? "common/dependency-security/retained-transitives/pnpm-workspace.yaml"
-        : "common/dependency-security/pnpm-workspace.yaml", destinationSource: entry.source }
+      ? { ...entry, source: workspaceSource, destinationSource: entry.source }
       : [
       "common/apps/web/package.json.template",
       "common/apps/web/tests/setup/component.ts",
@@ -769,9 +790,15 @@ export function createTemplateCatalog(
       "common/apps/web/playwright.config.shared.ts", "common/apps/web/playwright.deployed.config.ts", "common/apps/web/playwright.preview.config.ts", "common/apps/web/playwright.dev.config.ts",
       "common/apps/web/next.config.ts", "common/apps/web/wrangler.jsonc.template", "common/apps/web/AGENTS.md.template",
       "common/apps/web/src/infrastructure/cloudflare/observability-context.ts",
-      "common/apps/web/src/infrastructure/observability/server-reporter.ts",
       "common/apps/web/src/infrastructure/observability/browser-reporter.ts",
     ].includes(entry.source);
+    const transport = observabilityTransportTemplates.find(({ path }) =>
+      (entry.destinationSource ?? entry.source) === `common/${path}`,
+    );
+    if (transport !== undefined) {
+      const sourcePath = retainObservabilityTransport ? transport.path : `observability-transport/${transport.path}`;
+      return { ...entry, source: `common/application-environments/${sourcePath}`, destinationSource: `common/${transport.path}` };
+    }
     const health = healthDeliveryTemplates.find(({ path }) => entry.source === `app-foundation/${path}`);
     if (health !== undefined) {
       if (retainHealthDelivery && health.path === "apps/web/src/application/health.ts") return entry;

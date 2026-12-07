@@ -43,7 +43,7 @@ overrides:
   "vite@8.2.4>rolldown": "1.2.5"
   "vite@8.2.4>postcss": "8.5.26"
   "@next/eslint-plugin-next@16.3.3>fast-glob": "-"
-  "eslint@9.39.5>cross-spawn": "7.1.0"
+  "eslint@9.39.5>cross-spawn": "7.1.1"
   "@node-minify/core@9.0.2>glob": "14.0.6"
   "@opennextjs/cloudflare@1.20.12>glob": "14.0.6"
   "minimatch@>=7.0.0 <11.0.8": "11.0.8"

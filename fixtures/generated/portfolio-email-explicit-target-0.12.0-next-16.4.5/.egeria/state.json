@@ -402,7 +402,7 @@
       "path": "apps/web/.env.example"
     },
     {
-      "fingerprint": "sha256:aca4fe7bd9bc1aed36bde16dbc42d6ffb90fbe374c54f20f81f6bf962f27f9db",
+      "fingerprint": "sha256:9ff7746af66fc70c15299816048b319a2b77b9493a535611979ecc745beebba8",
       "fingerprintTarget": {
         "kind": "file"
       },
@@ -878,7 +878,7 @@
       "path": "apps/web/package.json"
     },
     {
-      "fingerprint": "sha256:1a3a102b7a7d57f608c6701c4c04756e8d90c15b894d049ee6171d6d712719ab",
+      "fingerprint": "sha256:4fd15852f168c068bf75493c86962da5eec77e7a27809a47910e551fd1261599",
       "fingerprintTarget": {
         "kind": "file"
       },
@@ -1275,7 +1275,7 @@
       "path": "apps/web/src/infrastructure/cloudflare/observability-context.ts"
     },
     {
-      "fingerprint": "sha256:c1fab33b036a8933cf14f43d2ca3d6be26de53e778d6057ca814213f897ecb07",
+      "fingerprint": "sha256:ba13b3ea76632e59e0009d551a857f8732a52fce374d5ebf467b8700340409c9",
       "fingerprintTarget": {
         "kind": "file"
       },
@@ -1416,7 +1416,7 @@
       "path": "apps/web/instrumentation.ts"
     },
     {
-      "fingerprint": "sha256:cf0801c20bd1f87b9b724ffa057ff58027da0fac9160e565c17d1afed8687c65",
+      "fingerprint": "sha256:e73443113df1379e06e2f38267bbd49fd2287a2f13b75b2c961b2229549f9ec5",
       "fingerprintTarget": {
         "kind": "file"
       },

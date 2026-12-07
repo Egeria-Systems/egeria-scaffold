@@ -27,17 +27,24 @@ const git = { ok: true, identity: {
     root: "/private/app-plan", revision: "a".repeat(40), attachedRef: "refs/heads/app-plan", gitDirectory: "/private/common/.git/worktrees/app-plan", commonDirectory: "/private/common/.git"
   } };
 const checks = ["contracts", "pre-state-inference", "lockfile", "frozen-install", "lint", "typecheck", "unit-tests", "component-tests", "next-build", "opennext-build", "post-state-inference"];
-async function fixture(profile, subset = 0, project = { projectName: "transition-test", displayName: "Private display sentinel" }, generation = "current") {
+async function fixture(profile, subset = 0, project = { projectName: "transition-test", displayName: "Private display sentinel" }, generation = "current", retainDependencyPolicy) {
   const request = {
     profile, ...project, packageVersions: core.verifiedCapabilityPackageVersions, ...(subset & 1 ? { bookingCalendly } : {}), ...(subset & 2 ? { multilingual: true } : {}), ...(subset & 4 ? { analytics } : {})
   };
-  const context = currentTransitionContexts[generation];
+  const context = retainDependencyPolicy === undefined ? currentTransitionContexts[generation] : {
+    ...currentTransitionContexts[generation], retainDependencyPolicy,
+  };
   const rendered = await core.renderSkeleton(request, context);
   assert.equal(rendered.ok, true, JSON.stringify(rendered.issues));
   const target = await core.renderSkeleton({ ...request, profile: "app" }, context);
   assert.equal(target.ok, true);
   const files = new Map(rendered.value.files.map(({ path, content }) => [path, new Uint8Array(content)]));
-  files.set("pnpm-lock.yaml", new Uint8Array(await readFile(new URL(`../lockfiles/web-recipe-${`${profile}-${currentTransitionCohorts.find(cohort => cohort.generation === generation)[profile]}`}-next-16.4.5/pnpm-lock.yaml`, import.meta.url))));
+  const lockfile = retainDependencyPolicy === undefined ? "pnpm-lock.yaml" : `pnpm-lock.${retainDependencyPolicy}.yaml`;
+  if (retainDependencyPolicy !== undefined) {
+    assert.match(decoder.decode(files.get("pnpm-workspace.yaml")), /"eslint@9\.39\.5>cross-spawn": "7\.1\.0"/u);
+  }
+  const recipe = currentTransitionCohorts.find(cohort => cohort.generation === generation)[profile];
+  files.set("pnpm-lock.yaml", new Uint8Array(await readFile(new URL(`../lockfiles/web-recipe-${profile}-${recipe}-next-16.4.5/${lockfile}`, import.meta.url))));
   files.set(".egeria/project.yaml", encoder.encode(core.serializeProjectYaml(rendered.value.project)));
   files.set(".egeria/migrations.jsonl", encoder.encode(""));
   const surfaces = core.materializeInstalledSurfaces({ files, surfaces: [...rendered.value.surfaces, ...createBuilderStateSurfaces()] });
@@ -114,6 +121,24 @@ for (const profile of ["portfolio", "site"])
       assert.equal(JSON.stringify(value).includes("calendly.com"), false);
       assert.equal(JSON.stringify(value).includes("/private/"), false);
     });
+test("site-to-app planning selects the destination lock within the previous cross-spawn policy", async () => {
+  const request = { projectName: "transition-test", displayName: "Transition test" };
+  const f = await fixture("site", 0, request, "current", "glob-14.0.6-cross-spawn-7.1.0");
+  const sourceLock = core.fingerprintFileContent(f.files.get("pnpm-lock.yaml"));
+  assert.equal(sourceLock, "sha256:9101b5aa2424c605478b5a986c2456a18e271c3c6f890c0b7400bcd3d050950a");
+  const { prepareAppProfileTransitionExecution } = await import("../dist/lifecycle/plan-profile-transition.js");
+  const result = await prepareAppProfileTransitionExecution({
+    reader: f.reader,
+    git,
+    inspectCreateTargets: async () => ({ ok: true }),
+    inspectWorktree: async () => git,
+  });
+  assert.equal(result.ok, true, JSON.stringify(result.issues));
+  assert.ok(result.value.plan.actions.some(({ path }) => path === "pnpm-lock.yaml"));
+  assert.equal(core.fingerprintFileContent(result.value.targetFiles.get("pnpm-lock.yaml")),
+    "sha256:f4d6328477b11be1cfb1cd1656d7f9751ffe274e272af1a7b11f2a0639d1f523");
+  assert.equal(core.fingerprintFileContent(f.files.get("pnpm-lock.yaml")), sourceLock);
+});
 test("portfolio preparation preserves scalar content, navigation, Markdown and unrelated package members", async () => {
   const f = await fixture("portfolio");
   const path = "apps/web/content/en-CA/site.yaml";
@@ -757,7 +782,9 @@ test("current preparation fingerprints and canonical admission protect exact bas
   const { loadAppTransitionContentValidators } = await import("../dist/lifecycle/app-transition-content-validation.js");
   const { createApplicationEnvironmentProfileRecipes } = await import("../dist/profiles/profile-recipes.js");
   const context = { ...createGenerationRenderingContext(), profiles: createApplicationEnvironmentProfileRecipes() };
-  const priorNavigationContext = { ...context, retainDuplicateLocalizedNavigation: true };
+  const previousDependencyContext = { ...context, retainDependencyPolicy: "glob-14.0.6-cross-spawn-7.1.0" };
+  const priorTransportContext = { ...previousDependencyContext, retainObservabilityTransport: true };
+  const priorNavigationContext = { ...priorTransportContext, retainDuplicateLocalizedNavigation: true };
   const priorSessionContext = { ...priorNavigationContext, retainAnalyticsConsentSession: true };
   const sectionContext = { ...context, retainAnalyticsConsentSession: true, retainPublicContentRouting: true };
   const preSectionContext = { ...createGenerationRenderingContext(false, false, false, undefined, false, true, true), retainAnalyticsConsentSession: true };
@@ -819,8 +846,10 @@ test("current preparation fingerprints and canonical admission protect exact bas
   }
   const appLockfiles = new URL("../lockfiles/web-recipe-app-0.3.0-next-16.4.5/", import.meta.url);
   const targetLockfileFingerprint = core.fingerprintFileContent(await readFile(new URL("pnpm-lock.yaml", appLockfiles)));
+  const previousTargetLockfileFingerprint = core.fingerprintFileContent(await readFile(new URL("pnpm-lock.glob-14.0.6-cross-spawn-7.1.0.yaml", appLockfiles)));
   const retainedTargetLockfileFingerprint = core.fingerprintFileContent(await readFile(new URL("pnpm-lock.glob-14.0.3-cross-spawn-7.0.6.yaml", appLockfiles)));
-  assert.equal(targetLockfileFingerprint, "sha256:f4d6328477b11be1cfb1cd1656d7f9751ffe274e272af1a7b11f2a0639d1f523");
+  assert.equal(targetLockfileFingerprint, "sha256:dcfc7c3371e3ece8a27a92379d1ffa2016348936b305f9203c247a4f3b39936c");
+  assert.equal(previousTargetLockfileFingerprint, "sha256:f4d6328477b11be1cfb1cd1656d7f9751ffe274e272af1a7b11f2a0639d1f523");
   assert.notEqual(targetLockfileFingerprint, retainedTargetLockfileFingerprint);
   for (let subset = 0; subset < 8; subset++) {
     const request = {
@@ -830,7 +859,7 @@ test("current preparation fingerprints and canonical admission protect exact bas
       ...(subset & 4 ? { analytics: policy.appTransitionVisualAnalyticsSettings } : {}),
     };
     const prepareWithRetainedDependencies = renderingContext =>
-      prepare(request, { ...renderingContext, retainDependencyPolicy: true }, true);
+      prepare(request, { ...renderingContext, retainDependencyPolicy: true, retainObservabilityTransport: true }, true);
     const retained = await prepareWithRetainedDependencies(retainedContext);
     const predecessor = await prepareWithRetainedDependencies(predecessorContext);
     const preSection = await prepareWithRetainedDependencies(preSectionContext);
@@ -839,13 +868,17 @@ test("current preparation fingerprints and canonical admission protect exact bas
     const priorDependencies = await prepareWithRetainedDependencies(priorNavigationContext);
     const historicalHealth = await prepare(request, priorNavigationContext, true);
     const priorNavigation = await prepare(request, priorNavigationContext);
+    const priorTransport = await prepare(request, priorTransportContext);
+    const previous = await prepare(request, previousDependencyContext);
     const current = await prepare(request, context);
     const optionalCapabilities = current.source.project.selectedCapabilities.filter(identifier => ["analytics", "booking-calendly", "multilingual"].includes(identifier));
     const priorFingerprints = retained.prepared.influencingFingerprints;
     const predecessorFingerprints = predecessor.prepared.influencingFingerprints;
     const preSectionFingerprints = preSection.prepared.influencingFingerprints;
     const sectionFingerprints = section.prepared.influencingFingerprints;
+    const previousFingerprints = previous.prepared.influencingFingerprints;
     const currentFingerprints = current.prepared.influencingFingerprints;
+    const priorTransportFingerprints = priorTransport.prepared.influencingFingerprints;
     subsets[[...optionalCapabilities].sort().join("+") || "none"] = core.fingerprintJsonValue(priorFingerprints);
     const priorByPath = new Map(priorFingerprints.map(({ path, fingerprint }) => [path, fingerprint]));
     const predecessorByPath = new Map(predecessorFingerprints.map(({ path, fingerprint }) => [path, fingerprint]));
@@ -882,9 +915,15 @@ test("current preparation fingerprints and canonical admission protect exact bas
     assert.deepEqual(sharedFingerprints.map(entry => entry.path), priorDependencyFingerprints.map(entry => entry.path));
     assert.deepEqual(sharedFingerprints.filter((entry, i) => entry.fingerprint !== priorDependencyFingerprints[i].fingerprint).map(entry => entry.path),
       ["pnpm-workspace.yaml"]);
-    assert.deepEqual(currentFingerprints.map(entry => entry.path), priorNavigationFingerprints.map(entry => entry.path));
-    assert.deepEqual(currentFingerprints.filter((entry, i) => entry.fingerprint !== priorNavigationFingerprints[i].fingerprint)
+    assert.deepEqual(priorTransportFingerprints.map(entry => entry.path), priorNavigationFingerprints.map(entry => entry.path));
+    assert.deepEqual(priorTransportFingerprints.filter((entry, i) => entry.fingerprint !== priorNavigationFingerprints[i].fingerprint)
       .map(entry => entry.path), subset & 2 ? ["apps/web/src/i18n/localized-content.ts"] : []);
+    assert.deepEqual(previousFingerprints.map(entry => entry.path), priorTransportFingerprints.map(entry => entry.path));
+    assert.deepEqual(previousFingerprints.filter((entry, i) => entry.fingerprint !== priorTransportFingerprints[i].fingerprint)
+      .map(entry => entry.path), ["apps/web/src/infrastructure/observability/server-reporter.ts"]);
+    assert.deepEqual(currentFingerprints.map(entry => entry.path), previousFingerprints.map(entry => entry.path));
+    assert.deepEqual(currentFingerprints.filter((entry, i) => entry.fingerprint !== previousFingerprints[i].fingerprint)
+      .map(entry => entry.path), ["pnpm-workspace.yaml"]);
     assert.equal(currentFingerprints.some(({ path }) => path === "apps/web/tests/unit/localized-content.test.ts"), false);
     const identity = { optionalCapabilities, influencingFingerprints: currentFingerprints, targetLockfileFingerprint };
     const retainedIdentity = { optionalCapabilities, influencingFingerprints: priorFingerprints, targetLockfileFingerprint: retainedTargetLockfileFingerprint };
@@ -894,7 +933,9 @@ test("current preparation fingerprints and canonical admission protect exact bas
       assert.equal(policy.verifyAppTransitionVisualInputRecord({ ...retainedIdentity, influencingFingerprints }).ok, false);
     }
     assert.equal(syntheticPolicy.verifyAppTransitionVisualInputRecord(identity).ok, true);
-    assert.equal(syntheticPolicy.verifyAppTransitionVisualInputRecord({ ...identity, targetLockfileFingerprint: retainedTargetLockfileFingerprint }).ok, false);
+    for (const targetLockfileFingerprint of [previousTargetLockfileFingerprint, retainedTargetLockfileFingerprint]) {
+      assert.equal(syntheticPolicy.verifyAppTransitionVisualInputRecord({ ...identity, targetLockfileFingerprint }).ok, false);
+    }
     const baselines = await Promise.all(policy.appTransitionBaselinePaths.map(async (path, index) => ({
       path, content: await readFile(new URL(`../templates/portfolio/apps/web/tests/visual/home-visual.spec.ts-snapshots/app-transition-${subset & 2 ? "multilingual-" : ""}home-${index === 0 ? "desktop" : "mobile"}-chromium-linux.png`, import.meta.url)),
     })));
@@ -908,16 +949,20 @@ test("current preparation fingerprints and canonical admission protect exact bas
       baselines,
     };
     assert.equal(policy.selectAppTransitionVisuals({ ...retained, evidence: retainedEvidence }).ok, true);
-    const oldHealthEvidence = { ...retainedEvidence, targetLockfileFingerprint, influencingFingerprints: historicalHealthFingerprints };
+    const oldHealthEvidence = { ...retainedEvidence, targetLockfileFingerprint: previousTargetLockfileFingerprint, influencingFingerprints: historicalHealthFingerprints };
     assert.equal(policy.selectAppTransitionVisuals({ ...historicalHealth, evidence: oldHealthEvidence }).ok, true);
     assert.equal(policy.selectAppTransitionVisuals({ ...current, evidence: oldHealthEvidence }).issues?.[0]?.code,
       "PROFILE_TRANSITION_VISUAL_EVIDENCE_REQUIRED");
-    const priorNavigationEvidence = { ...retainedEvidence, targetLockfileFingerprint,
+    const priorNavigationEvidence = { ...retainedEvidence, targetLockfileFingerprint: previousTargetLockfileFingerprint,
       influencingFingerprints: priorNavigationFingerprints };
     assert.equal(policy.selectAppTransitionVisuals({ ...priorNavigation, evidence: priorNavigationEvidence }).ok, true);
-    const withPriorNavigationEvidence = policy.selectAppTransitionVisuals({ ...current, evidence: priorNavigationEvidence });
+    const withPriorNavigationEvidence = policy.selectAppTransitionVisuals({ ...priorTransport, evidence: priorNavigationEvidence });
     assert.equal(withPriorNavigationEvidence.ok, !(subset & 2));
     if (subset & 2) assert.equal(withPriorNavigationEvidence.issues?.[0]?.code, "PROFILE_TRANSITION_VISUAL_EVIDENCE_REQUIRED");
+    const priorTransportEvidence = { ...retainedEvidence, targetLockfileFingerprint: previousTargetLockfileFingerprint, influencingFingerprints: priorTransportFingerprints };
+    assert.equal(policy.selectAppTransitionVisuals({ ...priorTransport, evidence: priorTransportEvidence }).ok, true);
+    assert.equal(policy.selectAppTransitionVisuals({ ...current, evidence: priorTransportEvidence }).issues?.[0]?.code,
+      "PROFILE_TRANSITION_VISUAL_EVIDENCE_REQUIRED");
     const usingRetainedEvidence = policy.selectAppTransitionVisuals({ ...current, evidence: retainedEvidence });
     assert.equal(usingRetainedEvidence.issues?.[0]?.code, "PROFILE_TRANSITION_VISUAL_EVIDENCE_REQUIRED");
   }

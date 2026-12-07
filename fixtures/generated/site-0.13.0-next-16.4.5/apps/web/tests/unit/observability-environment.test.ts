@@ -129,17 +129,19 @@ it("restores valid delivery and contains provider failure without leaking config
   await report();
   expect(records).toEqual([]);
   Object.assign(runtime, provider);
-  requests.mockResolvedValue(new Response(null, { status: 403 }));
+  requests.mockResolvedValue(new Response(null, { status: 307, headers: { Location: "https://redirect.example.test/" } }));
   await report();
   expect(records).toHaveLength(2);
-  expect(records[1]).toMatchObject({ event_name: "observability.delivery.failed", environment: "staging" });
+  expect(records[1]).toMatchObject({ event_name: "observability.delivery.failed", environment: "staging", attributes: { reason: "provider-rejected" } });
   expect(requests).toHaveBeenCalledOnce();
-  expect(requests.mock.calls[0]?.[1]).toMatchObject({ redirect: "error", method: "POST" });
+  expect(requests.mock.calls[0]?.[1]).toMatchObject({ redirect: "manual", method: "POST" });
   expect(JSON.stringify(records)).not.toContain(provider.BETTER_STACK_SOURCE_TOKEN);
+  requests.mockClear();
   requests.mockResolvedValue(new Response(null, { status: 202 }));
   records.length = 0;
   await report();
   expect(records).toHaveLength(1);
+  expect(requests).toHaveBeenCalledOnce();
 });
 
 it("reconstructs browser diagnostics with authoritative labels through the actual route", async () => {
