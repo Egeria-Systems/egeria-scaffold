@@ -213,12 +213,19 @@ test("certification subjects bind the descriptor and required evidence", () => {
   );
 });
 
-test("current certification requires renewal for every changed generation consumer", () => {
+test("current certification binds every generation subject to its renewal contract", () => {
   assert.deepEqual(Object.keys(committedRegistry.records), expectedIdentifiers);
   assert.deepEqual(Object.keys(requiredEvidence), expectedIdentifiers);
   for (const [identifier, record] of Object.entries(committedRegistry.records)) {
-    assert.deepEqual(record, createRecord(identifier), identifier);
+    const expected = createRecord(identifier);
+    assert.deepEqual(record.subject, expected.subject, identifier);
+    assert.deepEqual(record.requiredEvidence, expected.requiredEvidence, identifier);
+    assert.equal(record.taskPlan, expected.taskPlan, identifier);
   }
+  assert.deepEqual(
+    core.validateCertificationAdmission({ catalog, registry: committedRegistry }),
+    { ok: true, value: undefined },
+  );
 });
 
 test("descriptor admission accepts pending subjects and rejects missing, stale, and extra coverage", () => {

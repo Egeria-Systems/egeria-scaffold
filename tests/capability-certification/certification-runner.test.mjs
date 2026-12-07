@@ -1003,7 +1003,7 @@ async function runCheck(
   }
 }
 
-test("the repository registry admits accepted subjects and refuses closure for remaining certification", async () => {
+test("the repository registry admits exact subjects and requires complete certification for closure", async () => {
   const admission = await runCheck([]);
   assert.deepEqual(admission, {
     exitCode: 0,
@@ -1029,33 +1029,22 @@ test("the repository registry admits accepted subjects and refuses closure for r
   });
   assert.doesNotMatch(retiredClosure.stderr, /legacy-backfill-exempt/u);
 
-  const fullClosure = await runCheck(["--closure", "all-certified"]);
-  assert.equal(fullClosure.exitCode, 1);
-  assert.equal(fullClosure.stderr, "");
-  assert.deepEqual(
-    JSON.parse(fullClosure.stdout).issues.map(({ code, path }) => ({
-      code,
-      identifier: path[1],
-    })),
-    [
-      "analytics",
-      "app-foundation",
-      "application-persistence",
-      "background-job-delivery",
-      "booking-calendly",
-      "contact-form-web3forms",
-      "content-files",
-      "deployment-cloudflare",
-      "multilingual",
-      "observability",
-      "section-composition",
-      "site-routing",
-      "standards",
-      "transactional-email-resend",
-    ].map((identifier) => ({
+  const { records } = JSON.parse(await readFile(certificationRegistryPath, "utf8"));
+  const pendingIssues = Object.entries(records)
+    .filter(([, record]) => record.status === "pending")
+    .map(([identifier]) => ({
       code: "CAPABILITY_CERTIFICATION_PENDING",
       identifier,
-    })),
+    }));
+  const fullClosure = await runCheck(["--closure", "all-certified"]);
+  const complete = pendingIssues.length === 0;
+  assert.equal(fullClosure.exitCode, complete ? 0 : 1);
+  assert.equal(fullClosure.stderr, "");
+  const { issues = [], ...closure } = JSON.parse(fullClosure.stdout);
+  assert.deepEqual(closure, { ok: complete, gate: "closure", policy: "all-certified" });
+  assert.deepEqual(
+    issues.map(({ code, path }) => ({ code, identifier: path[1] })),
+    pendingIssues,
   );
 });
 

@@ -2,7 +2,7 @@
 
 ## Current environment integration
 
-The [current environment generation](capability-model.md#current-environment-generation) owns the schema-2 source candidate and exact runtime/acceptance limits. Its current tuple and lifecycle definitions supersede only earlier executable generation/edge statements below under [ADR-0020](../adr/0020-application-environments.md#public-environment-generation-activation). Historical accepted decisions and evidence retain their original identities. This candidate is not complete or releasable; source integration, complete generated runtime/security admission, four exact visual approvals, hosted consumer reconciliation and fourteen separate certification renewals remain open.
+The [current environment generation](capability-model.md#current-environment-generation) owns the schema-2 source candidate and exact runtime/acceptance limits. Its current tuple and lifecycle definitions supersede only earlier executable generation/edge statements below under [ADR-0020](../adr/0020-application-environments.md#public-environment-generation-activation). Historical accepted decisions and evidence retain their original identities. This candidate needs source integration, complete generated runtime/security admission, four exact visual approvals and hosted consumer reconciliation before release. The [certification registry](../../certifications/capabilities.json) records current certification status.
 
 **Status:** Controlling architecture summary for the approved builder baseline and current app generation boundary
 
