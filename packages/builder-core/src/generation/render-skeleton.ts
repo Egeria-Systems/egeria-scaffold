@@ -90,6 +90,7 @@ export type SkeletonRenderingContext = Readonly<{
   retainDependencyPolicy?: RetainedDependencyPolicy;
   retainHealthDelivery?: true;
   retainObservabilityTransport?: true;
+  retainResendTransport?: true;
 }>;
 
 export type ApplicationEnvironmentRenderingContext = SkeletonRenderingContext;
@@ -543,6 +544,7 @@ export async function renderProjectTemplates(
   retainHealthDelivery?: true,
   retainDuplicateLocalizedNavigation?: true,
   retainObservabilityTransport?: true,
+  retainResendTransport?: true,
 ): Promise<ValidationResult<GeneratedFile[]>> {
   const selected = project.selectedCapabilities;
   const analytics = project.capabilitySettings.analytics;
@@ -571,6 +573,7 @@ export async function renderProjectTemplates(
     retainHealthDelivery,
     retainDuplicateLocalizedNavigation,
     retainObservabilityTransport,
+    retainResendTransport,
   );
   if (!templateCatalogResult.ok) {
     return templateCatalogResult;
@@ -741,7 +744,7 @@ export async function renderSkeleton(
     renderingContext.catalogSnapshot.backgroundJobDelivery === backgroundJobDeliveryVersions.current,
     renderingContext.retainSections, renderingContext.retainPublicContentRouting, renderingContext.retainPersistenceTarget,
     renderingContext.retainDependencyPolicy, renderingContext.retainHealthDelivery, renderingContext.retainDuplicateLocalizedNavigation,
-    renderingContext.retainObservabilityTransport);
+    renderingContext.retainObservabilityTransport, renderingContext.retainResendTransport);
   if (!templates.ok) return templates;
   const files = templates.value;
   {
