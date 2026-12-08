@@ -149,7 +149,8 @@ async function requestAcceptance(
   if (signal.aborted) throw unknownAcceptance();
   const response = await request("https://api.resend.com/emails", {
     method: "POST",
-    redirect: "error",
+    // Workers support manual redirects at this project's compatibility date.
+    redirect: "manual",
     signal,
     headers: {
       Authorization: `Bearer ${configuration.apiKey}`,

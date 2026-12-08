@@ -197,7 +197,7 @@ export function createJobHandlers(input: Readonly<{ definitions: typeof jobHandl
   const email = createResendTransactionalEmailSenderLayer({
     compiledTarget: () => parseApplicationEnvironment(input.compiledTarget), configuration: Effect.succeed(input.environment),
     request: async (url, init) => {
-      if (String(url) !== "https://api.resend.com/emails" || init?.method !== "POST" || init.redirect !== "error") throw new Error("SYNTHETIC_EXTERNAL_BLOCK");
+      if (String(url) !== "https://api.resend.com/emails" || init?.method !== "POST" || init.redirect !== "manual") throw new Error("SYNTHETIC_EXTERNAL_BLOCK");
       const headers = new Headers(init.headers);
       const key = headers.get("Idempotency-Key") ?? "";
       const body: unknown = JSON.parse(String(init.body));
@@ -540,7 +540,7 @@ export async function POST(request: Request) {
   // This exact interception runs inside workerd. It never delegates transport.
   // The host exercises these requests serially and every path restores fetch.
   globalThis.fetch = async (input, init) => {
-    if (input !== "https://api.resend.com/emails" || init?.method !== "POST" || init.redirect !== "error") throw new Error("SYNTHETIC_EXTERNAL_BLOCK");
+    if (input !== "https://api.resend.com/emails" || init?.method !== "POST" || init.redirect !== "manual") throw new Error("SYNTHETIC_EXTERNAL_BLOCK");
     attemptedCalls += 1;
     return Response.json({ id: "synthetic-acceptance" });
   };

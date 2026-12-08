@@ -58,7 +58,7 @@ describe("Resend transactional email sender", () => {
     expect(result).toEqual({ status: "accepted", messageReference });
     expect(Object.isFrozen(result)).toBe(true);
     expect(request).toHaveBeenCalledExactlyOnceWith("https://api.resend.com/emails", {
-      method: "POST", redirect: "error", signal: expect.any(AbortSignal),
+      method: "POST", redirect: "manual", signal: expect.any(AbortSignal),
       headers: {
         Authorization: `Bearer ${configuration.RESEND_API_KEY}`,
         "Content-Type": "application/json", "Idempotency-Key": message.idempotencyKey,
@@ -69,6 +69,19 @@ describe("Resend transactional email sender", () => {
       }),
     });
     expect(reportEvent).toHaveBeenCalledExactlyOnceWith({ outcome: "accepted" });
+  });
+
+  it("makes one no-follow request and keeps a redirect response unconfirmed", async () => {
+    const { program, request } = setup();
+    request.mockResolvedValueOnce(Response.json({ id: messageReference }, {
+      status: 307, headers: { Location: "https://unexpected-hop.example.test/" },
+    }));
+    expect(failure(await Effect.runPromiseExit(program()))).toMatchObject({
+      code: "transactional-email-acceptance-unknown",
+    });
+    expect(request).toHaveBeenCalledExactlyOnceWith("https://api.resend.com/emails", expect.objectContaining({
+      method: "POST", redirect: "manual",
+    }));
   });
 
   it("omits optional payload fields and ignores caller-supplied sender overrides", async () => {
