@@ -3002,10 +3002,30 @@ test("the Clarity workflow cannot deploy without its compiled checks, exact pred
   for (const step of [steps["Test controlled preview"], steps["Test protected Clarity journey"]]) {
     assert.match(step.run, /clarity-provider\.spec\.ts --project=chromium --workers=1 --retries=0/u);
   }
-  assert.match(steps["Deploy closed Worker"].run,
-    /clarity-staging\.mjs verify-closed[\s\S]+unset CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_DEPLOY_API_TOKEN[\s\S]+check:prepared-artifact verify staging[\s\S]+remote_main="\$\(git ls-remote --exit-code origin refs\/heads\/main\)"\s+test "\$remote_main" = "\$EXPECTED_REVISION"\$'\\t'refs\/heads\/main[\s\S]+opennextjs-cloudflare deploy --env staging --name integration-test-deploy[\s\S]+--x-provision=false --x-auto-create=false[\s\S]+clarity-staging\.mjs record/u);
-  assert.match(steps["Deploy closed Worker"].run,
+  const deploy = steps["Deploy closed Worker"].run;
+  assert.equal(protectedJob.defaults.run.shell, "bash");
+  assert.match(deploy,
+    /(?:^|\n)node scripts\/clarity-staging\.mjs verify-closed\n\(\s+unset CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_DEPLOY_API_TOKEN[\s\S]+check:prepared-artifact verify staging[\s\S]+remote_main="\$\(git ls-remote --exit-code origin refs\/heads\/main\)"\s+test "\$remote_main" = "\$EXPECTED_REVISION"\$'\\t'refs\/heads\/main[\s\S]+opennextjs-cloudflare deploy --env staging --name integration-test-deploy[\s\S]+--x-provision=false --x-auto-create=false[\s\S]+clarity-staging\.mjs record/u);
+  assert.match(deploy,
     /WRANGLER_DEPLOY_LOG="\$EVIDENCE_DIRECTORY\/wrangler-deploy\.log"\s+trap 'rm -f "\$DEPLOY_LOG" "\$WRANGLER_DEPLOY_LOG"' EXIT\s+if ! WRANGLER_LOG_PATH="\$WRANGLER_DEPLOY_LOG"/u);
+  const failedRead = [
+    "node() {",
+    '  [[ "$*" == "scripts/clarity-staging.mjs verify-closed" ]] || return 98',
+    '  printf "%s\\n" "worker-read"',
+    "  return 19",
+    "}",
+    "git() { return 97; }",
+    "pnpm() { return 96; }",
+    deploy,
+  ].join("\n");
+  await assert.rejects(execFileAsync("/bin/bash", ["-e", "-o", "pipefail", "-c", failedRead], {
+    env: { PATH: "/usr/bin:/bin" }, timeout: 5000,
+  }), error => {
+    assert.equal(error.code, 19);
+    assert.equal(error.stdout, "worker-read\n");
+    assert.equal(error.stderr, "");
+    return true;
+  });
   assert.equal(steps["Close protected Worker route"].if,
     "always() && (steps.open.outcome == 'success' || steps.open.outcome == 'failure' || steps.open.outcome == 'cancelled')");
   assert.equal(steps["Close protected Worker route"].env.CLARITY_ROUTE_OPEN_OUTCOME, "${{ steps.open.outcome }}");

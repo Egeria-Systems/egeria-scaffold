@@ -49,27 +49,36 @@ function action(page: Page, name: "decline" | "manage" | "save") {
   return page.locator(`[data-analytics-consent-action="${name}"]`);
 }
 
-async function preference(page: Page, site: string, project: string): Promise<Preference> {
-  const { source, now } = await page.evaluate(key => ({ source: window.localStorage.getItem(key), now: Date.now() }), storageKey);
-  if (source === null) return "absent";
-  const resolution = parseAnalyticsConsentRecord(
+function resolvePreference(source: string | null, now: number, site: string, project: string) {
+  return parseAnalyticsConsentRecord(
     source,
     [{ provider, purpose }],
     { collectionEnabled: true, applicationEnvironment: "staging", siteOrigin: site, destinations: [{ provider, destination: project }] },
     new Date(now),
   );
+}
+
+async function preference(page: Page, site: string, project: string): Promise<Preference> {
+  const { source, now } = await page.evaluate(key => ({ source: window.localStorage.getItem(key), now: Date.now() }), storageKey);
+  if (source === null) return "absent";
+  const resolution = resolvePreference(source, now, site, project);
   return resolution.status === "valid" ? resolution.record.purposes[0]?.decision ?? "invalid" : "invalid";
 }
 
-async function adStorageDenied(page: Page) {
-  return page.evaluate(() => {
-    const clarity = (window as Window & { clarity?: { q?: unknown[][] } }).clarity;
-    const commands = clarity?.q?.filter(command => command[0] === "consentv2");
-    return Boolean(commands && commands.length >= 2 && commands.every(command => {
+function readProviderConsent(page: Page, lane: Lane) {
+  return page.evaluate(({ key, includeTagQueue }) => {
+    const browser = window as Window & {
+      clarity?: { q?: unknown[][] };
+      __egeriaClarityAdvertisingDenied?: () => boolean;
+    };
+    const advertisingDenied = browser.__egeriaClarityAdvertisingDenied?.() === true;
+    const commands = includeTagQueue ? browser.clarity?.q?.filter(command => command[0] === "consentv2") : undefined;
+    const tagAdStorageDenied = Boolean(commands && commands.length >= 2 && commands.every(command => {
       const state = command[1] as { ad_Storage?: string } | undefined;
       return state?.ad_Storage === "denied";
     }) && (commands.at(-1)?.[1] as { analytics_Storage?: string })?.analytics_Storage === "granted");
-  });
+    return { advertisingDenied, tagAdStorageDenied, source: window.localStorage.getItem(key), now: Date.now() };
+  }, { key: storageKey, includeTagQueue: lane === "tag" });
 }
 
 async function observeAdvertisingConsent(page: Page, origin: URL) {
@@ -434,8 +443,7 @@ async function fulfillProvider(route: Route, lane: Lane, mode: Mode, origin: URL
   const data = request.postDataBuffer();
   const headers = lane === "collection" ? collectionRequestHeaders(data, request.headers(), origin.origin) :
     { Origin: origin.origin, "Accept-Encoding": "identity" };
-  const remaining = deadline - Date.now();
-  if (remaining <= 0) throw new Error("CLARITY_OBSERVATION_EXPIRED");
+  if (deadline <= Date.now()) throw new Error("CLARITY_OBSERVATION_EXPIRED");
   if (mode === "controlled") {
     if (lane === "tag") {
       await route.fulfill({ status: 200, contentType: "application/javascript", body: controlledTag });
@@ -446,6 +454,11 @@ async function fulfillProvider(route: Route, lane: Lane, mode: Mode, origin: URL
   }
   record("unconfirmed");
   console.log(lane === "tag" ? "Clarity provider tag request unconfirmed" : "Clarity provider collection request unconfirmed");
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    record("not-attempted");
+    throw new Error("CLARITY_OBSERVATION_EXPIRED");
+  }
   const response = await requestProviderOnce(request.url(), lane === "tag" ? "GET" : "POST", headers,
     lane === "collection" ? data : null, AbortSignal.timeout(Math.min(8000, remaining)));
   try {
@@ -477,7 +490,8 @@ async function fulfillProvider(route: Route, lane: Lane, mode: Mode, origin: URL
   }
 }
 
-async function verifyClarityJourney({ page, context, baseURL, openApplicationPage }: JourneyFixtures, futureAtCollection: boolean) {
+async function verifyClarityJourney({ page, context, baseURL, openApplicationPage }: JourneyFixtures,
+  invalidCollectionPreference?: "future-dated" | "expired-during-observation") {
   test.setTimeout(90_000);
   const { origin, site, project, mode, output } = requireInputs(baseURL);
   const attempts: Record<Phase, number> = { fresh: 0, denied: 0, granted: 0, withdrawing: 0, withdrawn: 0 };
@@ -513,24 +527,39 @@ async function verifyClarityJourney({ page, context, baseURL, openApplicationPag
 
   checkpoint();
   await observeAdvertisingConsent(page, origin);
-  if (futureAtCollection) {
+  if (invalidCollectionPreference) {
     expect(mode).toBe("controlled");
-    await page.addInitScript(({ collection, key }) => {
+    await page.addInitScript(({ collection, key, scenario, violationKey }) => {
+      const read = Storage.prototype.getItem;
       const send = window.fetch.bind(window);
+      let expireOnAdvertisingRead = false;
+      function shiftPreference(future: boolean) {
+        const raw = read.call(window.localStorage, key);
+        if (raw === null) throw new Error("SYNTHETIC_CONSENT_MISSING");
+        const record = JSON.parse(raw);
+        const duration = Date.parse(record.expiresAt) - Date.parse(record.decidedAt);
+        const decidedAt = future ? Date.now() + 60_000 : Date.now() - duration - 1_000;
+        window.localStorage.setItem(key, JSON.stringify({
+          ...record, decidedAt: new Date(decidedAt).toISOString(), expiresAt: new Date(decidedAt + duration).toISOString(),
+        }));
+      }
+      if (scenario === "expired-during-observation") {
+        Storage.prototype.getItem = function (name) {
+          if (expireOnAdvertisingRead && this === window.sessionStorage && name === violationKey) {
+            expireOnAdvertisingRead = false;
+            shiftPreference(false);
+          }
+          return read.call(this, name);
+        };
+      }
       window.fetch = (input, options) => {
         if (input === collection) {
-          const raw = window.localStorage.getItem(key);
-          if (raw === null) throw new Error("SYNTHETIC_CONSENT_MISSING");
-          const record = JSON.parse(raw);
-          const duration = Date.parse(record.expiresAt) - Date.parse(record.decidedAt);
-          const future = Date.now() + 60_000;
-          window.localStorage.setItem(key, JSON.stringify({
-            ...record, decidedAt: new Date(future).toISOString(), expiresAt: new Date(future + duration).toISOString(),
-          }));
+          if (scenario === "future-dated") shiftPreference(true);
+          else expireOnAdvertisingRead = true;
         }
         return send(input, options);
       };
-    }, { collection: collectionUrl, key: storageKey });
+    }, { collection: collectionUrl, key: storageKey, scenario: invalidCollectionPreference, violationKey: advertisingViolationKey });
   }
   page.on("framenavigated", frame => {
     if (frame === page.mainFrame() && phase === "withdrawing") phase = "withdrawn";
@@ -548,15 +577,19 @@ async function verifyClarityJourney({ page, context, baseURL, openApplicationPag
       }
       if (requested[lane]) return refuse(route, "budget");
       requested[lane] = true;
-      if (await preference(page, site, project) !== "granted" ||
-          !await advertisingConsentStayedDenied(page) ||
-          (lane === "tag" && !(adsDenied = await adStorageDenied(page))) ||
+      const snapshot = await readProviderConsent(page, lane);
+      const consent = resolvePreference(snapshot.source, snapshot.now, site, project);
+      if (consent.status !== "valid" || consent.record.purposes[0]?.decision !== "granted" ||
+          !snapshot.advertisingDenied ||
+          (lane === "tag" && !snapshot.tagAdStorageDenied) ||
           (lane === "collection" && (status.tag !== 200 || !adsDenied)) ||
           phase !== "granted") {
         refusedGrant++;
         return refuse(route, "consentOrWindow");
       }
-      status[lane] = await fulfillProvider(route, lane, mode, origin, deadline, (disposition) => {
+      if (lane === "tag") adsDenied = true;
+      const sendDeadline = Math.min(deadline, Date.parse(consent.record.expiresAt));
+      status[lane] = await fulfillProvider(route, lane, mode, origin, sendDeadline, (disposition) => {
         lanes[lane] = disposition;
         checkpoint();
       });
@@ -596,7 +629,7 @@ async function verifyClarityJourney({ page, context, baseURL, openApplicationPag
   phase = "granted";
   await action(page, "save").click();
   await expect(page.locator("#analytics-microsoft-clarity")).toHaveCount(1);
-  if (futureAtCollection) {
+  if (invalidCollectionPreference) {
     await expect.poll(() => refusals.consentOrWindow + Number(status.collection !== undefined), { timeout: observationMs }).toBe(1);
     expect(status.tag).toBe(200);
     expect(requested.collection).toBe(true);
@@ -640,9 +673,12 @@ async function verifyClarityJourney({ page, context, baseURL, openApplicationPag
 }
 
 test("Clarity transport and cookies follow the staged app's saved preference", ({ page, context, baseURL, openApplicationPage }) =>
-  verifyClarityJourney({ page, context, baseURL, openApplicationPage }, false));
+  verifyClarityJourney({ page, context, baseURL, openApplicationPage }));
 
 if (process.env.CLARITY_STAGING_MODE === "controlled") {
   test("a future-dated saved Clarity grant refuses collection through the browser route", ({ page, context, baseURL, openApplicationPage }) =>
-    verifyClarityJourney({ page, context, baseURL, openApplicationPage }, true));
+    verifyClarityJourney({ page, context, baseURL, openApplicationPage }, "future-dated"));
+
+  test("a saved Clarity grant that expires during advertising observation refuses collection", ({ page, context, baseURL, openApplicationPage }) =>
+    verifyClarityJourney({ page, context, baseURL, openApplicationPage }, "expired-during-observation"));
 }

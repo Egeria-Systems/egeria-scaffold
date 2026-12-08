@@ -1,0 +1,65 @@
+name: Application persistence staging baseline
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_revision:
+        description: Exact reviewed main revision approved for baseline provisioning
+        required: true
+        type: string
+      authority_sha256:
+        description: Digest of the approved isolated Worker baseline authority
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stateful-d1-validation-staging
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  bootstrap:
+    if: github.repository == 'Egeria-Systems/egeria-scaffold' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: stateful-d1-validation-staging
+    env:
+      EXPECTED_REVISION: ${{ inputs.expected_revision }}
+    steps:
+      - name: Check out the approved revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up pinned Node.js
+        uses: pnpm/setup@fbda4c85fc2e1e08721cd8763afea8f48d60f024
+        with:
+          version: 11.28.1
+          runtime: node@22.23.2
+          cache: false
+          install: false
+
+      - name: Verify the checked out revision
+        run: node scripts/verify-approved-revision.mjs
+
+      - name: Create the closed Worker and activate its inert version
+        env:
+          D1_BASELINE_AUTHORITY_SHA256: ${{ inputs.authority_sha256 }}
+          D1_STAGING_ACCOUNT_ID: ${{ secrets.D1_STAGING_ACCOUNT_ID }}
+          D1_STAGING_ORIGIN: ${{ secrets.D1_STAGING_ORIGIN }}
+          D1_WORKER_TOKEN: ${{ secrets.D1_WORKER_TOKEN }}
+        run: node scripts/application-persistence-staging-baseline.mjs bootstrap
+
+      - name: Retain sanitized baseline receipts
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: application-persistence-staging-baseline
+          path: ${{ runner.temp }}/d1-staging-baseline/receipts/*.json
+          if-no-files-found: ignore
+          retention-days: 7
