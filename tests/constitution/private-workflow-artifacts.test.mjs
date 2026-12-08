@@ -34,6 +34,7 @@ const trackedAcceptedArtifacts = Object.freeze([
   "docs/implementation-evidence/2026-09-15-observability-app-certification-receipt.md",
   "docs/implementation-evidence/2026-09-23-web3forms-certification-receipt.md",
   "docs/implementation-evidence/2026-12-07-content-files-certification-receipt.md",
+  "docs/implementation-evidence/2026-12-08-section-composition-certification-receipt.md",
   "docs/implementation-evidence/persistence-standards-certification-receipt.md",
   "docs/implementation-evidence/retired-recipe-visuals/app-0.2.1/apps/web/tests/visual/home-visual.spec.ts-snapshots/home-desktop-chromium-linux.png",
   "docs/implementation-evidence/retired-recipe-visuals/app-0.2.1/apps/web/tests/visual/home-visual.spec.ts-snapshots/home-mobile-chromium-linux.png",
