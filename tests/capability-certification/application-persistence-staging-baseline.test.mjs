@@ -36,8 +36,9 @@ const workerReference = { dispatch_namespace_outbounds: [], domains: [], durable
 const closedFlags = { enabled: false, previews_enabled: false };
 const versionModule = { name: "worker.mjs", content_type: "application/javascript+module", content_base64: moduleBytes.toString("base64") };
 const createdOn = "2026-12-08T03:05:00.000Z";
-const body = (result, info) => Response.json({
-  success: true, errors: [], result, ...(info === undefined ? {} : { result_info: info }),
+const omittedErrors = Symbol("omitted errors member");
+const body = (result, info, errors = []) => Response.json({
+  success: true, ...(errors === omittedErrors ? {} : { errors }), result, ...(info === undefined ? {} : { result_info: info }),
 });
 const pagination = count => ({ page: 1, per_page: 100, count, total_count: count, total_pages: count === 0 ? 0 : 1 });
 const metadata = deployed => ({
@@ -87,6 +88,12 @@ function simulatedProvider(options = {}) {
   let mainChecks = 0;
   let metadataCreated = false;
   let activated = false;
+  const metadataBody = (result, info) => body(result, info, options.metadataErrors);
+  const metadataPagination = count => {
+    const info = pagination(count);
+    if (options.omitMetadataTotalPages) delete info.total_pages;
+    return info;
+  };
   const adapters = {
     async verifyMain() {
       mainChecks++;
@@ -124,29 +131,37 @@ function simulatedProvider(options = {}) {
         if (options.loseResponse === posts.length) throw Error("unconfirmed response " + token);
         if (path === inventory) {
           metadataCreated = true;
-          return body({ ...metadata(false), ...(options.createEvidence ?? {}) });
+          return metadataBody({ ...metadata(false), ...(options.createEvidence ?? {}) });
         }
         assert(metadataCreated);
         assert.equal(path, immutable + "/versions?deploy=true");
         activated = true;
-        return body({ id: versionId });
+        return metadataBody({ id: options.publishedVersionId ?? versionId });
       }
       assert.equal(method, "GET");
-      if (path === "/workers/subdomain") return body({ subdomain: options.accountSubdomain ?? "isolated-test" });
+      if (path === "/workers/subdomain") return body({ subdomain: options.accountSubdomain ?? "isolated-test" }, undefined, options.accountErrors);
       if (path === inventory + listPage) {
-        const workers = options.collision ? [{ id: workerId, name: workerName }] : [];
-        return body(workers, options.partialInventory ? { ...pagination(0), total_pages: 2 } : pagination(workers.length));
+        const workers = options.inventory ?? (options.collision ? [{ id: workerId, name: workerName }] : []);
+        const pageInfo = options.inventoryPageInfo ??
+          (options.partialInventory ? { ...pagination(0), total_pages: 2 } : metadataPagination(workers.length));
+        return metadataBody(workers, pageInfo);
       }
       if (path === immutable + "/versions" + listPage) {
         const existing = options.existingVersion ? [{ id: versionId }] : [];
-        return body(existing, pagination(existing.length));
+        const pageInfo = options.omitVersionPageInfo ? undefined : options.versionPageInfo ?? metadataPagination(existing.length);
+        return metadataBody(existing, pageInfo);
       }
       if (path === immutable) {
         assert(metadataCreated);
-        return body({ ...metadata(activated), ...(activated ? options.activeMetadata : options.preActivateMetadata) });
+        return metadataBody({ ...metadata(activated), ...(activated ? options.activeMetadata : options.preActivateMetadata) });
       }
-      if (path === immutable + "/versions/" + versionId + "?include=modules") return body({ ...version, ...(options.versionEvidence ?? {}) });
-      if (path === script + "/deployments" + listPage) return body({ deployments: [{ ...deployment, ...(options.deploymentEvidence ?? {}) }] }, pagination(1));
+      if (path === immutable + "/versions/" + versionId + "?include=modules") {
+        return metadataBody({ ...version, ...(options.versionEvidence ?? {}) });
+      }
+      if (path === script + "/deployments" + listPage) {
+        return body({ deployments: [{ ...deployment, ...(options.deploymentEvidence ?? {}) }] }, pagination(1),
+          options.legacyDeploymentErrors);
+      }
       if (path === script + "/subdomain") return body({ ...closedFlags, ...(options.routeEvidence ?? {}) });
       if (path === script + "/secrets") return body(options.secrets ?? [], options.secretInfo);
       if (path === script + "/schedules") return body({ schedules: options.schedules ?? [] }, options.scheduleInfo);
@@ -247,6 +262,120 @@ test("keeps a lost response unresolved and never retries either write", async ()
     const expected = stage === 1 ? ["metadata-intent"] : ["metadata-intent", "metadata-created", "version-intent"];
     assert.deepEqual(receipts.map(value => value.name), expected);
   }
+});
+
+test("limits the Worker metadata response compatibility to complete verified operations", async context => {
+  const { bootstrapD1Baseline } = await import(owner);
+  const observedMetadataShape = {
+    metadataErrors: null,
+    omitMetadataTotalPages: true,
+    inventory: [{ id: "e".repeat(32), name: "synthetic-existing-worker" }],
+  };
+  await context.test("combined metadata envelope and complete pagination", async () => {
+    const { adapters, posts, receipts } = simulatedProvider(observedMetadataShape);
+    const result = await bootstrapD1Baseline(input, adapters);
+    assert.equal(result.workerFingerprint, hash(workerId));
+    assert.equal(result.versionFingerprint, hash(versionId));
+    assert.deepEqual(posts.map(post => post.path), [inventory, immutable + "/versions?deploy=true"]);
+    assert.equal(receipts.at(-1).name, "baseline-ready");
+  });
+  await context.test("non-null non-array errors refuse inventory before writes", async () => {
+    const { adapters, posts, receipts } = simulatedProvider({ ...observedMetadataShape, metadataErrors: {} });
+    await assert.rejects(bootstrapD1Baseline(input, adapters), { code: "D1_BASELINE_WORKER_ABSENCE_UNCONFIRMED" });
+    assert.deepEqual(posts, []);
+    assert.equal(receipts.at(-1).evidence.providerWriteAttempted, false);
+  });
+  await context.test("an unexpected inventory pagination member refuses metadata creation", async () => {
+    const { adapters, posts, receipts } = simulatedProvider({
+      ...observedMetadataShape, inventoryPageInfo: { page: 1, count: 1, total_count: 1, per_page: 100, cursor: "synthetic" },
+    });
+    await assert.rejects(bootstrapD1Baseline(input, adapters), { code: "D1_BASELINE_WORKER_ABSENCE_UNCONFIRMED" });
+    assert.deepEqual(posts, []);
+    assert.equal(receipts.at(-1).evidence.providerWriteAttempted, false);
+  });
+  await context.test("legacy account subdomain response still rejects null errors", async () => {
+    const { adapters, posts, receipts } = simulatedProvider({ ...observedMetadataShape, accountErrors: null });
+    await assert.rejects(bootstrapD1Baseline(input, adapters), { code: "D1_BASELINE_WORKER_ABSENCE_UNCONFIRMED" });
+    assert.deepEqual(posts, []);
+    assert.equal(receipts.at(-1).evidence.providerWriteAttempted, false);
+  });
+  await context.test("an incomplete page still refuses activation", async () => {
+    const { adapters, posts, receipts } = simulatedProvider({
+      ...observedMetadataShape, versionPageInfo: { page: 1, count: 0, total_count: 0 },
+    });
+    await assert.rejects(bootstrapD1Baseline(input, adapters), { code: "D1_BASELINE_WORKER_METADATA_UNCONFIRMED" });
+    assert.deepEqual(posts.map(post => post.path), [inventory]);
+    assert.equal(receipts.at(-1).name, "version-refused");
+    assert.equal(receipts.at(-1).evidence.providerWriteAttempted, false);
+  });
+  await context.test("literal null errors require explicit pagination at the version read", async () => {
+    const { adapters, posts, receipts } = simulatedProvider({ ...observedMetadataShape, omitVersionPageInfo: true });
+    await assert.rejects(bootstrapD1Baseline(input, adapters), { code: "D1_BASELINE_WORKER_METADATA_UNCONFIRMED" });
+    assert.deepEqual(posts.map(post => post.path), [inventory]);
+    assert.equal(receipts.at(-1).name, "version-refused");
+    assert.equal(receipts.at(-1).evidence.providerWriteAttempted, false);
+  });
+  await context.test("an otherwise complete empty versions page with unknown pagination refuses activation", async () => {
+    const { adapters, posts, receipts } = simulatedProvider({
+      ...observedMetadataShape, versionPageInfo: { page: 1, count: 0, total_count: 0, per_page: 100, cursor: "synthetic" },
+    });
+    await assert.rejects(bootstrapD1Baseline(input, adapters), { code: "D1_BASELINE_WORKER_METADATA_UNCONFIRMED" });
+    assert.deepEqual(posts.map(post => post.path), [inventory]);
+    assert.equal(receipts.at(-1).name, "version-refused");
+    assert.equal(receipts.at(-1).evidence.providerWriteAttempted, false);
+  });
+  await context.test("legacy empty versions can still omit pagination", async () => {
+    for (const metadataErrors of [[], omittedErrors]) {
+      const { adapters, posts, receipts } = simulatedProvider({ omitVersionPageInfo: true, metadataErrors });
+      await bootstrapD1Baseline(input, adapters);
+      assert.deepEqual(posts.map(post => post.path), [inventory, immutable + "/versions?deploy=true"]);
+      assert.equal(receipts.at(-1).name, "baseline-ready");
+    }
+  });
+  await context.test("legacy deployment response still rejects null errors", async () => {
+    const { adapters, posts, receipts } = simulatedProvider({ ...observedMetadataShape, legacyDeploymentErrors: null });
+    await assert.rejects(bootstrapD1Baseline(input, adapters), { code: "D1_BASELINE_DEPLOYMENT_UNCONFIRMED" });
+    assert.deepEqual(posts.map(post => post.path), [inventory, immutable + "/versions?deploy=true"]);
+    assert.equal(receipts.at(-1).name, "version-created");
+  });
+});
+
+test("refuses JSON arrays as immutable provider identities before dependent work", async context => {
+  const { bootstrapD1Baseline } = await import(owner);
+  await context.test("inventory fails before metadata creation", async () => {
+    const { adapters, posts, receipts } = simulatedProvider({
+      inventory: [
+        { id: [workerId], name: "synthetic-other-a" },
+        { id: [workerId], name: "synthetic-other-b" },
+      ],
+    });
+    await assert.rejects(bootstrapD1Baseline(input, adapters), { code: "D1_BASELINE_WORKER_ABSENCE_UNCONFIRMED" });
+    assert.deepEqual(posts, []);
+    assert.deepEqual(receipts.map(receipt => receipt.name), ["metadata-intent", "metadata-refused"]);
+    assert.equal(receipts.at(-1).evidence.providerWriteAttempted, false);
+  });
+  await context.test("create reply retains only unresolved metadata intent", async () => {
+    const { adapters, posts, receipts } = simulatedProvider({ createEvidence: { id: [workerId] } });
+    await assert.rejects(bootstrapD1Baseline(input, adapters), { code: "D1_BASELINE_METADATA_CREATE_UNCONFIRMED" });
+    assert.deepEqual(posts.map(post => post.path), [inventory]);
+    assert.deepEqual(receipts.map(receipt => receipt.name), ["metadata-intent"]);
+  });
+  await context.test("version reply retains only unresolved version intent", async () => {
+    const { adapters, posts, receipts } = simulatedProvider({ publishedVersionId: [versionId] });
+    await assert.rejects(bootstrapD1Baseline(input, adapters), { code: "D1_BASELINE_VERSION_CREATE_UNCONFIRMED" });
+    assert.deepEqual(posts.map(post => post.path), [inventory, immutable + "/versions?deploy=true"]);
+    assert.deepEqual(receipts.map(receipt => receipt.name), ["metadata-intent", "metadata-created", "version-intent"]);
+  });
+  await context.test("deployment reply fails before ingress reads", async () => {
+    const { adapters, trace, posts, receipts } = simulatedProvider({ deploymentEvidence: { id: [deploymentId] } });
+    await assert.rejects(bootstrapD1Baseline(input, adapters), { code: "D1_BASELINE_DEPLOYMENT_UNCONFIRMED" });
+    assert.deepEqual(posts.map(post => post.path), [inventory, immutable + "/versions?deploy=true"]);
+    const deploymentRead = "GET " + script + "/deployments" + listPage;
+    assert.equal(trace.indexOf(deploymentRead), trace.length - 1);
+    assert.deepEqual(receipts.map(receipt => receipt.name), [
+      "metadata-intent", "metadata-created", "version-intent", "version-created",
+    ]);
+  });
 });
 
 test("emits no ready receipt for unsafe or ambiguous create, deployment, module or ingress evidence", async context => {

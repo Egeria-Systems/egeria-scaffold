@@ -31,6 +31,8 @@ const tokenPattern = /^[a-zA-Z0-9_-]{10,4096}$/u;
 const closedFlags = { enabled: false, previews_enabled: false };
 const emptyReferences = { dispatch_namespace_outbounds: [], domains: [], durable_objects: [], queues: [], workers: [] };
 const emptyArray = value => Array.isArray(value) && value.length === 0;
+const isResourceId = value => typeof value === "string" && identityPattern.test(value);
+const isWorkerUuid = value => typeof value === "string" && uuidPattern.test(value);
 
 function requireBaseline(condition, reason) {
   if (!condition) {
@@ -40,7 +42,7 @@ function requireBaseline(condition, reason) {
 }
 
 function requireAuthority({ accountId, origin, revision, runId, token, authoritySha256 }) {
-  requireBaseline(identityPattern.test(accountId) && originPattern.test(origin) && revisionPattern.test(revision) &&
+  requireBaseline(isResourceId(accountId) && originPattern.test(origin) && revisionPattern.test(revision) &&
     runIdPattern.test(runId) && typeof token === "string" && tokenPattern.test(token) && digestPattern.test(authoritySha256), "AUTHORITY_INVALID");
   const fields = [1, revision, workerName, accountId, workerName, origin, compatibilityDate, moduleSha256];
   requireBaseline(sha256(JSON.stringify(fields)) === authoritySha256, "AUTHORITY_INVALID");
@@ -80,18 +82,25 @@ function createWorkerControl({ request }, { accountId, token }) {
         ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     }, reason, collection);
-    requireBaseline(envelope?.success === true && (envelope.errors === undefined || emptyArray(envelope.errors)) &&
-      envelope.result !== undefined, reason);
+    const metadataRequest = path === workerInventory || path.startsWith(workerInventory + "/") ||
+      path.startsWith(workerInventory + "?");
+    const errors = envelope?.errors;
+    const noErrors = errors === undefined || emptyArray(errors) || (metadataRequest && errors === null);
+    requireBaseline(envelope?.success === true && noErrors && envelope.result !== undefined, reason);
     return envelope;
   };
 }
 
-function completeList(values, info) {
-  return Array.isArray(values) && values.length < inventoryLimit && (info === undefined ||
-    (info?.page === 1 && info.count === values.length && info.total_count === values.length &&
-      (info.total_pages === 1 || (values.length === 0 && info.total_pages === 0)) &&
-      (info.per_page === undefined || (Number.isInteger(info.per_page) && info.per_page > values.length &&
-        info.per_page <= inventoryLimit))));
+function completeList(values, info, { allowOmittedTotalPages = false } = {}) {
+  if (!Array.isArray(values) || values.length >= inventoryLimit) return false;
+  if (info === undefined) return true;
+  const pageCapacity = info?.per_page;
+  const validCapacity = Number.isInteger(pageCapacity) && pageCapacity > values.length && pageCapacity <= inventoryLimit;
+  const knownOmission = allowOmittedTotalPages && info?.total_pages === undefined && validCapacity &&
+    Object.keys(info).every(key => ["page", "count", "total_count", "per_page"].includes(key));
+  return info?.page === 1 && info.count === values.length && info.total_count === values.length &&
+    (info.total_pages === 1 || (values.length === 0 && info.total_pages === 0) || knownOmission) &&
+    (pageCapacity === undefined || validCapacity);
 }
 
 async function verifyWorkerAbsence(api, origin) {
@@ -99,15 +108,15 @@ async function verifyWorkerAbsence(api, origin) {
   const { result: account } = await api("/workers/subdomain", reason);
   requireBaseline(origin === "https://" + workerName + "." + account?.subdomain + ".workers.dev", reason);
   const { result: workers, result_info: info } = await api(workerInventory + listPage, reason, { collection: true });
-  requireBaseline(info !== undefined && completeList(workers, info) &&
+  requireBaseline(info !== undefined && completeList(workers, info, { allowOmittedTotalPages: true }) &&
     workers.every(worker => typeof worker?.name === "string" && worker.name.trim() === worker.name &&
-      worker.name.length > 0 && worker.name !== workerName && identityPattern.test(worker.id)) &&
+      worker.name.length > 0 && worker.name !== workerName && isResourceId(worker.id)) &&
     new Set(workers.map(worker => worker.name)).size === workers.length &&
     new Set(workers.map(worker => worker.id)).size === workers.length, reason);
 }
 
 function verifyWorkerMetadata(metadata, workerId, origin, deployed, reason) {
-  requireBaseline(identityPattern.test(workerId) && metadata?.id === workerId && metadata.name === workerName &&
+  requireBaseline(isResourceId(workerId) && metadata?.id === workerId && metadata.name === workerName &&
     metadata.subdomain?.enabled === false && metadata.subdomain.previews_enabled === false &&
     (metadata.subdomain.url === undefined || metadata.subdomain.url === origin) &&
     metadata.logpush === false && emptyArray(metadata.tail_consumers) &&
@@ -133,7 +142,7 @@ async function readExactDeployment(api, versionId) {
   const deployments = result?.deployments;
   requireBaseline(completeList(deployments, info) && deployments.length === 1, reason);
   const [active] = deployments;
-  requireBaseline(uuidPattern.test(active?.id) && active.strategy === "percentage" &&
+  requireBaseline(isWorkerUuid(active?.id) && active.strategy === "percentage" &&
     Number.isFinite(Date.parse(active.created_on)) &&
     isDeepStrictEqual(active.versions, [{ version_id: versionId, percentage: 100 }]), reason);
   return active.id;
@@ -203,8 +212,9 @@ export async function bootstrapD1Baseline(input, adapters) {
   const versionTag = "d1-baseline-" + authoritySha256;
   const published = await runProviderWrite("version", authoritySha256, adapters, async () => {
     const reason = "WORKER_METADATA_UNCONFIRMED";
-    const { result: versions, result_info: info } = await api(immutableWorker + "/versions" + listPage, reason, { collection: true });
-    requireBaseline(completeList(versions, info) && versions.length === 0, reason);
+    const { result: versions, result_info: info, errors } = await api(immutableWorker + "/versions" + listPage, reason, { collection: true });
+    requireBaseline((errors !== null || info !== undefined) &&
+      completeList(versions, info, { allowOmittedTotalPages: true }) && versions.length === 0, reason);
     const { result: metadata } = await api(immutableWorker, reason);
     verifyWorkerMetadata(metadata, workerId, origin, false, reason);
   }, () => api(immutableWorker + "/versions?deploy=true", "VERSION_CREATE_UNCONFIRMED", {
@@ -214,7 +224,7 @@ export async function bootstrapD1Baseline(input, adapters) {
     },
   }));
   const versionId = published.result?.id;
-  requireBaseline(uuidPattern.test(versionId), "VERSION_CREATE_UNCONFIRMED");
+  requireBaseline(isWorkerUuid(versionId), "VERSION_CREATE_UNCONFIRMED");
   const versionFingerprint = sha256(versionId);
   await record("version-created", { authoritySha256, workerFingerprint, versionFingerprint, moduleSha256 });
 
