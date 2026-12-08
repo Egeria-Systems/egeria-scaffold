@@ -28,6 +28,7 @@ const api = "https://api.cloudflare.com/client/v4/accounts/" + accountId;
 const inventory = "/workers/workers";
 const immutable = inventory + "/" + workerId;
 const script = "/workers/scripts/" + workerName;
+const scriptVersionPath = script + "/versions/" + versionId;
 const listPage = "?page=1&per_page=100";
 const github = "https://api.github.com/repos/Egeria-Systems/egeria-scaffold/actions/workflows/application-persistence-baseline.yml/runs" +
   "?event=workflow_dispatch&head_sha=" + revision + "&per_page=2";
@@ -162,6 +163,11 @@ function simulatedProvider(options = {}) {
       if (path === immutable + "/versions/" + versionId + "?include=modules") {
         if (options.versionResponse) return options.versionResponse();
         return metadataBody({ ...version, ...(options.versionEvidence ?? {}) });
+      }
+      if (path === scriptVersionPath) {
+        if (options.scriptVersionResponse) return options.scriptVersionResponse();
+        assert.notEqual(options.scriptVersionEvidence, undefined);
+        return body(options.scriptVersionEvidence);
       }
       if (path === script + "/deployments" + listPage) {
         const evidence = options.deploymentReadEvidence?.[deploymentReads++] ?? options.deploymentEvidence;
@@ -704,6 +710,101 @@ test("published readback cannot verify closure on contradictory custom-domain to
   assert.equal(result.independentIngressCheckRequired, true);
   assert.equal(result.failure, "D1_BASELINE_INGRESS_UNCONFIRMED");
   assert.deepEqual(posts, []);
+});
+
+test("published readback accepts a present empty environment mirror for omitted version bindings", async () => {
+  const { inspectPublishedD1Baseline } = await import(owner);
+  const { adapters, trace, posts } = simulatedProvider({
+    parked: true, versionEvidence: { ...retainedTag, bindings: undefined, env: {} },
+  });
+  const result = await inspectPublishedD1Baseline(readbackInput(), adapters);
+  assert.equal(result.controlPlaneVerified, true);
+  assert.equal(result.independentIngressCheckRequired, true);
+  assert.equal(result.versionReadback.bindingCount, "absent");
+  assert.equal(result.versionReadback.environmentShape, "empty");
+  assert.equal(result.versionReadback.bindingProof, "version-environment");
+  assert(!trace.includes("GET " + scriptVersionPath));
+  assert.deepEqual(posts, []);
+});
+
+test("published readback requires positive version-bound proof when both binding fields are absent", async (context) => {
+  const { inspectPublishedD1Baseline } = await import(owner);
+  const otherVersion = "00000000-0000-4000-8000-000000000099";
+  const privateField = "private-synthetic-binding";
+  for (const [label, scriptVersionEvidence, expected, expectedIdentity, expectedCount] of [
+    ["explicit zero", { id: versionId, resources: { bindings: [] } }, true, "expected", 0],
+    ["wrong version", { id: otherVersion, resources: { bindings: [] } }, false, "different", 0],
+    ["missing list", { id: versionId, resources: {} }, false, "expected", "absent"],
+    ["malformed list", { id: versionId, resources: { bindings: {} } }, false, "expected", "invalid"],
+    ["nonempty list", { id: versionId, resources: { bindings: [{ name: privateField, type: "plain_text" }] } }, false, "expected", 1],
+  ]) {
+    await context.test(label, async () => {
+      const { adapters, trace, posts } = simulatedProvider({
+        parked: true, versionEvidence: { ...retainedTag, bindings: undefined, env: undefined }, scriptVersionEvidence,
+      });
+      const result = await inspectPublishedD1Baseline(readbackInput(), adapters);
+      const lookup = "GET " + scriptVersionPath;
+      const immutableCall = "GET " + immutable + "/versions/" + versionId + "?include=modules";
+      const active = "GET " + script + "/deployments" + listPage;
+      assert.equal(trace.filter(request => request === lookup).length, 1);
+      assert.equal(trace.indexOf(lookup), trace.indexOf(immutableCall) + 1);
+      assert.equal(result.controlPlaneVerified, expected);
+      assert.equal(result.independentIngressCheckRequired, true);
+      assert.equal(result.versionReadback.environmentShape, "absent");
+      assert.equal(result.versionReadback.scriptVersionBindings.identity, expectedIdentity);
+      assert.equal(result.versionReadback.scriptVersionBindings.bindingCount, expectedCount);
+      assert(!JSON.stringify(result).includes(privateField));
+      assert(!JSON.stringify(result).includes(otherVersion));
+      assert.deepEqual(posts, []);
+      if (expected) {
+        assert.equal(result.versionReadback.bindingProof, "script-version-bindings");
+        assert(trace.lastIndexOf(active) > trace.indexOf(lookup));
+      } else {
+        assert.equal(result.failure, "D1_BASELINE_VERSION_UNCONFIRMED");
+        assert(!trace.includes("GET " + script + "/subdomain"));
+      }
+    });
+  }
+});
+
+test("a refused Script Version envelope cannot prove zero bindings", async () => {
+  const { inspectPublishedD1Baseline } = await import(owner);
+  const privateMessage = "synthetic provider detail";
+  const { adapters, trace, posts } = simulatedProvider({
+    parked: true, versionEvidence: { ...retainedTag, bindings: undefined, env: undefined },
+    scriptVersionResponse: () => Response.json({
+      success: false, errors: [{ message: privateMessage }], result: { id: versionId, resources: { bindings: [] } },
+    }),
+  });
+  const result = await inspectPublishedD1Baseline(readbackInput(), adapters);
+  assert.equal(result.controlPlaneVerified, false);
+  assert.equal(result.failure, "D1_BASELINE_VERSION_UNCONFIRMED");
+  assert.deepEqual(result.versionReadback.scriptVersionBindings, {
+    outcome: "envelope-refused", status: 200, success: false, errors: "nonempty",
+  });
+  assert(!JSON.stringify(result).includes(privateMessage));
+  assert(!trace.includes("GET " + script + "/subdomain"));
+  assert.deepEqual(posts, []);
+});
+
+test("published readback refuses conflicting or invalid binding records before fallback", async () => {
+  const { inspectPublishedD1Baseline } = await import(owner);
+  for (const versionEvidence of [
+    { bindings: null, env: {} },
+    { bindings: [{}], env: {} },
+    { bindings: undefined, env: { synthetic: {} } },
+    { bindings: undefined, env: null },
+    { bindings: undefined, env: undefined, main_module: "other.mjs" },
+  ]) {
+    const { adapters, trace, posts } = simulatedProvider({
+      parked: true, versionEvidence: { ...retainedTag, ...versionEvidence },
+    });
+    const result = await inspectPublishedD1Baseline(readbackInput(), adapters);
+    assert.equal(result.controlPlaneVerified, false);
+    assert.equal(result.failure, "D1_BASELINE_VERSION_UNCONFIRMED");
+    assert(!trace.includes("GET " + scriptVersionPath));
+    assert.deepEqual(posts, []);
+  }
 });
 
 test("published readback rejects a bootstrap tag on an otherwise exact parked version", async () => {

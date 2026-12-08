@@ -209,6 +209,11 @@ function baselineVersionChecks(version, versionId, tag) {
   };
 }
 
+function summarizeBindingCount(bindings) {
+  if (Array.isArray(bindings)) return bindings.length;
+  return bindings === undefined ? "absent" : "invalid";
+}
+
 function summarizeVersion(observation, version, checks) {
   const module = Array.isArray(version?.modules) ? version.modules[0] : undefined;
   const bytes = typeof module?.content_base64 === "string" ? Buffer.from(module.content_base64, "base64") : undefined;
@@ -219,11 +224,31 @@ function summarizeVersion(observation, version, checks) {
     moduleName: module?.name === moduleName ? "expected" : "different",
     moduleType: module?.content_type === inertModule.content_type ? "expected" : "different",
     moduleExtraFieldCount: Object.keys(module ?? {}).filter((field) => !Object.hasOwn(inertModule, field)).length,
-    bindingCount: Array.isArray(version?.bindings) ? version.bindings.length : version?.bindings === undefined ? "absent" : "invalid",
+    bindingCount: summarizeBindingCount(version?.bindings),
+    environmentShape: version?.env === undefined ? "absent" : checks.environment ? "empty" : "invalid-or-nonempty",
   });
 }
 
-async function verifyActiveBaseline(api, request, { workerId, versionId, origin, versionTag }, observation) {
+async function verifyOmittedVersionBindings(api, version, versionId, observation) {
+  if (isDeepStrictEqual(version.env, {})) {
+    observation.bindingProof = "version-environment";
+    return;
+  }
+
+  const detail = { outcome: "not-read" };
+  observation.scriptVersionBindings = detail;
+  const { result } = await api(script + "/versions/" + versionId, "VERSION_UNCONFIRMED", { observation: detail });
+  const identityMatches = result?.id === versionId;
+  const bindings = result?.resources?.bindings;
+  detail.identity = identityMatches ? "expected" : "different";
+  detail.bindingCount = summarizeBindingCount(bindings);
+  requireBaseline(identityMatches && emptyArray(bindings), "VERSION_UNCONFIRMED");
+  observation.bindingProof = "script-version-bindings";
+}
+
+async function verifyActiveBaseline(api, request, {
+  workerId, versionId, origin, versionTag, usePublishedBindingProof = false,
+}, observation) {
   const immutableWorker = workerInventory + "/" + workerId;
   const deploymentId = await readExactDeployment(api, versionId);
   const { result: metadata } = await api(immutableWorker, "WORKER_METADATA_UNCONFIRMED");
@@ -232,7 +257,13 @@ async function verifyActiveBaseline(api, request, { workerId, versionId, origin,
     { observation });
   const checks = baselineVersionChecks(version, versionId, versionTag);
   if (observation) summarizeVersion(observation, version, checks);
-  requireBaseline(Object.values(checks).every(Boolean), "VERSION_UNCONFIRMED");
+  const { bindings: explicitEmptyBindings, ...versionIdentityChecks } = checks;
+  requireBaseline(Object.values(versionIdentityChecks).every(Boolean), "VERSION_UNCONFIRMED");
+  if (usePublishedBindingProof && version.bindings === undefined) {
+    await verifyOmittedVersionBindings(api, version, versionId, observation ?? {});
+  } else {
+    requireBaseline(explicitEmptyBindings, "VERSION_UNCONFIRMED");
+  }
 
   const reason = "INGRESS_UNCONFIRMED";
   const [flags, secrets, schedule, domains] = await Promise.all([
@@ -320,7 +351,7 @@ export async function inspectPublishedD1Baseline(input, adapters) {
   let failure;
   try {
     const verifiedDeployment = await verifyActiveBaseline(api, request, {
-      workerId, versionId, origin, versionTag: "d1-baseline-" + retainedAuthority,
+      workerId, versionId, origin, versionTag: "d1-baseline-" + retainedAuthority, usePublishedBindingProof: true,
     }, versionReadback);
     requireBaseline(verifiedDeployment === deploymentId, reason);
   } catch (error) {
