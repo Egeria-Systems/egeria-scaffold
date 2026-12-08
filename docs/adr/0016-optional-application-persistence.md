@@ -36,6 +36,10 @@ Removal assesses supplied export/recovery evidence locally, distinguishes checke
 
 [ADR-0015's dependency security successors](0015-vitest-five-generation.md#dependency-security-successors) extend this same optional contract and lifecycle eligibility to the corresponding schema-1 patch recipes. Prior decisions, descriptor versions, capability settings, dependencies, removal rules and historical behavior remain unchanged; no migration or additional capability transition is introduced.
 
+## Dedicated application-persistence staging exercise
+
+The builder-owned [application-persistence certification workflow](../../.github/workflows/application-persistence-certification.yml) may validate one generated staging app against one dedicated test D1 database. It uses a headless Worker and the existing prepared-artifact check before a single reviewed migration and a scheduled read. The exception applies to this certification workflow and its dedicated resources. Generated `remote-deploy` and `remote-migrate` retain the ordinary staging-and-production identity requirements above. The [shared test deployment policy](../governance/shared-test-deployment.md#dedicated-d1-staging) owns provider authorization, observation, cleanup and the separate recovery decision.
+
 ## Consequences
 
 Persistence is independently selectable while default and historical app behavior remain exact. The finite optional tuple adds explicit generation and lifecycle compatibility coverage. Local runtime evidence does not establish deployed persistence, recovery readiness or certification; remote resources and human outcome acceptance remain separately gated.

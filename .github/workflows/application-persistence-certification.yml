@@ -1,0 +1,232 @@
+name: Application persistence certification
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_revision:
+        description: Exact approved main revision
+        required: true
+        type: string
+      authority_sha256:
+        description: Digest of the approved isolated staging authority
+        required: true
+        type: string
+      scheduled_time_utc:
+        description: Approved UTC scheduled minute, with seconds and milliseconds zero
+        required: true
+        type: string
+      recovery_timestamp_utc:
+        description: Approved pre-write bookmark reference time in UTC
+        required: true
+        type: string
+      recovery_bookmark_sha256:
+        description: SHA-256 of the operator's privately retained bookmark
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stateful-d1-validation-staging
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  qualify:
+    if: github.repository == 'Egeria-Systems/egeria-scaffold' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      EXPECTED_REVISION: ${{ inputs.expected_revision }}
+    steps:
+      - name: Check out the approved revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up pinned pnpm and Node.js
+        uses: pnpm/setup@fbda4c85fc2e1e08721cd8763afea8f48d60f024
+        with:
+          version: 11.28.1
+          runtime: node@22.23.2
+          cache: false
+          install: false
+
+      - name: Verify the checked out revision
+        run: node scripts/verify-approved-revision.mjs
+
+      - name: Initialize the private run directory
+        run: node scripts/application-persistence-staging.mjs initialize
+
+      - name: Confirm the first dispatch for this revision
+        run: node scripts/application-persistence-staging.mjs verify-dispatch
+
+      - name: Install and build the builder
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run check:capability-certification
+          pnpm run build:builder
+
+      - name: Create and pin the exact generated application
+        run: node scripts/application-persistence-staging.mjs prepare
+
+      - name: Verify the generated dependency graph
+        run: |
+          project="$RUNNER_TEMP/application-persistence-certification/project"
+          pnpm --dir "$project" install --frozen-lockfile
+          pnpm --dir "$project" peers check
+          pnpm --dir "$project" audit --audit-level moderate
+          pnpm --dir "$project" audit signatures
+
+      - name: Build the generated app for staging
+        env:
+          APPLICATION_ENVIRONMENT: staging
+          NEXT_PUBLIC_APPLICATION_ENVIRONMENT: staging
+          NEXT_PUBLIC_SITE_URL: https://application-database-staging.example.invalid
+          BUILD_SOURCE_REVISION: ${{ github.sha }}
+          NEXT_TELEMETRY_DISABLED: "1"
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          web="$RUNNER_TEMP/application-persistence-certification/project/apps/web"
+          pnpm --dir "$web" run check:environment:deployment
+          pnpm --dir "$web" run build:cloudflare
+
+      - name: Verify Workerd bindings and ordinary deployment guards
+        run: |
+          web="$RUNNER_TEMP/application-persistence-certification/project/apps/web"
+          pnpm --dir "$web" run test:deployment-contracts
+          pnpm --dir "$web" run test:integration:bindings
+
+      - name: Record the composed local candidate
+        run: node scripts/application-persistence-staging.mjs compose-local
+
+      - name: Verify the native scheduled witness and closed HTTP paths
+        run: node scripts/application-persistence-staging.mjs verify-loopback
+
+  verify-and-deploy:
+    needs: [qualify]
+    if: github.repository == 'Egeria-Systems/egeria-scaffold' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment:
+      name: stateful-d1-validation-staging
+    env:
+      EXPECTED_REVISION: ${{ inputs.expected_revision }}
+    steps:
+      - name: Check out the approved revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up pinned pnpm and Node.js
+        uses: pnpm/setup@fbda4c85fc2e1e08721cd8763afea8f48d60f024
+        with:
+          version: 11.28.1
+          runtime: node@22.23.2
+          cache: false
+          install: false
+
+      - name: Verify the checked out revision
+        run: node scripts/verify-approved-revision.mjs
+
+      - name: Initialize the private run directory
+        run: node scripts/application-persistence-staging.mjs initialize
+
+      - name: Confirm the first dispatch for this revision
+        run: node scripts/application-persistence-staging.mjs verify-dispatch
+
+      - name: Install and build the builder
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run check:capability-certification
+          pnpm run build:builder
+
+      - name: Create and pin the exact generated application
+        run: node scripts/application-persistence-staging.mjs prepare
+
+      - name: Verify the generated dependency graph
+        run: |
+          project="$RUNNER_TEMP/application-persistence-certification/project"
+          pnpm --dir "$project" install --frozen-lockfile
+          pnpm --dir "$project" peers check
+          pnpm --dir "$project" audit --audit-level moderate
+          pnpm --dir "$project" audit signatures
+
+      - name: Build the generated app for staging
+        env:
+          APPLICATION_ENVIRONMENT: staging
+          NEXT_PUBLIC_APPLICATION_ENVIRONMENT: staging
+          NEXT_PUBLIC_SITE_URL: https://application-database-staging.example.invalid
+          BUILD_SOURCE_REVISION: ${{ github.sha }}
+          NEXT_TELEMETRY_DISABLED: "1"
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          web="$RUNNER_TEMP/application-persistence-certification/project/apps/web"
+          pnpm --dir "$web" run check:environment:deployment
+          pnpm --dir "$web" run build:cloudflare
+
+      - name: Compose and verify the exact closed staging artifact
+        env:
+          D1_STAGING_ACCOUNT_ID: ${{ secrets.D1_STAGING_ACCOUNT_ID }}
+          D1_STAGING_ORIGIN: ${{ secrets.D1_STAGING_ORIGIN }}
+          D1_BASELINE_DEPLOYMENT_ID: ${{ secrets.D1_BASELINE_DEPLOYMENT_ID }}
+          D1_BASELINE_VERSION_ID: ${{ secrets.D1_BASELINE_VERSION_ID }}
+          D1_STAGING_DATABASE_ID: ${{ secrets.D1_STAGING_DATABASE_ID }}
+          D1_AUTHORITY_SHA256: ${{ inputs.authority_sha256 }}
+          D1_SCHEDULED_TIME_UTC: ${{ inputs.scheduled_time_utc }}
+          D1_RECOVERY_TIMESTAMP_UTC: ${{ inputs.recovery_timestamp_utc }}
+          D1_RECOVERY_BOOKMARK_SHA256: ${{ inputs.recovery_bookmark_sha256 }}
+        run: node scripts/application-persistence-staging.mjs compose
+
+      - name: Verify the approved inert Worker and closed ingress
+        env:
+          D1_WORKER_TOKEN: ${{ secrets.D1_WORKER_TOKEN }}
+        run: node scripts/application-persistence-staging.mjs verify-baseline
+
+      - name: Verify the pre-write bookmark and apply the reviewed migration once
+        id: migration
+        env:
+          D1_DATABASE_TOKEN: ${{ secrets.D1_DATABASE_TOKEN }}
+        run: node scripts/application-persistence-staging.mjs migrate
+
+      - name: Deploy and verify the prepared closed Worker
+        id: deploy
+        env:
+          D1_WORKER_TOKEN: ${{ secrets.D1_WORKER_TOKEN }}
+        run: node scripts/application-persistence-staging.mjs deploy
+
+      - name: Wait without credentials for the approved arming window
+        run: node scripts/application-persistence-staging.mjs wait-to-arm
+
+      - name: Arm only the approved UTC minute
+        env:
+          D1_WORKER_TOKEN: ${{ secrets.D1_WORKER_TOKEN }}
+        run: node scripts/application-persistence-staging.mjs arm
+
+      - name: Allow the independent operator to observe the native scheduled read
+        run: node scripts/application-persistence-staging.mjs observe-window
+
+      - name: Remove the exact trigger, park the inert Worker and verify closure
+        id: close
+        if: always() && (steps.deploy.outcome == 'success' || steps.deploy.outcome == 'failure' || steps.deploy.outcome == 'cancelled')
+        env:
+          D1_WORKER_TOKEN: ${{ secrets.D1_WORKER_TOKEN }}
+        run: node scripts/application-persistence-staging.mjs close
+
+      - name: Verify the still-migrated isolated database after cleanup
+        if: always() && steps.close.outcome == 'success' && steps.migration.outcome == 'success' && steps.deploy.outcome == 'success'
+        env:
+          D1_DATABASE_TOKEN: ${{ secrets.D1_DATABASE_TOKEN }}
+        run: node scripts/application-persistence-staging.mjs verify-migrated
+
+      - name: Retain sanitized receipts, including any confirmed partial result
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: application-persistence-staging
+          path: ${{ runner.temp }}/application-persistence-certification/receipts
+          if-no-files-found: ignore
+          retention-days: 7

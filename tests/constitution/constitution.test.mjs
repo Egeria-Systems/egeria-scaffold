@@ -5963,3 +5963,44 @@ test("the native Queue certification has one headless protected job and a narrow
   const policy = await readRepositoryFile("docs/governance/shared-test-deployment.md");
   assert.ok(/^## Protected headless Queue staging$/mu.test(policy), "missing Queue staging policy");
 });
+
+
+test("D1 certification gives only its isolated protected job access to separate narrow credentials", async () => {
+  const workflow = parse(await readRepositoryFile(".github/workflows/application-persistence-certification.yml"));
+  assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
+  assert.deepEqual(Object.keys(workflow.on.workflow_dispatch.inputs), [
+    "expected_revision", "authority_sha256", "scheduled_time_utc", "recovery_timestamp_utc", "recovery_bookmark_sha256",
+  ]);
+  assert(workflow.on.workflow_dispatch.inputs.scheduled_time_utc.required);
+  assert.deepEqual(workflow.permissions, { contents: "read" });
+  assert.deepEqual(workflow.concurrency, { group: "stateful-d1-validation-staging", "cancel-in-progress": false, queue: "max" });
+  const { qualify, "verify-and-deploy": protectedJob } = workflow.jobs;
+  assert.deepEqual(Object.keys(workflow.jobs), ["qualify", "verify-and-deploy"]);
+  assert(!JSON.stringify(qualify).includes("secrets."));
+  assert.equal(qualify.environment, undefined);
+  assert.deepEqual(protectedJob.needs, ["qualify"]);
+  assert.deepEqual(protectedJob.environment, { name: "stateful-d1-validation-staging" });
+  for (const job of [qualify, protectedJob]) {
+    assert.match(job.if, /github\.run_attempt == '1'/u);
+    assert.match(job.if, /github\.repository == 'Egeria-Systems\/egeria-scaffold'/u);
+    assert.match(job.if, /github\.ref == 'refs\/heads\/main'/u);
+    assert.equal(job.env?.D1_WORKER_TOKEN, undefined);
+    assert.equal(job.env?.D1_DATABASE_TOKEN, undefined);
+  }
+  assert.equal(protectedJob["timeout-minutes"], 90);
+  const steps = protectedJob.steps;
+  const commandIndex = name => steps.findIndex(step => step.run === "node scripts/application-persistence-staging.mjs " + name);
+  const commands = ["prepare", "compose", "verify-baseline", "migrate", "deploy", "wait-to-arm", "arm", "observe-window", "close", "verify-migrated"];
+  const indices = commands.map(commandIndex);
+  assert(indices.every((index, position) => index >= 0 && (position === 0 || index > indices[position - 1])));
+  assert(qualify.steps.some(step => step.run === "node scripts/application-persistence-staging.mjs verify-loopback"));
+  const secretsFor = key => steps.filter(step => step.env?.[key]).map(step => step.run.split(" ").at(-1));
+  assert.deepEqual(secretsFor("D1_WORKER_TOKEN"), ["verify-baseline", "deploy", "arm", "close"]);
+  assert.deepEqual(secretsFor("D1_DATABASE_TOKEN"), ["migrate", "verify-migrated"]);
+  assert.equal(steps[commandIndex("close")].if, "always() && (steps.deploy.outcome == 'success' || steps.deploy.outcome == 'failure' || steps.deploy.outcome == 'cancelled')");
+  const uploads = steps.filter(step => step.uses?.startsWith("actions/upload-artifact@"));
+  assert.equal(uploads.length, 1);
+  assert.match(uploads[0].if, /^always\(\)/u);
+  assert.match(uploads[0].with.path, /\/receipts$/u);
+  assert(!JSON.stringify(workflow).includes("time_travel/restore"));
+});

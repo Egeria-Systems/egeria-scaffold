@@ -1,0 +1,517 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+
+const owner = new URL("../../scripts/application-persistence-staging.mjs", import.meta.url);
+const fixture = new URL("./fixtures/application-persistence-staging/0001_staging_validation.sql", import.meta.url);
+const hash = input => createHash("sha256").update(input).digest("hex");
+const migrationName = "0001_staging_validation.sql";
+const migrationSha256 = "3740b72d15f0b4e2d6f54c3d8b5cdbfdb98e77b06ebd84526d036c28d5b6555b";
+const versionId = "00000000-0000-4000-8000-000000000001";
+const deploymentId = "00000000-0000-4000-8000-000000000002";
+const databaseId = "00000000-0000-4000-8000-000000000003";
+const candidate = { deploymentId: "00000000-0000-4000-8000-000000000004",
+  versionId: "00000000-0000-4000-8000-000000000005" };
+const activeBaseline = { deploymentId, versionId };
+const fixtureBookmark = "synthetic opaque recovery bookmark";
+const times = {
+  scheduledTimeUtc: "2026-12-08T03:35:00.000Z",
+  recoveryTimestampUtc: "2026-12-08T03:04:00.000Z",
+};
+const epoch = Date.parse(times.scheduledTimeUtc);
+const now = () => epoch - 25 * 60_000;
+const startedAt = now() - 6 * 60_000;
+const input = {
+  revision: "a".repeat(40),
+  accountId: "b".repeat(32),
+  origin: "https://stateful-d1-validation-staging.isolated-test.workers.dev",
+  baselineDeploymentId: deploymentId,
+  baselineVersionId: versionId,
+  databaseId,
+  ...times,
+  recoveryBookmarkSha256: hash(fixtureBookmark),
+};
+const approvedIdentity = [
+  1, input.revision, input.accountId, "stateful-d1-validation-staging", input.origin,
+  deploymentId, versionId, "stateful-validation-application-staging", databaseId,
+  migrationSha256, times.scheduledTimeUtc, times.recoveryTimestampUtc, hash(fixtureBookmark),
+];
+const approvedInput = { ...input, authoritySha256: hash(JSON.stringify(approvedIdentity)) };
+
+test("binds the reviewed main, test-only targets, exact SQL and both canonical timestamps", async () => {
+  const { bindD1Authority } = await import(owner);
+  const authority = bindD1Authority(approvedInput);
+  assert.equal(authority.epoch, epoch);
+  assert.equal(authority.cron, "35 3 8 12 *");
+  assert.equal(authority.recoveryTimestampUtc, "2026-12-08T03:04:00.000Z");
+  for (const mutation of [
+    { revision: "c".repeat(40) },
+    { origin: "https://integration-test-deploy.isolated-test.workers.dev" },
+    { origin: input.origin + "/somewhere" },
+    { databaseId: candidate.versionId },
+    { baselineVersionId: candidate.versionId },
+    { scheduledTimeUtc: "2026-12-08T03:35:13.000Z" },
+    { recoveryTimestampUtc: "2026-12-08T03:04:00+00:00" },
+    { recoveryBookmarkSha256: "d".repeat(64) },
+  ]) {
+    assert.throws(() => bindD1Authority({ ...approvedInput, ...mutation }), /D1_STAGING_AUTHORITY/u);
+  }
+  assert.equal(hash(await readFile(fixture)), migrationSha256);
+});
+
+test("derives only the exact closed staging binding at the native prepared paths", async () => {
+  const { bindD1Authority, deriveD1StagingConfig } = await import(owner);
+  const template = JSON.parse(await readFile(new URL("../../fixtures/generated/app-persistence-0.3.0-next-16.4.5/apps/web/wrangler.jsonc", import.meta.url)));
+  const authority = bindD1Authority(approvedInput);
+  const config = deriveD1StagingConfig(template, "/tmp/qualified/apps/web", authority);
+  assert.deepEqual(Object.keys(config.env), ["staging"]);
+  assert.equal(config.main, "/tmp/qualified/apps/web/.open-next/worker.js");
+  assert.equal(config.env.staging.assets.run_worker_first, true);
+  assert.deepEqual(config.env.staging.d1_databases, [{
+    binding: "APP_DB", database_name: "stateful-validation-application-staging",
+    database_id: databaseId, migrations_dir: "/tmp/qualified/apps/web/migrations", migrations_table: "d1_migrations",
+  }]);
+  assert.deepEqual(config.env.staging.vars, {
+    APPLICATION_ENVIRONMENT: "staging", APPLICATION_DATABASE_ENVIRONMENT: "staging", D1_SCHEDULED_EPOCH: String(epoch),
+  });
+  assert.equal(config.env.staging.workers_dev, false);
+  assert.equal(config.env.staging.preview_urls, false);
+  assert.equal(config.env.staging.triggers, undefined);
+  assert.equal(config.env.staging.routes, undefined);
+  assert.equal(config.d1_databases, undefined);
+  assert.throws(() => deriveD1StagingConfig({ ...template, env: { staging: {} } }, "/tmp/qualified/apps/web", authority),
+    /D1_STAGING_CONFIGURATION/u);
+});
+
+test("allows credential-free time before arming and reserves the full cleanup window for the fixed UTC slot", async () => {
+  const { bindD1Authority, requireD1ScheduleWindow } = await import(owner);
+  const authority = bindD1Authority(approvedInput);
+  assert.equal(requireD1ScheduleWindow(authority, { now: epoch - 31 * 60_000, startedAt, arming: false }), epoch - 29 * 60_000);
+  assert.equal(requireD1ScheduleWindow(authority, { now: now(), startedAt, arming: true }), now());
+  for (const [at, start] of [
+    [epoch - 31 * 60_000, startedAt],
+    [epoch - 19 * 60_000, startedAt],
+    [now(), now() - 70 * 60_000],
+  ]) {
+    assert.throws(() => requireD1ScheduleWindow(authority, { now: at, startedAt: start, arming: true }), /D1_STAGING_SLOT/u);
+  }
+});
+
+const empty = [];
+const populated = [
+  { type: "table", name: "d1_migrations", sql: 'CREATE TABLE "d1_migrations"(\n\t\tid         INTEGER PRIMARY KEY AUTOINCREMENT,\n\t\tname       TEXT UNIQUE,\n\t\tapplied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL\n\t)' },
+  { type: "table", name: "staging_validation_witness", sql: "CREATE TABLE staging_validation_witness (id INTEGER PRIMARY KEY, marker TEXT NOT NULL)" },
+];
+const migratedData = { ledger: [{ id: 1, name: migrationName }], witnesses: [{ id: 1, marker: "synthetic-stage-validation" }] };
+
+function migrationAdapters(options = {}) {
+  let reads = 0;
+  const effects = [];
+  return { effects, adapters: {
+    now,
+    async identity() { return { uuid: databaseId, name: "stateful-validation-application-staging", version: "production" }; },
+    async schema() { return reads++ === 0 ? empty : populated; },
+    async bookmark(timestamp) { effects.push(["bookmark", timestamp]); return fixtureBookmark; },
+    async verifyCandidate() { effects.push(["candidate"]); },
+    async verifyMain() { effects.push(["main"]); },
+    async record(name, receipt) { effects.push([name, receipt]); },
+    async apply() { effects.push(["apply"]); },
+    async readWitness() { return migratedData; },
+    ...options,
+  } };
+}
+
+test("uses one guarded native apply, requires exact post-write evidence and records drift refusal", async () => {
+  const { bindD1Authority, runD1Migration } = await import(owner);
+  const { adapters, effects } = migrationAdapters();
+  const result = await runD1Migration(bindD1Authority(approvedInput), startedAt, adapters);
+  assert.deepEqual(effects.map(effect => effect[0]), ["bookmark", "candidate", "migration-intent", "main", "apply"]);
+  assert.deepEqual(effects[0], ["bookmark", times.recoveryTimestampUtc]);
+  assert.equal(result.migration, migrationName);
+  assert.equal(result.driftRefused, true);
+  assert.equal(result.beforeSchemaSha256, hash("[]"));
+  assert.equal(result.afterSchemaSha256, hash(JSON.stringify(populated)));
+  assert(!JSON.stringify(result).includes(fixtureBookmark));
+});
+
+test("refuses wrong target, nonempty schema, bad bookmark, stale main, and keeps a failed apply unconfirmed", async () => {
+  const { bindD1Authority, runD1Migration } = await import(owner);
+  const authority = bindD1Authority(approvedInput);
+  for (const [overrides, pattern] of [
+    [{ identity: async () => ({ uuid: candidate.versionId, name: "stateful-validation-application-staging" }) }, /D1_STAGING_DATABASE/u],
+    [{ schema: async () => populated }, /D1_STAGING_SCHEMA_DRIFT/u],
+    [{ bookmark: async () => undefined }, /D1_STAGING_BOOKMARK/u],
+    [{ bookmark: async () => "different" }, /D1_STAGING_BOOKMARK/u],
+    [{ verifyMain: async () => { throw Error("stale comparison"); } }, /stale comparison/u],
+    [{ now: () => epoch - 18 * 60_000 }, /D1_STAGING_SLOT/u],
+  ]) {
+    const { adapters, effects } = migrationAdapters(overrides);
+    await assert.rejects(runD1Migration(authority, startedAt, adapters), pattern);
+    assert(!effects.some(([name]) => name === "apply"));
+  }
+  const recoveryTimestampUtc = new Date(epoch - 7 * 24 * 60 * 60_000).toISOString();
+  const expiringFields = [...approvedIdentity.slice(0, 11), recoveryTimestampUtc, hash(fixtureBookmark)];
+  const expiring = bindD1Authority({ ...approvedInput, recoveryTimestampUtc, authoritySha256: hash(JSON.stringify(expiringFields)) });
+  const expiredByCleanup = migrationAdapters();
+  await assert.rejects(runD1Migration(expiring, startedAt, expiredByCleanup.adapters), /D1_STAGING_BOOKMARK_INVALID/u);
+  assert.deepEqual(expiredByCleanup.effects, []);
+
+  let applications = 0;
+  const failed = migrationAdapters({ apply: async () => { applications++; throw Error("lost response"); },
+    readWitness: async () => assert.fail("cannot certify an unconfirmed mutation") });
+  await assert.rejects(runD1Migration(authority, startedAt, failed.adapters), /D1_STAGING_MIGRATION_UNCONFIRMED/u);
+  assert.equal(applications, 1);
+  assert.deepEqual(failed.effects.slice(-2).map(effect => effect[0]), ["migration-intent", "main"]);
+});
+
+test("refuses unexpected post-migration objects or duplicate synthetic witness rows", async () => {
+  const { bindD1Authority, runD1Migration } = await import(owner);
+  for (const overrides of [
+    { schema: async () => [] },
+    { readWitness: async () => ({ ...migratedData, witnesses: [...migratedData.witnesses, ...migratedData.witnesses] }) },
+    { readWitness: async () => ({ ...migratedData, ledger: [{ id: 1, name: "other.sql" }] }) },
+  ]) {
+    const { adapters } = migrationAdapters(overrides);
+    await assert.rejects(runD1Migration(bindD1Authority(approvedInput), startedAt, adapters), /D1_STAGING_MIGRATION_EVIDENCE/u);
+  }
+});
+
+function workerAdapters({ schedules = [], live = candidate } = {}) {
+  const actions = [];
+  const workers = { get active() { return live; } };
+  const adapters = {
+    now, verifyMain: async () => { actions.push("main"); },
+    async inspect() { return { ...workers.active, schedules }; },
+    async readScheduleState() { return { ...workers.active, schedules }; },
+    async verifyBaseline() { actions.push("inert-baseline"); },
+    async setSchedules(next) { actions.push(next); schedules = next; },
+    async activateBaseline() {
+      actions.push("park");
+      live = { ...activeBaseline, deploymentId: "00000000-0000-4000-8000-000000000006" };
+      return live;
+    },
+    async propagate() { actions.push("propagate"); },
+    async verifyNoIngress() { actions.push("check-ingress"); },
+    async record(name) { actions.push(name); },
+  };
+  return { actions, adapters };
+}
+
+test("arms one reviewed slot and closes only its exact schedule and version without a second activation", async () => {
+  const { armD1Schedule, bindD1Authority, closeD1Worker } = await import(owner);
+  const authority = bindD1Authority(approvedInput);
+  const { actions, adapters } = workerAdapters();
+  await armD1Schedule(authority, candidate, startedAt, adapters);
+  assert.deepEqual(actions, ["arm-intent", "main", [authority.cron]]);
+  await closeD1Worker(authority, candidate, true, adapters);
+  assert.deepEqual(actions.slice(3), ["inert-baseline", [], "park", "propagate", "check-ingress"]);
+});
+
+test("holds unsafe automation for a changed version, extra schedule, or unconfirmed arm", async () => {
+  const { bindD1Authority, closeD1Worker } = await import(owner);
+  const authority = bindD1Authority(approvedInput);
+  for (const scenario of [{ live: activeBaseline }, { schedules: [authority.cron, "0 0 1 1 *"] }]) {
+    const { actions, adapters } = workerAdapters(scenario);
+    await assert.rejects(closeD1Worker(authority, candidate, true, adapters), /D1_STAGING_CLEANUP_IDENTITY/u);
+    assert.deepEqual(actions, []);
+  }
+  const { actions, adapters } = workerAdapters({ schedules: [authority.cron] });
+  await assert.rejects(closeD1Worker(authority, candidate, false, adapters), /D1_STAGING_ARM_UNCONFIRMED/u);
+  assert.deepEqual(actions, ["inert-baseline", [], "park", "propagate", "check-ingress"]);
+});
+
+test("independent observation requires exact native slot, exact deployed version and the synthetic read", async () => {
+  const { bindD1Authority, validateD1Observation } = await import(owner);
+  const authority = bindD1Authority(approvedInput);
+  const witness = { versionId: candidate.versionId, event: "D1_SCHEDULED_WITNESS_PASSED", scheduledTime: epoch };
+  const observation = { events: [witness, witness], database: migratedData };
+  assert.deepEqual(validateD1Observation(authority, candidate, observation), { matchingEvents: 2, duplicateInvocations: 1 });
+  for (const invalid of [
+    { ...observation, events: [] },
+    { ...observation, events: [{ ...witness, versionId }] },
+    { ...observation, events: [{ ...witness, scheduledTime: epoch + 1 }] },
+    { ...observation, database: { ...migratedData, witnesses: [] } },
+  ]) assert.throws(() => validateD1Observation(authority, candidate, invalid), /D1_STAGING_OBSERVATION/u);
+});
+
+test("keeps the ordinary generated two-target migration and deployment outside this certification module", () => {
+  const script = fileURLToPath(new URL("../../fixtures/generated/app-persistence-0.3.0-next-16.4.5/apps/web/scripts/check-application-database.mjs", import.meta.url));
+  assert.throws(() => execFileSync(process.execPath, ["--experimental-strip-types", script, "remote-migrate"], {
+    env: { PATH: process.env.PATH, APPLICATION_ENVIRONMENT: "staging", APPLICATION_DATABASE_ENVIRONMENT: "staging",
+      STAGING_APPLICATION_DATABASE_ID: databaseId },
+    encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+  }), error => error.status === 1 && error.stderr.includes("APPLICATION_DATABASE_IDS_REQUIRED"));
+});
+
+
+test("Worker control reads documented immutable version metadata and rejects wrong binding, extra ingress or split traffic", async () => {
+  const { bindD1Authority, createD1WorkerControl } = await import(owner);
+  const authority = bindD1Authority(approvedInput);
+  const worker = "/stateful-d1-validation-staging";
+  const prefix = "/workers/scripts" + worker;
+  const account = "/client/v4/accounts/" + input.accountId;
+  const correctBinding = { name: "APP_DB", type: "d1", database_id: databaseId };
+  const replies = {
+    ["/workers/subdomain"]: { subdomain: "isolated-test" },
+    [prefix + "/deployments"]: { deployments: [{
+      id: candidate.deploymentId, created_on: "2026-12-08T03:09:00Z",
+      versions: [{ version_id: candidate.versionId, percentage: 100 }],
+    }] },
+    [prefix + "/subdomain"]: { enabled: false, previews_enabled: false },
+    [prefix + "/secrets"]: [],
+    ["/workers/domains?service=stateful-d1-validation-staging"]: [],
+    ["/workers/workers" + worker + "/versions/" + candidate.versionId]: {
+      id: candidate.versionId, assets: { config: { run_worker_first: true } }, bindings: [
+        correctBinding,
+        { name: "APPLICATION_ENVIRONMENT", type: "plain_text", text: "staging" },
+        { name: "APPLICATION_DATABASE_ENVIRONMENT", type: "plain_text", text: "staging" },
+        { name: "D1_SCHEDULED_EPOCH", type: "plain_text", text: String(epoch) },
+        { name: "ASSETS", type: "assets" },
+        { name: "CF_VERSION_METADATA", type: "version_metadata" },
+      ],
+    },
+    [prefix + "/schedules"]: { schedules: [] },
+  };
+  const paths = [];
+  const control = overrides => createD1WorkerControl(authority, "worker-fixture", async (url, options) => {
+    assert.equal(options.redirect, "error");
+    assert.equal(options.headers.Authorization, "Bearer worker-fixture");
+    assert.equal(options.method, "GET");
+    assert(url.startsWith("https://api.cloudflare.com" + account));
+    const path = url.slice(("https://api.cloudflare.com" + account).length);
+    paths.push(path);
+    const result = { ...replies, ...overrides }[path];
+    assert.notEqual(result, undefined, path);
+    return Response.json({ success: true, result });
+  });
+  const inspect = overrides => control(overrides).inspect();
+  assert.deepEqual(await inspect(), { ...candidate, schedules: [] });
+  assert.equal(paths.filter(path => path.endsWith("/deployments")).length, 2);
+  const previousReads = paths.length;
+  assert.deepEqual(await control().readScheduleState(), { ...candidate, schedules: [] });
+  assert.deepEqual(paths.slice(previousReads), [prefix + "/deployments", prefix + "/schedules"]);
+  const versionPath = "/workers/workers" + worker + "/versions/" + candidate.versionId;
+  for (const wrong of [
+    { [prefix + "/subdomain"]: { enabled: false, previews_enabled: true } },
+    { ["/workers/domains?service=stateful-d1-validation-staging"]: [{ service: worker.slice(1) }] },
+    { [versionPath]: { ...replies[versionPath], bindings: replies[versionPath].bindings.slice(1) } },
+    { [versionPath]: { ...replies[versionPath], bindings: [
+      { ...correctBinding, database_id: versionId }, ...replies[versionPath].bindings.slice(1),
+    ] } },
+    { [versionPath]: { ...replies[versionPath], assets: { config: { run_worker_first: false } } } },
+  ]) await assert.rejects(inspect(wrong), /D1_STAGING_WORKER_(INGRESS|BINDINGS)_INVALID/u);
+});
+
+test("D1 control uses only the approved immutable database and timestamp, with read-only SQL and no retries", async () => {
+  const { bindD1Authority, createD1DatabaseControl } = await import(owner);
+  const authority = bindD1Authority(approvedInput);
+  const calls = [];
+  const database = createD1DatabaseControl(authority, "database-fixture", async (url, options) => {
+    const path = url.replace("https://api.cloudflare.com/client/v4/accounts/" + input.accountId + "/d1/database/" + databaseId, "");
+    assert(!path.startsWith("http"));
+    assert.equal(options.headers.Authorization, "Bearer database-fixture");
+    assert.equal(options.redirect, "error");
+    calls.push(path);
+    if (path.startsWith("/time_travel/bookmark?")) {
+      const params = new URLSearchParams(path.split("?")[1]);
+      assert.deepEqual([...params], [["timestamp", times.recoveryTimestampUtc]]);
+      assert.equal(options.method, "GET");
+      return Response.json({ success: true, result: { bookmark: fixtureBookmark } });
+    }
+    assert.equal(path, "/query");
+    assert.equal(options.method, "POST");
+    assert.match(JSON.parse(options.body).sql, /^SELECT /u);
+    return new Response(null, { status: 500 });
+  });
+  assert.equal(await database.bookmark(times.recoveryTimestampUtc), fixtureBookmark);
+  await assert.rejects(database.bookmark("2026-12-08T03:04:01.000Z"), /D1_STAGING_BOOKMARK_INVALID/u);
+  await assert.rejects(database.schema(), /D1_STAGING_CONTROL_PLANE_UNCONFIRMED/u);
+  assert.equal(calls.length, 2);
+});
+
+
+test("rechecks main and the fixed slot after journaling migration, deployment and arm intent", async context => {
+  const { armD1Schedule, bindD1Authority, deployD1Candidate, runD1Migration } = await import(owner);
+  const authority = bindD1Authority(approvedInput);
+  const operations = {
+    migration: ({ guards, apply }) => runD1Migration(authority, startedAt, migrationAdapters({ ...guards, apply }).adapters),
+    deploy: ({ guards, apply }) => deployD1Candidate(authority, startedAt, {
+      ...guards, verifyInitialBaseline: async () => {}, verifyCandidate: async () => {}, deploy: apply,
+    }),
+    arm: ({ guards, apply }) => armD1Schedule(authority, candidate, startedAt, {
+      ...guards, setSchedules: apply,
+      inspect: async () => ({ ...candidate, schedules: [] }),
+      readScheduleState: async () => ({ ...candidate, schedules: [] }),
+    }),
+  };
+  for (const [operation, run] of Object.entries(operations)) {
+    for (const refuse of ["main", "slot"]) {
+      await context.test(operation + " refuses a stale " + refuse, async () => {
+        const events = [];
+        let journalFinished = false;
+        const guards = {
+          now: () => journalFinished && refuse === "slot" ? epoch - 19 * 60_000 : now(),
+          async record(key, data) {
+            events.push(key);
+            if (key.endsWith("-refused")) {
+              assert.equal(data.providerWriteAttempted, false);
+            } else {
+              await Promise.resolve();
+              journalFinished = true;
+            }
+          },
+          async verifyMain() {
+            events.push("main");
+            if (journalFinished && refuse === "main") throw Error("main advanced while recording intent");
+          },
+        };
+        const apply = async () => { events.push("provider write"); return candidate.versionId; };
+        await assert.rejects(run({ guards, apply }), refuse === "main" ? /main advanced/u : /D1_STAGING_SLOT_UNREACHABLE/u);
+        assert.deepEqual(events, [operation + "-intent", "main", operation + "-refused"]);
+      });
+    }
+  }
+});
+
+test("always-run cleanup distinguishes refused deployment intent from an unconfirmed attempt", async () => {
+  const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const scratch = await mkdtemp(join(tmpdir(), "d1-refused-deploy-"));
+  try {
+    const directory = join(scratch, "application-persistence-certification");
+    await mkdir(directory);
+    const write = (path, value) => writeFile(join(directory, path + ".json"), JSON.stringify(value));
+    await write("authority", approvedInput);
+    await write("start", { startedAt });
+    await write("deploy-intent", { authoritySha256: approvedInput.authoritySha256 });
+    const noNetwork = join(scratch, "no-network.mjs");
+    await writeFile(noNetwork, "globalThis.fetch = () => { throw new Error('unexpected provider request'); };\n");
+    const close = () => execFileSync(process.execPath, ["--import", noNetwork, fileURLToPath(owner), "close"], {
+      env: {
+        PATH: process.env.PATH, RUNNER_TEMP: scratch, GITHUB_SHA: input.revision, EXPECTED_REVISION: input.revision,
+        GITHUB_REF: "refs/heads/main", GITHUB_RUN_ATTEMPT: "1", GITHUB_REPOSITORY: "Egeria-Systems/egeria-scaffold",
+        D1_WORKER_TOKEN: "synthetic-unused-token",
+      },
+      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+    });
+    const unconfirmed = error => error.status === 1 && error.stderr.includes("D1_STAGING_CONTROL_PLANE_UNCONFIRMED");
+    assert.throws(close, unconfirmed);
+    await write("deploy-refused", { authoritySha256: "d".repeat(64), providerWriteAttempted: false });
+    assert.throws(close, unconfirmed);
+    await write("deploy-refused", { authoritySha256: approvedInput.authoritySha256, providerWriteAttempted: false });
+    assert.deepEqual(JSON.parse(close()), { ok: true, workerWriteAttempted: false });
+  } finally {
+    await rm(scratch, { recursive: true });
+  }
+});
+
+
+test("arming refuses late Cron, deployment and time changes before the list write", async context => {
+  const { armD1Schedule, bindD1Authority } = await import(owner);
+  const authority = bindD1Authority(approvedInput);
+  const foreignCron = "0 0 1 1 *";
+  for (const changedDuring of ["intent", "main", "deployment", "slot"]) {
+    await context.test(changedDuring, async () => {
+      let active = candidate;
+      let schedules = [];
+      let currentTime = now();
+      const reads = [];
+      const writes = [];
+      const journal = [];
+      const worker = {
+        now: () => currentTime,
+        async inspect() {
+          reads.push("initial");
+          return { ...active, schedules: [...schedules] };
+        },
+        async readScheduleState() {
+          reads.push("final");
+          if (changedDuring === "slot") {
+            await Promise.resolve();
+            currentTime = epoch - 19 * 60_000;
+          }
+          return { ...active, schedules: [...schedules] };
+        },
+        async record(key, receipt) {
+          journal.push({ key, receipt });
+          if (key === "arm-intent" && changedDuring === "intent") {
+            await Promise.resolve();
+            schedules = [foreignCron];
+          }
+        },
+        async verifyMain() {
+          await Promise.resolve();
+          if (changedDuring === "main") schedules = [foreignCron];
+          if (changedDuring === "deployment") active = { ...candidate, deploymentId };
+        },
+        async setSchedules(next) {
+          writes.push(next);
+          schedules = next;
+        },
+      };
+      const error = changedDuring === "slot" ? /D1_STAGING_SLOT_UNREACHABLE/u : /D1_STAGING_WORKER_IDENTITY_INVALID/u;
+      await assert.rejects(armD1Schedule(authority, candidate, startedAt, worker), error);
+      assert.deepEqual(reads, ["initial", "final"]);
+      assert.deepEqual(writes, []);
+      assert.deepEqual(journal.at(-1), { key: "arm-refused", receipt: {
+        authoritySha256: authority.authoritySha256, providerWriteAttempted: false,
+      } });
+      if (changedDuring === "intent" || changedDuring === "main") assert.deepEqual(schedules, [foreignCron]);
+    });
+  }
+});
+
+test("cleanup preserves an altered Cron list or deployment after inert baseline validation", async context => {
+  const { bindD1Authority, closeD1Worker } = await import(owner);
+  const authority = bindD1Authority(approvedInput);
+  const foreignCron = "0 0 1 1 *";
+  for (const mutation of ["extra schedule", "deployment", "new matching schedule"]) {
+    await context.test(mutation, async () => {
+      let active = candidate;
+      let schedules = mutation === "new matching schedule" ? [] : [authority.cron];
+      const actions = [];
+      const worker = {
+        async inspect() {
+          actions.push("initial");
+          return { ...active, schedules: [...schedules] };
+        },
+        async verifyBaseline(exactVersion) {
+          assert.equal(exactVersion, versionId);
+          actions.push("baseline");
+          await Promise.resolve();
+          if (mutation === "extra schedule") schedules = [authority.cron, foreignCron];
+          if (mutation === "deployment") active = { ...candidate, deploymentId };
+          if (mutation === "new matching schedule") schedules = [authority.cron];
+        },
+        async readScheduleState() {
+          actions.push("final");
+          return { ...active, schedules: [...schedules] };
+        },
+        async setSchedules(next) { actions.push("put"); schedules = next; },
+        async activateBaseline() { actions.push("activate"); active = activeBaseline; return activeBaseline; },
+        async propagate() { actions.push("propagate"); },
+        async verifyNoIngress() { actions.push("probe"); },
+      };
+      await assert.rejects(closeD1Worker(authority, candidate, true, worker), /D1_STAGING_CLEANUP_IDENTITY_INVALID/u);
+      assert.deepEqual(actions, ["initial", "baseline", "final"]);
+      assert.deepEqual(schedules, mutation === "extra schedule" ? [authority.cron, foreignCron] : [authority.cron]);
+    });
+  }
+});
+
+
+test("a lost Cron write response leaves the arm intent unresolved", async () => {
+  const { armD1Schedule, bindD1Authority } = await import(owner);
+  const authority = bindD1Authority(approvedInput);
+  const { actions, adapters } = workerAdapters();
+  adapters.setSchedules = async next => {
+    actions.push(next);
+    throw Error("schedule response unavailable");
+  };
+  await assert.rejects(armD1Schedule(authority, candidate, startedAt, adapters), /schedule response unavailable/u);
+  assert.deepEqual(actions, ["arm-intent", "main", [authority.cron]]);
+});
