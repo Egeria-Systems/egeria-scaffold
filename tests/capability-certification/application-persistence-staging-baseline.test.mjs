@@ -121,10 +121,11 @@ function simulatedProvider(options = {}) {
         return Response.json({ total_count: options.duplicate ? 2 : 1, workflow_runs: [run] });
       }
       if (url === origin + "/" || url === origin + "/api/health") {
-        trace.push("anonymous:" + url.slice(origin.length));
+        const publicPath = url.slice(origin.length);
+        trace.push("anonymous:" + publicPath);
         assert.equal(headers?.Authorization, undefined);
         assert.equal(redirect, "manual");
-        return new Response(null, { status: options.publicStatus ?? 404 });
+        return new Response(null, { status: options.publicStatuses?.[publicPath] ?? options.publicStatus ?? 404 });
       }
       assert(url.startsWith(api + "/workers/"));
       assert.equal(headers.Authorization, "Bearer " + token);
@@ -173,7 +174,10 @@ function simulatedProvider(options = {}) {
         const evidence = options.deploymentReadEvidence?.[deploymentReads++] ?? options.deploymentEvidence;
         return body({ deployments: [{ ...deployment, ...(evidence ?? {}) }] }, pagination(1), options.legacyDeploymentErrors);
       }
-      if (path === script + "/subdomain") return body({ ...closedFlags, ...(options.routeEvidence ?? {}) });
+      if (path === script + "/subdomain") {
+        if (options.routeResponse) return options.routeResponse();
+        return body({ ...closedFlags, ...(options.routeEvidence ?? {}) });
+      }
       if (path === script + "/secrets") return body(options.secrets ?? [], options.secretInfo);
       if (path === script + "/schedules") return body({ schedules: options.schedules ?? [] }, options.scheduleInfo);
       if (path === "/workers/domains?service=" + workerName) return body(options.domains ?? [], options.domainInfo);
@@ -621,6 +625,9 @@ test("the protected D1 readback command fails a refused baseline and retains the
         assert.equal(child.stdout, "");
         assert.equal(JSON.parse(child.stderr).code, "D1_BASELINE_PUBLISHED_READBACK_UNCONFIRMED");
         assert.equal(receipt.failure, "D1_BASELINE_INGRESS_UNCONFIRMED");
+        assert.equal(receipt.ingressReadback.subdomain.matches, false);
+        assert.equal(receipt.ingressReadback.subdomain.enabled, true);
+        assert.equal(receipt.ingressReadback.customDomains.matches, true);
       }
     });
   }
@@ -710,6 +717,68 @@ test("published readback cannot verify closure on contradictory custom-domain to
   assert.equal(result.independentIngressCheckRequired, true);
   assert.equal(result.failure, "D1_BASELINE_INGRESS_UNCONFIRMED");
   assert.deepEqual(posts, []);
+});
+
+test("published D1 ingress evidence identifies refused and malformed controls without capturing provider values", async () => {
+  const { inspectPublishedD1Baseline } = await import(owner);
+  const hidden = "private-example-worker-or-domain-value";
+  const { adapters, posts } = simulatedProvider({
+    parked: true, versionEvidence: retainedTag,
+    routeResponse: () => Response.json({ errors: [{ message: hidden }] }, { status: 403 }),
+    secrets: [{ name: hidden, text: hidden }],
+    schedules: [], scheduleInfo: { ...pagination(0), total_pages: 2 },
+    domainInfo: { page: 1, count: 0, total_count: 0, per_page: 20, [hidden]: hidden },
+  });
+  let savedReceipt;
+  await inspectPublishedD1Baseline(readbackInput(), {
+    ...adapters,
+    async request(url, options) {
+      if (url === api + script + "/schedules") await new Promise(resolve => setImmediate(resolve));
+      return adapters.request(url, options);
+    },
+    async record(name, evidence) {
+      assert.equal(name, "published-baseline-readback");
+      savedReceipt = structuredClone(evidence);
+      await adapters.record(name, evidence);
+    },
+  });
+  assert.equal(savedReceipt.controlPlaneVerified, false);
+  const readback = savedReceipt.ingressReadback;
+  assert.deepEqual(readback.subdomain, { outcome: "response-refused", status: 403 });
+  assert.equal(readback.secrets.matches, false);
+  assert.equal(readback.secrets.count, 1);
+  assert.equal(readback.schedules.count, 0);
+  assert.equal(readback.schedules.matches, false);
+  assert.equal(readback.schedules.pagination.total_pages, 2);
+  assert.equal(readback.customDomains.matches, false);
+  assert.equal(readback.customDomains.count, 0);
+  assert.equal(readback.customDomains.pagination.total_pages, "absent");
+  assert.equal(readback.customDomains.pagination.extraFieldCount, 1);
+  assert.deepEqual(readback.anonymous, { root: { outcome: "not-read" }, health: { outcome: "not-read" } });
+  assert.equal(JSON.stringify(savedReceipt).includes(hidden), false);
+  assert.equal(JSON.stringify(savedReceipt).includes(token), false);
+  assert.deepEqual(posts, []);
+});
+
+test("published D1 ingress records the public denial check separately for root and health", async () => {
+  const { inspectPublishedD1Baseline } = await import(owner);
+  for (const [root, health] of [[404, 404], [530, 404], [404, 530]]) {
+    const { adapters, posts, trace } = simulatedProvider({
+      parked: true, versionEvidence: retainedTag, publicStatuses: { "/": root, "/api/health": health },
+    });
+    const result = await inspectPublishedD1Baseline(readbackInput(), adapters);
+    assert.equal(result.controlPlaneVerified, root === 404 && health === 404);
+    for (const control of ["subdomain", "secrets", "schedules", "customDomains"]) {
+      assert.equal(result.ingressReadback[control].matches, true);
+    }
+    assert.deepEqual(result.ingressReadback.anonymous, {
+      root: { outcome: "received", status: root, matches: root === 404 },
+      health: root === 404 ? { outcome: "received", status: health, matches: health === 404 } : { outcome: "not-read" },
+    });
+    assert.deepEqual(trace.filter(request => request.startsWith("anonymous:")),
+      root === 404 ? ["anonymous:/", "anonymous:/api/health"] : ["anonymous:/"]);
+    assert.deepEqual(posts, []);
+  }
 });
 
 test("published readback accepts a present empty environment mirror for omitted version bindings", async () => {
