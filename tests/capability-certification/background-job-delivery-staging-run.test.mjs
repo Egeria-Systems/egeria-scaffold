@@ -46,6 +46,11 @@ function harness() {
     seedOperationId, inspectionOwner: "queue-owner",
     queue: {
       async readInactiveTopology() { steps.push("inactive queues"); },
+      async checkResumeBaseline() {
+        steps.push("resume baseline");
+        return await options.queue.peekQueueActivity();
+      },
+      async resumeDelivery(lane) { steps.push(`resume ${lane}`); return { resumeAccepted: true }; },
       async peekQueueActivity() {
         steps.push("peek");
         return { primaryObservedCount: 0, deadLetterObservedCount: seeded ? 1 : 0 };
@@ -111,7 +116,8 @@ test("binds one native seed to the deployed candidate and corroborates delivery,
   const { options, steps, receipts, peekSignals, observationSignal } = harness();
   const result = await runQueueStaging(options);
   assert.deepEqual(steps, [
-    "inactive queues", "peek", "absent worker", "artifact and main",
+    "artifact and main", "absent worker", "resume baseline", "peek",
+    "fresh main", "resume deadLetter", "fresh main", "resume primary", "inactive queues", "fresh main",
     "closed Worker metadata", "closed empty Worker", "fresh main", "deploy candidate", "active worker",
     "current consumer", "tail", "observe", "active worker", "one seed", "dead letter", "close tail",
     "active worker", "detach known consumer", "detached worker", "deploy inert", "inert worker", "inactive queues", "peek", "dead letter",
@@ -126,21 +132,81 @@ test("binds one native seed to the deployed candidate and corroborates delivery,
   assert.equal(new Date(receipts.closure.queueObservationCompletedAt).toISOString(), receipts.closure.queueObservationCompletedAt);
   assert.equal(receipts.closure.retainedMessageDisposition, "operator-pending");
   assert.equal(receipts["seed-attempt"].inspectionOwner, "queue-owner");
+  assert.deepEqual(Object.entries(receipts).slice(0, 4), [
+    ["dead-letter-resume-attempt", { queue: "dead-letter" }],
+    ["dead-letter-resume-confirmed", { queue: "dead-letter" }],
+    ["primary-resume-attempt", { queue: "primary" }],
+    ["primary-resume-confirmed", { queue: "primary" }],
+  ]);
   const serialized = JSON.stringify(receipts);
   for (const forbidden of [seedOperationId, session.id, session.url]) assert.equal(serialized.includes(forbidden), false);
 });
 
-test("stops before deploy when the empty provider baseline or final artifact read is unconfirmed", async () => {
-  for (const reject of ["queue", "artifact"]) {
+test("never resumes delivery when the prepared artifact, absent Worker or empty provider baseline is unconfirmed", async () => {
+  for (const reject of ["queue", "artifact", "worker"]) {
     const { options, steps } = harness();
     if (reject === "queue") options.queue.peekQueueActivity = async () => ({
       primaryObservedCount: 0, deadLetterObservedCount: 1,
     });
-    else options.verifyBeforeDeploy = async () => { throw new Error("tampered artifact"); };
+    if (reject === "artifact") options.verifyBeforeDeploy = async () => { throw new Error("tampered artifact"); };
+    if (reject === "worker") options.worker.requireAbsentWorker = async () => { throw new Error("already exists"); };
     await assert.rejects(runQueueStaging(options));
+    assert.equal(steps.some((step) => step.startsWith("resume ") && step !== "resume baseline"), false);
+    if (reject === "artifact") assert.deepEqual(steps, []);
     assert.equal(steps.includes("deploy candidate"), false);
     assert.equal(steps.includes("one seed"), false);
     assert.equal(steps.includes("closed Worker metadata"), false);
+  }
+});
+
+test("stops after the last recorded resume phase when either write, journal or revision is unconfirmed", async () => {
+  const expectedTimeline = [
+    "record dead-letter-resume-attempt", "main deadLetter", "write deadLetter", "record dead-letter-resume-confirmed",
+    "record primary-resume-attempt", "main primary", "write primary", "record primary-resume-confirmed",
+  ];
+  for (const [stopIndex, stopAt] of expectedTimeline.entries()) {
+    const { options, steps, receipts } = harness();
+    const timeline = [];
+    const { record } = options;
+    let currentLane;
+    function checkpoint(step) {
+      if (stopAt === step) throw new Error("synthetic uncertainty");
+      timeline.push(step);
+    }
+    options.record = async (name, value) => {
+      currentLane = value.queue === "dead-letter" ? "deadLetter" : "primary";
+      checkpoint(`record ${name}`);
+      await record(name, value);
+    };
+    options.confirmCurrentMain = async () => { checkpoint(`main ${currentLane}`); };
+    options.queue.resumeDelivery = async (lane) => {
+      checkpoint(`write ${lane}`);
+      return { resumeAccepted: true };
+    };
+
+    await assert.rejects(runQueueStaging(options), { code: "QUEUE_STAGING_RECOVERY_REQUIRED" });
+    assert.deepEqual(timeline, expectedTimeline.slice(0, stopIndex), stopAt);
+    assert.deepEqual(steps, ["artifact and main", "absent worker", "resume baseline", "peek"], stopAt);
+    assert.equal(receipts.proof, undefined);
+    assert.equal(receipts.closure, undefined);
+  }
+});
+
+test("holds the Worker and seed when either resume acknowledgement or a fresh post-resume guard refuses", async () => {
+  for (const stopAt of ["acknowledgement", "inactive queues", "fresh main"]) {
+    const { options, steps, receipts } = harness();
+    const confirmCurrentMain = options.confirmCurrentMain;
+    let reads = 0;
+    if (stopAt === "acknowledgement") options.queue.resumeDelivery = async () => ({ resumeAccepted: false });
+    if (stopAt === "inactive queues") options.queue.readInactiveTopology = async () => { throw new Error("queue changed"); };
+    if (stopAt === "fresh main") options.confirmCurrentMain = async () => {
+      if (++reads === 3) throw new Error("stale reference");
+      await confirmCurrentMain();
+    };
+    await assert.rejects(runQueueStaging(options), { code: "QUEUE_STAGING_RECOVERY_REQUIRED" });
+    assert.equal(steps.includes("closed Worker metadata"), false);
+    assert.equal(steps.includes("one seed"), false);
+    assert.equal(receipts["primary-resume-confirmed"] !== undefined, stopAt !== "acknowledgement");
   }
 });
 
@@ -148,7 +214,13 @@ test("never publishes the generated app when the new Worker is open or its exact
   for (const reject of ["open Worker", "moved main"]) {
     const { options, steps, receipts } = harness();
     if (reject === "open Worker") options.worker.requireClosedEmptyWorker = async () => { throw new Error("route open"); };
-    else options.confirmCurrentMain = async () => { throw new Error("stale reference"); };
+    else {
+      const confirmCurrentMain = options.confirmCurrentMain;
+      options.confirmCurrentMain = async () => {
+        if (steps.includes("closed empty Worker")) throw new Error("stale reference");
+        await confirmCurrentMain();
+      };
+    }
     await assert.rejects(runQueueStaging(options), { code: "QUEUE_STAGING_RECOVERY_REQUIRED" });
     assert.deepEqual(receipts["worker-metadata"], { workerId });
     assert.equal(steps.includes("deploy candidate"), false);

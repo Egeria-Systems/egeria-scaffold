@@ -4,6 +4,7 @@ import {
   describeInactiveQueue,
   requireDeployedQueueTopology,
   requireInactiveQueueTopology,
+  requireQueueResumeResult,
 } from "./background-job-delivery-staging.mjs";
 
 const resourceIdPattern = /^[a-f0-9]{32}$/u;
@@ -93,6 +94,8 @@ export function createQueueStagingProvider(input) {
   const deadLetterUrl = `${queuesUrl}/${deadLetterQueueId}`;
   let seedState = "unattempted";
   let consumerRemovalAttempted = false;
+  let resumePhase = "baseline";
+  let resumeTopology;
 
   async function request(url, method, reason, body, operationSignal, observation) {
     try {
@@ -142,9 +145,20 @@ export function createQueueStagingProvider(input) {
     return peekMessages(response.result);
   }
 
+  async function peekQueueActivity() {
+    const primary = await peek(primaryUrl);
+    const deadLetter = await peek(deadLetterUrl);
+    return { primaryObservedCount: primary.length, deadLetterObservedCount: deadLetter.length };
+  }
+
+  function readExerciseTopology(requireTopology, signal) {
+    const allowOmittedDeliveryPause = resumePhase === "confirmed";
+    return readTopology((input) => requireTopology(input, { allowOmittedDeliveryPause }), signal);
+  }
+
   async function requireCurrentConsumer(expectedConsumerId, reason, signal) {
     try {
-      const { primary } = await readTopology(requireDeployedQueueTopology, signal);
+      const { primary } = await readExerciseTopology(requireDeployedQueueTopology, signal);
       if (primary.consumer.id !== expectedConsumerId) throw new Error();
     } catch {
       throw providerError(reason);
@@ -152,8 +166,36 @@ export function createQueueStagingProvider(input) {
   }
 
   return {
-    readInactiveTopology: () => readTopology(requireInactiveQueueTopology),
-    readDeployedTopology: () => readTopology(requireDeployedQueueTopology),
+    readInactiveTopology: () => readExerciseTopology(requireInactiveQueueTopology),
+    readDeployedTopology: () => readExerciseTopology(requireDeployedQueueTopology),
+
+    async checkResumeBaseline() {
+      if (resumePhase !== "baseline") throw providerError("RESUME_REFUSED");
+      resumePhase = "blocked";
+      const topology = await readTopology((input) => requireInactiveQueueTopology(input, { allowOmittedDeliveryPause: true }));
+      const activity = await peekQueueActivity();
+      if (activity.primaryObservedCount === 0 && activity.deadLetterObservedCount === 0) {
+        resumeTopology = topology;
+        resumePhase = "deadLetter";
+      }
+      return activity;
+    },
+
+    async resumeDelivery(lane) {
+      if ((lane !== "deadLetter" && lane !== "primary") || resumePhase !== lane) throw providerError("RESUME_REFUSED");
+      const target = resumeTopology[lane];
+      resumePhase = "blocked";
+      const { result } = await request(`${queuesUrl}/${target.id}`, "PATCH", "RESUME_UNCONFIRMED", {
+        queue_name: target.name, settings: { delivery_paused: false },
+      });
+      try {
+        requireQueueResumeResult(result, target);
+      } catch {
+        throw providerError("RESUME_UNCONFIRMED");
+      }
+      resumePhase = lane === "deadLetter" ? "primary" : "confirmed";
+      return { resumeAccepted: true };
+    },
 
     async inspectInactiveTopology() {
       const report = {
@@ -171,11 +213,7 @@ export function createQueueStagingProvider(input) {
       return report;
     },
 
-    async peekQueueActivity() {
-      const primary = await peek(primaryUrl);
-      const deadLetter = await peek(deadLetterUrl);
-      return { primaryObservedCount: primary.length, deadLetterObservedCount: deadLetter.length };
-    },
+    peekQueueActivity,
 
     async peekDeadLetterProof(seedOperationId, signal) {
       try {
