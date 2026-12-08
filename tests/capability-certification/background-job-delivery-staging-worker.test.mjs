@@ -147,6 +147,105 @@ test("refuses presence, bad statuses, partial list evidence and entries that can
   }
 });
 
+test("refuses Worker absence when an otherwise complete page fills its reported capacity", async () => {
+  const item = { id: metadataWorkerId, name: "synthetic-unrelated-worker" };
+  const fullPage = () => ok([item], { result_info: { count: 1, page: 1, per_page: 1, total_count: 1, total_pages: 1 } });
+  const { worker, calls } = setup(new Map([["workers-list", [fullPage, fullPage]]]));
+  await assert.rejects(worker.requireAbsentWorker(), error("ABSENCE_UNCONFIRMED"));
+  const report = await worker.inspectAbsentWorker();
+  assert.equal(report.matchesAbsentWorker, false);
+  assert.equal(report.outcome, "collection-refused");
+  assert.deepEqual(report.fields.pagination, {
+    shape: "object", count: "expected", page: "expected", perPage: "different", totalCount: "expected",
+    totalPages: "expected", unknownFieldCount: 0,
+  });
+  assert.deepEqual(calls.map(({ url, method }) => [method, url]), [["GET", workersListUrl], ["GET", workersListUrl]]);
+});
+
+test("observes the same bounded Worker inventory request and absence decision as the protected guard", async () => {
+  const items = [{ id: "a".repeat(32), name: "synthetic-unrelated-worker", annotation: privateCanary }];
+  const { worker, calls } = setup(new Map([["workers-list", [workersPage(items), workersPage(items)]]]));
+
+  const report = await worker.inspectAbsentWorker();
+  assert.deepEqual(report, {
+    schemaVersion: 1, matchesAbsentWorker: true, outcome: "received", status: 200, linkPresent: false,
+    fields: {
+      result: "array", resultCount: 1,
+      pagination: { shape: "object", count: "expected", page: "expected", perPage: "expected", totalCount: "expected",
+        totalPages: "expected", unknownFieldCount: 0 },
+      identities: { invalidNameCount: 0, invalidIdCount: 0, duplicateNameCount: 0, duplicateIdCount: 0, exactWorkerPresent: false },
+    },
+  });
+  assert.deepEqual(await worker.requireAbsentWorker(), { workerName, absent: true });
+  assert.deepEqual(calls.map(({ url, signal, ...options }) => {
+    assert.ok(signal instanceof AbortSignal);
+    return { url, ...options };
+  }), Array.from({ length: 2 }, () => ({
+    url: workersListUrl, method: "GET", redirect: "error", body: undefined,
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+  })));
+});
+
+test("reports only fixed outcomes for unreachable, unreadable, linked or rejected Worker responses", async () => {
+  const cases = [
+    [() => { throw new Error(privateCanary); }, { outcome: "transport-unconfirmed" }],
+    [() => Response.json({ secret: privateCanary }, { status: 403 }),
+      { outcome: "response-refused", status: 403, linkPresent: false }],
+    [() => new Response(privateCanary, { headers: { "Content-Type": "application/json" } }),
+      { outcome: "response-refused", status: 200, linkPresent: false }],
+    [() => new Response(JSON.stringify({ success: true, result: [] }), { headers: {
+      "Content-Type": "application/json", Link: `<https://example.invalid/${privateCanary}>; rel=next`,
+    } }), { outcome: "response-refused", status: 200, linkPresent: true }],
+    [() => Response.json({ success: true, errors: [{ message: privateCanary }] }),
+      { outcome: "envelope-refused", status: 200, linkPresent: false }],
+  ];
+  for (const [reply, expected] of cases) {
+    const { worker, calls } = setup(new Map([["workers-list", [reply, reply]]]));
+    assert.deepEqual(await worker.inspectAbsentWorker(), {
+      schemaVersion: 1, matchesAbsentWorker: false, ...expected,
+    });
+    await assert.rejects(worker.requireAbsentWorker(), error("ABSENCE_UNCONFIRMED"));
+    assert.deepEqual(calls.map(({ url, method }) => [method, url]), [["GET", workersListUrl], ["GET", workersListUrl]]);
+  }
+});
+
+test("classifies rejected Worker pagination and identities without reporting values or weakening absence", async () => {
+  const items = [
+    { id: metadataWorkerId, name: workerName, annotation: privateCanary },
+    { id: metadataWorkerId, name: workerName },
+    { id: privateCanary, name: ` ${privateCanary}` },
+  ];
+  const cases = [
+    [
+      () => ok(items, { result_info: { count: 17, page: 1, per_page: null, total_pages: 2, [privateCanary]: privateCanary } }),
+      {
+        result: "array", resultCount: 3,
+        pagination: { shape: "object", count: "different", page: "expected", perPage: "invalid", totalCount: "absent",
+          totalPages: "different", unknownFieldCount: 1 },
+        identities: { invalidNameCount: 1, invalidIdCount: 1, duplicateNameCount: 1, duplicateIdCount: 1, exactWorkerPresent: true },
+      },
+    ],
+    [
+      () => ok(Array(101).fill(privateCanary), { result_info: [] }),
+      { result: "over-limit", pagination: { shape: "invalid" } },
+    ],
+    [() => ok(undefined), { result: "absent", pagination: { shape: "absent" } }],
+  ];
+  for (const [reply, fields] of cases) {
+    const { worker, calls } = setup(new Map([["workers-list", [reply, reply]]]));
+    const report = await worker.inspectAbsentWorker();
+    assert.deepEqual(report, {
+      schemaVersion: 1, matchesAbsentWorker: false, outcome: "collection-refused", status: 200, linkPresent: false,
+      fields,
+    });
+    await assert.rejects(worker.requireAbsentWorker(), error("ABSENCE_UNCONFIRMED"));
+    assert.deepEqual(methods(calls), ["GET", "GET"]);
+    for (const secret of [privateCanary, metadataWorkerId, workerName]) {
+      assert.equal(JSON.stringify(report).includes(secret), false);
+    }
+  }
+});
+
 test("attests the exact native bindings and closed controls on one unchanged active deployment", async () => {
   const replies = readbacks();
   replies.set("settings", [ok({ bindings: [...bindings].reverse(), tail_consumers: [], annotations: { privateCanary } })]);

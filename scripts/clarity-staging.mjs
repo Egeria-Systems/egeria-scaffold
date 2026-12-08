@@ -96,7 +96,7 @@ export function readClarityBrowserReceipt(value, mode) {
 
 export function readClarityTrafficCheckpoint(value) {
   const refusalKinds = ["applicationMethod", "applicationDiagnostic", "unsupportedRoute", "consentOrWindow", "budget", "providerTransport"];
-  const validDisposition = (status) => status === "not-attempted" || status === "unconfirmed" ||
+  const validDisposition = (status) => status === "not-attempted" || status === "unconfirmed" || status === 101 ||
     (Number.isInteger(status) && status >= 200 && status <= 599);
   const { tag, collection } = value?.lanes ?? {};
   if (value?.mode !== "live" || !validDisposition(tag) || !validDisposition(collection) ||

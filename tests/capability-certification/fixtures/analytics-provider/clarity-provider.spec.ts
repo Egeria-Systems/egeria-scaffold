@@ -1,9 +1,11 @@
 import { renameSync, writeFileSync } from "node:fs";
+import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
+import { request as requestHttps } from "node:https";
 import { gzipSync } from "node:zlib";
 import type { BrowserContext, Page, Request, Route } from "@playwright/test";
-import { createAnalyticsConsentRecord, parseAnalyticsConsentRecord } from "../../src/integrations/analytics/analytics-consent-state";
+import { parseAnalyticsConsentRecord } from "../../src/integrations/analytics/analytics-consent-state";
 import { analyticsConsentStorageKey as storageKey } from "../../src/integrations/analytics/analytics-runtime";
-import { expect, test } from "./application-test";
+import { expect, test, type OpenApplicationPage } from "./application-test";
 
 const provider = "microsoft-clarity";
 const purpose = "consented-experience-analysis";
@@ -24,6 +26,7 @@ type Preference = "absent" | "denied" | "granted" | "invalid";
 type ProviderDisposition = "not-attempted" | "unconfirmed" | number;
 type ApplicationRefusal = "applicationMethod" | "applicationDiagnostic";
 type Refusal = ApplicationRefusal | "unsupportedRoute" | "consentOrWindow" | "budget" | "providerTransport";
+type JourneyFixtures = { page: Page; context: BrowserContext; baseURL: string | undefined; openApplicationPage: OpenApplicationPage };
 
 function requireInputs(baseURL?: string): { origin: URL; site: string; project: string; mode: Mode; output: string } {
   const origin = URL.parse(baseURL ?? "");
@@ -191,20 +194,6 @@ if (process.env.CLARITY_STAGING_MODE === "controlled") {
     await page.goto(url);
   }
 
-  test("a future-dated saved Clarity grant does not authorize transport", async ({ page, baseURL }) => {
-    const { origin, site, project } = requireInputs(baseURL);
-    await openConsentObservationPage(page, origin);
-    const now = await page.evaluate(() => Date.now());
-    const record = createAnalyticsConsentRecord(
-      [{ purpose, decision: "granted" }],
-      [{ provider, purpose }],
-      { collectionEnabled: true, applicationEnvironment: "staging", siteOrigin: site, destinations: [{ provider, destination: project }] },
-      new Date(now + 60_000),
-    );
-    await page.evaluate(({ key, record }) => localStorage.setItem(key, JSON.stringify(record)), { key: storageKey, record });
-    expect(await preference(page, site, project)).toBe("invalid");
-  });
-
   for (const grant of [{ label: "implicit", arguments: [] }, { label: "explicit", arguments: [true] }]) {
     test(`advertising consent observation detects a late ${grant.label} legacy grant`, async ({ page, baseURL }) => {
       const { origin } = requireInputs(baseURL);
@@ -269,16 +258,20 @@ if (process.env.CLARITY_STAGING_MODE === "controlled") {
       Origin: origin, Accept: "application/x-clarity-gzip", "Content-Type": "text/plain",
     });
     expect(collectionRequestHeaders(plain, { accept: "*/*" }, origin)).toEqual({ Origin: origin });
+    expect(collectionRequestHeaders(plain, { "content-type": "text/plain;charset=UTF-8" }, origin)).toEqual({
+      Origin: origin, "Content-Type": "text/plain;charset=UTF-8",
+    });
+    expect(() => collectionRequestHeaders(plain, { "content-type": "application/json" }, origin)).toThrow("CLARITY_COLLECTION_ENVELOPE_REFUSED");
     expect(() => collectionRequestHeaders(zipped, { accept: "*/*" }, origin)).toThrow("CLARITY_COLLECTION_ENVELOPE_REFUSED");
     expect(() => collectionRequestHeaders(plain, requestHeaders, origin)).toThrow("CLARITY_COLLECTION_ENVELOPE_REFUSED");
 
-    const responseHeaders = new Headers({
-      "access-control-allow-origin": origin, "access-control-allow-credentials": "true", "set-cookie": "local-only",
-    });
+    const responseHeaders: IncomingHttpHeaders = {
+      "access-control-allow-origin": origin, "access-control-allow-credentials": "true", "set-cookie": ["local-only"],
+    };
     expect(collectionResponseHeaders(responseHeaders, origin)).toEqual({
       "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Credentials": "true",
     });
-    const refusedHeaders: HeadersInit[] = [
+    const refusedHeaders: IncomingHttpHeaders[] = [
       { "access-control-allow-credentials": "true" },
       { "access-control-allow-origin": "*", "access-control-allow-credentials": "true" },
       { "access-control-allow-origin": "https://another.example.invalid", "access-control-allow-credentials": "true" },
@@ -286,7 +279,7 @@ if (process.env.CLARITY_STAGING_MODE === "controlled") {
       { "access-control-allow-origin": origin, "access-control-allow-credentials": "false" },
     ];
     for (const headers of refusedHeaders) {
-      expect(() => collectionResponseHeaders(new Headers(headers), origin)).toThrow("CLARITY_PROVIDER_RESPONSE_REFUSED");
+      expect(() => collectionResponseHeaders(headers, origin)).toThrow("CLARITY_PROVIDER_RESPONSE_REFUSED");
     }
   });
 
@@ -346,21 +339,13 @@ if (process.env.CLARITY_STAGING_MODE === "controlled") {
   });
 }
 
-async function readTagBody(response: Response) {
-  const stream = response.body?.getReader();
-  if (!stream) throw new Error("CLARITY_TAG_EMPTY");
-  const chunks: Uint8Array[] = [];
+async function readTagBody(response: IncomingMessage) {
+  const chunks: Buffer[] = [];
   let size = 0;
-  try {
-    for (;;) {
-      const { value, done } = await stream.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > scriptLimit) throw new Error("CLARITY_TAG_TOO_LARGE");
-      chunks.push(value);
-    }
-  } finally {
-    void stream.cancel().catch(() => {});
+  for await (const chunk of response) {
+    size += chunk.byteLength;
+    if (size > scriptLimit) throw new Error("CLARITY_TAG_TOO_LARGE");
+    chunks.push(chunk);
   }
   if (size === 0) throw new Error("CLARITY_TAG_EMPTY");
   return Buffer.concat(chunks);
@@ -370,7 +355,7 @@ function collectionRequestHeaders(data: Buffer | null, headers: Record<string, s
   const contentType = headers["content-type"];
   const accept = headers.accept ?? "";
   if (!data || data.byteLength === 0 || data.byteLength > bodyLimit ||
-      (contentType !== undefined && !/^[\x20-\x7e]{1,128}$/u.test(contentType))) {
+      (contentType !== undefined && !/^text\/plain(?:;charset=utf-8)?$/iu.test(contentType))) {
     throw new Error("CLARITY_COLLECTION_ENVELOPE_REFUSED");
   }
   const gzip = data.byteLength >= 18 && data[0] === 0x1f && data[1] === 0x8b && data[2] === 0x08;
@@ -384,20 +369,33 @@ function collectionRequestHeaders(data: Buffer | null, headers: Record<string, s
   };
 }
 
-function collectionResponseHeaders(headers: Headers, origin: string): Record<string, string> {
+function collectionResponseHeaders(headers: IncomingHttpHeaders, origin: string): Record<string, string> {
   // Playwright can synthesize missing CORS headers during cross-origin fulfillment.
-  if (headers.get("access-control-allow-origin") !== origin ||
-      headers.get("access-control-allow-credentials") !== "true") {
+  if (headers["access-control-allow-origin"] !== origin || headers["access-control-allow-credentials"] !== "true") {
     throw new Error("CLARITY_PROVIDER_RESPONSE_REFUSED");
   }
   return { "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Credentials": "true" };
+}
+
+function requestProviderOnce(url: string, method: "GET" | "POST", headers: Record<string, string>, body: Buffer | null, signal: AbortSignal) {
+  return new Promise<IncomingMessage>((resolve, reject) => {
+    // Node fetch can replay a request after HTTP 421 beneath the browser route's budget.
+    const request = requestHttps(url, { method, headers, signal, agent: false }, resolve);
+    request.once("error", reject);
+    request.once("upgrade", (response, socket) => {
+      socket.destroy();
+      resolve(response);
+    });
+    request.end(body ?? undefined);
+  });
 }
 
 async function fulfillProvider(route: Route, lane: Lane, mode: Mode, origin: URL, deadline: number,
   record: (disposition: ProviderDisposition) => void) {
   const request = route.request();
   const data = request.postDataBuffer();
-  const headers = lane === "collection" ? collectionRequestHeaders(data, request.headers(), origin.origin) : { Origin: origin.origin };
+  const headers = lane === "collection" ? collectionRequestHeaders(data, request.headers(), origin.origin) :
+    { Origin: origin.origin, "Accept-Encoding": "identity" };
   if (mode === "controlled") {
     if (lane === "tag") {
       await route.fulfill({ status: 200, contentType: "application/javascript", body: controlledTag });
@@ -410,30 +408,31 @@ async function fulfillProvider(route: Route, lane: Lane, mode: Mode, origin: URL
   if (remaining <= 0) throw new Error("CLARITY_OBSERVATION_EXPIRED");
   record("unconfirmed");
   console.log(lane === "tag" ? "Clarity provider tag request unconfirmed" : "Clarity provider collection request unconfirmed");
-  const response = await fetch(request.url(), {
-    method: lane === "tag" ? "GET" : "POST",
-    // Send no browser credentials or cookie jar. Preserve only the verified upload metadata.
-    headers,
-    ...(lane === "collection" && data ? { body: new Uint8Array(data) } : {}),
-    redirect: "manual",
-    signal: AbortSignal.timeout(Math.min(8000, remaining)),
-  });
-  record(response.status);
-  const type = response.headers.get("content-type") ?? "";
-  if (!response.ok || (lane === "tag" && (response.status !== 200 || !scriptMedia.test(type)))) {
-    void response.body?.cancel().catch(() => {});
-    throw new Error("CLARITY_PROVIDER_RESPONSE_REFUSED");
+  const response = await requestProviderOnce(request.url(), lane === "tag" ? "GET" : "POST", headers,
+    lane === "collection" ? data : null, AbortSignal.timeout(Math.min(8000, remaining)));
+  try {
+    const status = response.statusCode;
+    if (status === undefined || status < 100 || status > 599) throw new Error("CLARITY_PROVIDER_RESPONSE_REFUSED");
+    record(status);
+    if (status < 200 || status >= 300) throw new Error("CLARITY_PROVIDER_RESPONSE_REFUSED");
+    if (lane === "tag") {
+      const types = response.headersDistinct["content-type"];
+      const type = types?.[0];
+      const encoding = response.headers["content-encoding"]?.toLowerCase();
+      if (status !== 200 || types?.length !== 1 || !type || !scriptMedia.test(type) || (encoding !== undefined && encoding !== "identity")) {
+        throw new Error("CLARITY_PROVIDER_RESPONSE_REFUSED");
+      }
+      await route.fulfill({ status, contentType: type, body: await readTagBody(response) });
+    } else {
+      await route.fulfill({ status, headers: collectionResponseHeaders(response.headers, origin.origin) });
+    }
+    return status;
+  } finally {
+    response.destroy();
   }
-  if (lane === "tag") {
-    await route.fulfill({ status: 200, contentType: type, body: await readTagBody(response) });
-  } else {
-    void response.body?.cancel().catch(() => {});
-    await route.fulfill({ status: response.status, headers: collectionResponseHeaders(response.headers, origin.origin) });
-  }
-  return response.status;
 }
 
-test("Clarity transport and cookies follow the staged app's saved preference", async ({ page, context, baseURL, openApplicationPage }) => {
+async function verifyClarityJourney({ page, context, baseURL, openApplicationPage }: JourneyFixtures, futureAtCollection: boolean) {
   test.setTimeout(90_000);
   const { origin, site, project, mode, output } = requireInputs(baseURL);
   const attempts: Record<Phase, number> = { fresh: 0, denied: 0, granted: 0, withdrawing: 0, withdrawn: 0 };
@@ -469,6 +468,25 @@ test("Clarity transport and cookies follow the staged app's saved preference", a
 
   checkpoint();
   await observeAdvertisingConsent(page, origin);
+  if (futureAtCollection) {
+    expect(mode).toBe("controlled");
+    await page.addInitScript(({ collection, key }) => {
+      const send = window.fetch.bind(window);
+      window.fetch = (input, options) => {
+        if (input === collection) {
+          const raw = window.localStorage.getItem(key);
+          if (raw === null) throw new Error("SYNTHETIC_CONSENT_MISSING");
+          const record = JSON.parse(raw);
+          const duration = Date.parse(record.expiresAt) - Date.parse(record.decidedAt);
+          const future = Date.now() + 60_000;
+          window.localStorage.setItem(key, JSON.stringify({
+            ...record, decidedAt: new Date(future).toISOString(), expiresAt: new Date(future + duration).toISOString(),
+          }));
+        }
+        return send(input, options);
+      };
+    }, { collection: collectionUrl, key: storageKey });
+  }
   page.on("framenavigated", frame => {
     if (frame === page.mainFrame() && phase === "withdrawing") phase = "withdrawn";
   });
@@ -533,6 +551,15 @@ test("Clarity transport and cookies follow the staged app's saved preference", a
   phase = "granted";
   await action(page, "save").click();
   await expect(page.locator("#analytics-microsoft-clarity")).toHaveCount(1);
+  if (futureAtCollection) {
+    await expect.poll(() => refusals.consentOrWindow + Number(status.collection !== undefined), { timeout: observationMs }).toBe(1);
+    expect(status.tag).toBe(200);
+    expect(requested.collection).toBe(true);
+    expect(refusals.consentOrWindow).toBe(1);
+    expect(status.collection).toBeUndefined();
+    expect(await preference(page, site, project)).toBe("invalid");
+    return;
+  }
   await expect.poll(() => status.collection ?? 0, { timeout: observationMs }).toBeGreaterThanOrEqual(200);
   await expect.poll(async () => (await cookies(context, origin)).length).toBeGreaterThan(0);
   const observedCookies = await cookies(context, origin);
@@ -563,4 +590,12 @@ test("Clarity transport and cookies follow the staged app's saved preference", a
     grant: { preference: grantedPreference, adStorageDenied: adsDenied, tagStatus: status.tag, collectionStatus: status.collection, cookies: observedCookies },
     withdrawal: { ...withdrawal, blockedBeforeReload: attempts.withdrawing },
   }) + "\n", { flag: "wx", mode: 0o600 });
-});
+}
+
+test("Clarity transport and cookies follow the staged app's saved preference", ({ page, context, baseURL, openApplicationPage }) =>
+  verifyClarityJourney({ page, context, baseURL, openApplicationPage }, false));
+
+if (process.env.CLARITY_STAGING_MODE === "controlled") {
+  test("a future-dated saved Clarity grant refuses collection through the browser route", ({ page, context, baseURL, openApplicationPage }) =>
+    verifyClarityJourney({ page, context, baseURL, openApplicationPage }, true));
+}

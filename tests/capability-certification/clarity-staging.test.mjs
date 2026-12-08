@@ -127,6 +127,8 @@ test("accepts only a redacted bounded consent and transport receipt for its exac
     { freshDenial: { ...safeReceipt.freshDenial, attempts: 1 } },
     { persistedDenial: { ...safeReceipt.persistedDenial, cookieCount: 1 } },
     { grant: { ...safeReceipt.grant, adStorageDenied: false } },
+    { grant: { ...safeReceipt.grant, tagStatus: 101 } },
+    { grant: { ...safeReceipt.grant, collectionStatus: 101 } },
     { grant: { ...safeReceipt.grant, collectionStatus: 302 } },
     { grant: { ...safeReceipt.grant, cookies: [] } },
     { grant: { ...safeReceipt.grant, cookies: [{ ...safeReceipt.grant.cookies[0], value: "private" }] } },
@@ -190,13 +192,21 @@ test("the checkpoint command emits closed-schema failure evidence without exposi
       GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_RUN_ATTEMPT: "1", GITHUB_SHA: revision,
       EXPECTED_REVISION: revision, DEPLOY_URL: origin },
   });
-  await writeFile(file, JSON.stringify(checkpoint), { mode: 0o600 });
-  const allowed = runCommand();
-  assert.equal(allowed.status, 0, allowed.stderr);
-  assert.equal(allowed.stdout, "Clarity traffic checkpoint " + JSON.stringify(checkpoint) + "\n");
-  await writeFile(file, JSON.stringify({ ...checkpoint, responseBody: "private" }));
-  const refused = runCommand();
-  assert.equal(refused.status, 1);
-  assert.equal(refused.stdout, "");
-  assert.equal(refused.stderr, "CLARITY_STAGING_CHECKPOINT_INVALID\n");
+  const tagUpgrade = { ...checkpoint, lanes: { tag: 101, collection: "not-attempted" } };
+  const admitted = [checkpoint, tagUpgrade, { ...checkpoint, lanes: { tag: 200, collection: 101 } }];
+  const rejected = [
+    { ...checkpoint, lanes: { tag: 200, collection: 103 } },
+    { ...tagUpgrade, responseBody: "private" },
+    { ...tagUpgrade, lanes: { tag: 101, collection: 101 } },
+  ];
+  const output = [];
+  for (const value of [...admitted, ...rejected]) {
+    await writeFile(file, JSON.stringify(value), { mode: 0o600 });
+    const { status, stdout, stderr } = runCommand();
+    output.push({ status, stdout, stderr });
+  }
+  assert.deepEqual(output, [
+    ...admitted.map(value => ({ status: 0, stdout: "Clarity traffic checkpoint " + JSON.stringify(value) + "\n", stderr: "" })),
+    ...rejected.map(() => ({ status: 1, stdout: "", stderr: "CLARITY_STAGING_CHECKPOINT_INVALID\n" })),
+  ]);
 });
