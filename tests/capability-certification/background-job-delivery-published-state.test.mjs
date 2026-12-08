@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
+import https from "node:https";
+import { Readable } from "node:stream";
 import test from "node:test";
 import { inspectPublishedQueue } from "../../scripts/background-job-delivery-published-state.mjs";
 
@@ -14,6 +17,8 @@ const script = "/workers/scripts/stateful-validation-staging";
 const worker = `/workers/workers/${workerId}`;
 const inventory = "/workers/workers?page=1&per_page=100";
 const knownPrivate = "test-private-provider-value";
+const consumerId = "e".repeat(32);
+const consumerPath = "/queues/" + primaryQueueId + "/consumers/" + consumerId;
 const fingerprint = (value) => createHash("sha256").update(value).digest("hex");
 const input = {
   accountId, primaryQueueId, deadLetterQueueId, token: "synthetic-provider-credential",
@@ -99,9 +104,25 @@ test("missing paired fingerprint stops before provider traffic", async () => {
   assert.deepEqual(requests, []);
 });
 
+function mockExactConsumer(context, reply = () => ({ status: 404 })) {
+  const requests = [];
+  context.mock.method(https, "request", (url, options, onResponse) => {
+    const request = new EventEmitter();
+    request.end = () => {
+      requests.push({ url, options });
+      const { status, headers = {}, bytes = [] } = reply();
+      const response = Readable.from(bytes);
+      response.statusCode = status;
+      response.headersDistinct = headers;
+      onResponse(response);
+    };
+    return request;
+  });
+  return requests;
+}
+
 function publishedHarness(replaceResponse) {
   const { fetch } = harness();
-  const consumerId = "e".repeat(32);
   const primary = "stateful-validation-jobs-staging";
   const deadLetter = "stateful-validation-jobs-staging-dead";
   const bindings = [
@@ -146,7 +167,8 @@ function publishedHarness(replaceResponse) {
   };
 }
 
-test("the captured snapshots distinguish strict Queue admission from the retained post-resume semantics", async () => {
+test("the captured snapshots distinguish strict Queue admission from the retained post-resume semantics", async (context) => {
+  mockExactConsumer(context);
   const report = await inspectPublishedQueue({ ...input, fetch: publishedHarness() });
   assert.equal(report.workerGuard, "accepted");
   assert.equal(report.queueGuard, "refused");
@@ -155,7 +177,8 @@ test("the captured snapshots distinguish strict Queue admission from the retaine
   assert.equal(JSON.stringify(report).includes("e".repeat(32)), false);
 });
 
-test("unknown Queue fields identify their precise record without emitting their names", async () => {
+test("unknown Queue fields identify their precise record without emitting their names", async (context) => {
+  mockExactConsumer(context);
   const inspect = location => inspectPublishedQueue({ ...input, fetch: publishedHarness((path, value) => {
     if (path !== "/queues/" + primaryQueueId) return;
     value[location][knownPrivate] = true;
@@ -177,7 +200,8 @@ test("unknown Queue fields identify their precise record without emitting their 
   assert.equal(consumer.observations.primary.consumerSettings.additionalFieldCount, 1);
 });
 
-test("malformed binding names are reported as unknown without coercion or suppressed evidence", async () => {
+test("malformed binding names are reported as unknown without coercion or suppressed evidence", async (context) => {
+  const requests = mockExactConsumer(context);
   const report = await inspectPublishedQueue({ ...input, fetch: publishedHarness((path, value) => {
     if (path !== script + "/settings") return;
     value.bindings[0].name = { toString: null, valueOf: null };
@@ -185,9 +209,11 @@ test("malformed binding names are reported as unknown without coercion or suppre
   }) });
   assert.equal(report.workerGuard, "refused");
   assert.equal(report.observations.settings.bindings[0].name, "unknown");
+  assert.deepEqual(requests, []);
 });
 
-test("a provider envelope with an unrepresentable number cannot become a null-envelope proof in replay", async () => {
+test("a provider envelope with an unrepresentable number cannot become a null-envelope proof in replay", async (context) => {
+  const requests = mockExactConsumer(context);
   const report = await inspectPublishedQueue({ ...input, fetch: publishedHarness((path, value) => {
     if (path !== worker) return;
     const text = '{"success":true,"errors":1e999,"result":' + JSON.stringify(value) + '}';
@@ -195,9 +221,11 @@ test("a provider envelope with an unrepresentable number cannot become a null-en
   }) });
   assert.equal(report.observations.metadata.errors, "other");
   assert.equal(report.workerGuard, "refused");
+  assert.deepEqual(requests, []);
 });
 
-test("two individually valid guards still report a changed consumer identity", async () => {
+test("two individually valid guards still report a changed consumer identity", async (context) => {
+  const requests = mockExactConsumer(context);
   const report = await inspectPublishedQueue({ ...input, fetch: publishedHarness((path, value) => {
     if (path !== "/queues/" + primaryQueueId) return;
     value.consumers[0].consumer_id = "f".repeat(32);
@@ -206,9 +234,11 @@ test("two individually valid guards still report a changed consumer identity", a
   assert.equal(report.workerGuard, "accepted");
   assert.equal(report.postResumeQueueGuard, "accepted");
   assert.equal(report.postResumeConsumerCorrespondence, "different");
+  assert.deepEqual(requests, []);
 });
 
-test("Worker guard replay retains the original bounded byte length", async () => {
+test("Worker guard replay retains the original bounded byte length", async (context) => {
+  mockExactConsumer(context);
   const report = await inspectPublishedQueue({ ...input, fetch: publishedHarness((path, value) => {
     if (path !== script + "/settings") return;
     const text = '{"success":true,"errors":[],"result":' + JSON.stringify(value) +
@@ -220,4 +250,98 @@ test("Worker guard replay retains the original bounded byte length", async () =>
   assert.equal(report.workerGuard, "accepted");
   assert.equal(report.postResumeConsumerCorrespondence, "matched");
   assert.equal(JSON.stringify(report).includes("ignored"), false);
+});
+
+test("the published diagnostic reads the jointly identified Consumer with one unpooled GET", async (context) => {
+  const bytes = Buffer.from(JSON.stringify({ success: true, errors: [], result: {
+    consumer_id: consumerId, type: "worker", script: "stateful-validation-staging",
+    queue_id: primaryQueueId, worker_id: workerId, [knownPrivate]: knownPrivate,
+  } }));
+  const requests = mockExactConsumer(context, () => ({
+    status: 200, headers: { "content-type": ["application/json"] }, bytes: [bytes],
+  }));
+  const fetched = [];
+  const base = publishedHarness();
+  const report = await inspectPublishedQueue({ ...input, fetch: (url, options) => {
+    if (url.includes("/consumers/")) fetched.push(url);
+    return base(url, options);
+  } });
+  assert.equal(requests.length, 1);
+  assert.deepEqual(fetched, []);
+  assert.equal(requests[0].url, origin + consumerPath);
+  assert.equal(requests[0].options.method, "GET");
+  assert.equal(requests[0].options.agent, false);
+  assert.equal(requests[0].options.headers.Authorization, "Bearer " + input.token);
+  assert.equal(requests[0].options.headers["Accept-Encoding"], "identity");
+  assert.ok(requests[0].options.signal instanceof AbortSignal);
+  assert.equal(report.observations.exactConsumer.consumer.idMatchesWorkerReference, true);
+  assert.equal(report.observations.exactConsumer.consumer.workerLegacyName, "expected");
+  assert.equal(report.observations.exactConsumer.consumer.queueId, "expected");
+  assert.equal(report.observations.exactConsumer.consumer.workerId, "expected");
+  assert.doesNotMatch(JSON.stringify(report), new RegExp([knownPrivate, consumerId, workerId, primaryQueueId].join("|"), "u"));
+});
+
+test("a different returned Consumer is reported as a mismatch after one exact lookup", async (context) => {
+  const otherConsumer = "f".repeat(32);
+  const bytes = Buffer.from(JSON.stringify({ success: true, errors: [], result: {
+    consumer_id: otherConsumer, type: "worker",
+  } }));
+  const requests = mockExactConsumer(context, () => ({
+    status: 200, headers: { "content-type": ["application/json"] }, bytes: [bytes],
+  }));
+  const report = await inspectPublishedQueue({ ...input, fetch: publishedHarness() });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, origin + consumerPath);
+  assert.equal(report.observations.exactConsumer.outcome, "received");
+  assert.equal(report.observations.exactConsumer.consumer.idValid, true);
+  assert.equal(report.observations.exactConsumer.consumer.idMatchesWorkerReference, false);
+  assert.doesNotMatch(JSON.stringify(report), new RegExp([otherConsumer, consumerId, input.token].join("|"), "u"));
+});
+
+test("the exact Consumer read records the first refusal without resending or following a redirect", async (context) => {
+  let nextStatus = 421;
+  const requests = mockExactConsumer(context, () => ({
+    status: nextStatus, headers: { location: ["https://other.invalid/"] },
+  }));
+  for (const status of [421, 302]) {
+    nextStatus = status;
+    const sends = requests.length;
+    const report = await inspectPublishedQueue({ ...input, fetch: publishedHarness() });
+    assert.equal(requests.length, sends + 1);
+    assert.equal(report.observations.exactConsumer.outcome, "response-refused");
+    assert.equal(report.observations.exactConsumer.status, status);
+    assert.equal(report.observations.exactConsumer.consumer.shape, "absent");
+    assert.equal(JSON.stringify(report).includes("other.invalid"), false);
+  }
+});
+
+test("the exact Consumer read refuses non-identity encoding and an oversized response", async (context) => {
+  const bytes = Buffer.from(JSON.stringify({ success: true, errors: [], result: { consumer_id: consumerId } }));
+  let headers = { "content-type": ["application/json"], "content-encoding": ["gzip"] };
+  const requests = mockExactConsumer(context, () => ({ status: 200, headers, bytes: [bytes] }));
+  for (const responseHeaders of [headers, { "content-type": ["application/json"], "content-length": ["65537"] }]) {
+    headers = responseHeaders;
+    const report = await inspectPublishedQueue({ ...input, fetch: publishedHarness() });
+    assert.equal(report.observations.exactConsumer.outcome, "response-refused");
+    assert.equal(report.observations.exactConsumer.consumer.shape, "absent");
+  }
+  assert.equal(requests.length, 2);
+});
+
+test("a different current Consumer refuses before exact Consumer lookup", async (context) => {
+  const requests = mockExactConsumer(context);
+  const fetched = [];
+  const base = publishedHarness((path, value) => {
+    if (path !== "/queues/" + primaryQueueId) return;
+    value.consumers[0].consumer_id = "f".repeat(32);
+    return Response.json({ success: true, errors: [], result: value });
+  });
+  const report = await inspectPublishedQueue({ ...input, fetch: (...args) => {
+    if (args[0].includes("/consumers/")) fetched.push(args[0]);
+    return base(...args);
+  } });
+  assert.deepEqual(requests, []);
+  assert.deepEqual(fetched, []);
+  assert.equal(report.observations.exactConsumer.outcome, "not-qualified");
+  assert.equal(report.workerGuard, "accepted");
 });
