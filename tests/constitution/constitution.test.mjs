@@ -2956,8 +2956,12 @@ test("the Clarity workflow cannot deploy without its compiled checks, exact pred
   assert.equal(compiled.environment, undefined);
   assert.deepEqual(compiled.permissions, { contents: "read" });
   assert.deepEqual(compiled.strategy.matrix, { group: ["contracts", "analytics"] });
-  assert.equal(compiled.steps.at(-1).env.EGERIA_CLI_TEST_SCOPE, "${{ matrix.group }}");
-  assert.equal(compiled.steps.at(-1).run, "pnpm --filter @egeria-systems/cli run test");
+  assert.equal(compiled["continue-on-error"], undefined);
+  const compiledTest = compiled.steps.at(-1);
+  assert.equal(compiledTest.if, undefined);
+  assert.equal(compiledTest["continue-on-error"], undefined);
+  assert.equal(compiledTest.env.EGERIA_CLI_TEST_SCOPE, "${{ matrix.group }}");
+  assert.equal(compiledTest.run, "pnpm --filter @egeria-systems/cli run test");
   assert.doesNotMatch(JSON.stringify(compiled), /secrets\.|github\.token/u);
   assert.equal(protectedJob.if, firstAttempt);
   assert.deepEqual(protectedJob.needs, ["verify-compiled-cli"]);

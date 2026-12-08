@@ -172,10 +172,16 @@ if (process.env.CLARITY_STAGING_MODE === "controlled") {
     expect(collectionResponseHeaders(responseHeaders, origin)).toEqual({
       "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Credentials": "true",
     });
-    responseHeaders.set("access-control-allow-origin", "*");
-    expect(collectionResponseHeaders(responseHeaders, origin)).toEqual({ "Access-Control-Allow-Origin": "*" });
-    responseHeaders.set("access-control-allow-origin", "https://another.example.invalid");
-    expect(collectionResponseHeaders(responseHeaders, origin)).toEqual({});
+    const refusedHeaders: HeadersInit[] = [
+      { "access-control-allow-credentials": "true" },
+      { "access-control-allow-origin": "*", "access-control-allow-credentials": "true" },
+      { "access-control-allow-origin": "https://another.example.invalid", "access-control-allow-credentials": "true" },
+      { "access-control-allow-origin": origin },
+      { "access-control-allow-origin": origin, "access-control-allow-credentials": "false" },
+    ];
+    for (const headers of refusedHeaders) {
+      expect(() => collectionResponseHeaders(new Headers(headers), origin)).toThrow("CLARITY_PROVIDER_RESPONSE_REFUSED");
+    }
   });
 
   test("controlled preview rejects a second origin and non-GET requests before local forwarding", async ({ page, baseURL }) => {
@@ -273,13 +279,12 @@ function collectionRequestHeaders(data: Buffer | null, headers: Record<string, s
 }
 
 function collectionResponseHeaders(headers: Headers, origin: string): Record<string, string> {
-  const allowOrigin = headers.get("access-control-allow-origin");
-  if (allowOrigin === "*") return { "Access-Control-Allow-Origin": "*" };
-  if (allowOrigin !== origin) return {};
-  return {
-    "Access-Control-Allow-Origin": origin,
-    ...(headers.get("access-control-allow-credentials") === "true" ? { "Access-Control-Allow-Credentials": "true" } : {}),
-  };
+  // Playwright can synthesize missing CORS headers during cross-origin fulfillment.
+  if (headers.get("access-control-allow-origin") !== origin ||
+      headers.get("access-control-allow-credentials") !== "true") {
+    throw new Error("CLARITY_PROVIDER_RESPONSE_REFUSED");
+  }
+  return { "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Credentials": "true" };
 }
 
 async function fulfillProvider(route: Route, lane: Lane, mode: Mode, origin: URL, deadline: number,
@@ -410,6 +415,7 @@ test("Clarity transport and cookies follow the staged app's saved preference", a
   const persistedDenial = await verifyDenial("denied", "denied");
   await action(page, "manage").click();
   await page.locator(`[data-analytics-consent-purpose="${purpose}"]`).check();
+  expect(attempts.denied).toBe(0);
   deadline = Date.now() + observationMs;
   phase = "granted";
   await action(page, "save").click();

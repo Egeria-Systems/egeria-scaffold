@@ -55,8 +55,8 @@ function evidenceFixture({ run = predecessor, closed = closure, ancestor = true 
       return ancestor;
     },
     async readArtifact(run, name, member, revisionNamed, id) {
-      assert.deepEqual(run, predecessor);
       downloads.push([name, member, revisionNamed, id]);
+      assert.deepEqual(run, predecessor);
       return name === "web3forms-staging-parked-worker-identity" ? parked : closed;
     },
   };
