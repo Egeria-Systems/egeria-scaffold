@@ -131,15 +131,23 @@ export async function runQueueStaging({
   deployCandidate, deployInert, observe, record,
 }) {
   buildQueueStagingEnvelopes(seedOperationId);
-  await queue.readInactiveTopology();
-  const baseline = await queue.peekQueueActivity();
-  if (baseline.primaryObservedCount !== 0 || baseline.deadLetterObservedCount !== 0) throw refusal("BASELINE_UNCONFIRMED");
-  await worker.requireAbsentWorker();
   await verifyBeforeDeploy();
+  await worker.requireAbsentWorker();
+  const baseline = await queue.checkResumeBaseline();
+  if (baseline.primaryObservedCount !== 0 || baseline.deadLetterObservedCount !== 0) throw refusal("BASELINE_UNCONFIRMED");
 
   let active;
   let publicationRecorded;
   try {
+    for (const [lane, name] of [["deadLetter", "dead-letter"], ["primary", "primary"]]) {
+      await record(`${name}-resume-attempt`, { queue: name });
+      await confirmCurrentMain();
+      const resumed = await queue.resumeDelivery(lane);
+      if (resumed.resumeAccepted !== true) throw refusal("RECOVERY_REQUIRED");
+      await record(`${name}-resume-confirmed`, { queue: name });
+    }
+    await queue.readInactiveTopology();
+    await confirmCurrentMain();
     const { workerId } = await worker.createClosedWorker();
     await record("worker-metadata", { workerId });
     await worker.requireClosedEmptyWorker(workerId);

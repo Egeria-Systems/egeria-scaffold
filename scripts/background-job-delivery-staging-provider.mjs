@@ -1,8 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   buildQueueStagingEnvelopes,
+  describeInactiveQueue,
   requireDeployedQueueTopology,
   requireInactiveQueueTopology,
+  requireQueueResumeResult,
 } from "./background-job-delivery-staging.mjs";
 
 const resourceIdPattern = /^[a-f0-9]{32}$/u;
@@ -92,8 +94,10 @@ export function createQueueStagingProvider(input) {
   const deadLetterUrl = `${queuesUrl}/${deadLetterQueueId}`;
   let seedState = "unattempted";
   let consumerRemovalAttempted = false;
+  let resumePhase = "baseline";
+  let resumeTopology;
 
-  async function request(url, method, reason, body, operationSignal) {
+  async function request(url, method, reason, body, operationSignal, observation) {
     try {
       const deadline = AbortSignal.timeout(requestTimeoutMs);
       const signal = operationSignal === undefined ? deadline : AbortSignal.any([operationSignal, deadline]);
@@ -104,19 +108,31 @@ export function createQueueStagingProvider(input) {
         headers["Content-Type"] = "application/json";
         options.body = JSON.stringify(body);
       }
-      const envelope = await readBoundedJson(await fetcher(url, options), url, signal);
+      if (observation) observation.outcome = "transport-unconfirmed";
+      const response = await fetcher(url, options);
+      if (observation) {
+        observation.outcome = "response-refused";
+        if (Number.isInteger(response.status) && response.status >= 100 && response.status <= 599) {
+          observation.status = response.status;
+        }
+      }
+      const envelope = await readBoundedJson(response, url, signal);
+      if (observation) observation.outcome = "envelope-refused";
       if (!isRecord(envelope) || envelope.success !== true ||
           (envelope.errors !== undefined && (!Array.isArray(envelope.errors) || envelope.errors.length !== 0))) throw new Error();
+      if (observation) observation.outcome = "received";
       return envelope;
     } catch {
       throw providerError(reason);
     }
   }
 
-  async function readTopology(requireTopology, signal) {
-    const deadLetter = await request(deadLetterUrl, "GET", "TOPOLOGY_UNCONFIRMED", undefined, signal);
+  async function readTopology(requireTopology, signal, observations) {
+    const deadLetter = await request(deadLetterUrl, "GET", "TOPOLOGY_UNCONFIRMED", undefined, signal, observations?.deadLetter);
+    if (observations) observations.deadLetter.fields = describeInactiveQueue(deadLetter.result, deadLetterQueueId, "deadLetter");
     // Read the primary consumer last, immediately before a guarded write.
-    const primary = await request(primaryUrl, "GET", "TOPOLOGY_UNCONFIRMED", undefined, signal);
+    const primary = await request(primaryUrl, "GET", "TOPOLOGY_UNCONFIRMED", undefined, signal, observations?.primary);
+    if (observations) observations.primary.fields = describeInactiveQueue(primary.result, primaryQueueId, "primary");
     try {
       return requireTopology({ primaryQueueId, deadLetterQueueId, primary, deadLetter });
     } catch {
@@ -129,9 +145,20 @@ export function createQueueStagingProvider(input) {
     return peekMessages(response.result);
   }
 
+  async function peekQueueActivity() {
+    const primary = await peek(primaryUrl);
+    const deadLetter = await peek(deadLetterUrl);
+    return { primaryObservedCount: primary.length, deadLetterObservedCount: deadLetter.length };
+  }
+
+  function readExerciseTopology(requireTopology, signal) {
+    const allowOmittedDeliveryPause = resumePhase === "confirmed";
+    return readTopology((input) => requireTopology(input, { allowOmittedDeliveryPause }), signal);
+  }
+
   async function requireCurrentConsumer(expectedConsumerId, reason, signal) {
     try {
-      const { primary } = await readTopology(requireDeployedQueueTopology, signal);
+      const { primary } = await readExerciseTopology(requireDeployedQueueTopology, signal);
       if (primary.consumer.id !== expectedConsumerId) throw new Error();
     } catch {
       throw providerError(reason);
@@ -139,14 +166,54 @@ export function createQueueStagingProvider(input) {
   }
 
   return {
-    readInactiveTopology: () => readTopology(requireInactiveQueueTopology),
-    readDeployedTopology: () => readTopology(requireDeployedQueueTopology),
+    readInactiveTopology: () => readExerciseTopology(requireInactiveQueueTopology),
+    readDeployedTopology: () => readExerciseTopology(requireDeployedQueueTopology),
 
-    async peekQueueActivity() {
-      const primary = await peek(primaryUrl);
-      const deadLetter = await peek(deadLetterUrl);
-      return { primaryObservedCount: primary.length, deadLetterObservedCount: deadLetter.length };
+    async checkResumeBaseline() {
+      if (resumePhase !== "baseline") throw providerError("RESUME_REFUSED");
+      resumePhase = "blocked";
+      const topology = await readTopology((input) => requireInactiveQueueTopology(input, { allowOmittedDeliveryPause: true }));
+      const activity = await peekQueueActivity();
+      if (activity.primaryObservedCount === 0 && activity.deadLetterObservedCount === 0) {
+        resumeTopology = topology;
+        resumePhase = "deadLetter";
+      }
+      return activity;
     },
+
+    async resumeDelivery(lane) {
+      if ((lane !== "deadLetter" && lane !== "primary") || resumePhase !== lane) throw providerError("RESUME_REFUSED");
+      const target = resumeTopology[lane];
+      resumePhase = "blocked";
+      const { result } = await request(`${queuesUrl}/${target.id}`, "PATCH", "RESUME_UNCONFIRMED", {
+        queue_name: target.name, settings: { delivery_paused: false },
+      });
+      try {
+        requireQueueResumeResult(result, target);
+      } catch {
+        throw providerError("RESUME_UNCONFIRMED");
+      }
+      resumePhase = lane === "deadLetter" ? "primary" : "confirmed";
+      return { resumeAccepted: true };
+    },
+
+    async inspectInactiveTopology() {
+      const report = {
+        schemaVersion: 1,
+        matchesInactiveTopology: false,
+        deadLetter: { outcome: "not-attempted" },
+        primary: { outcome: "not-attempted" },
+      };
+      try {
+        await readTopology(requireInactiveQueueTopology, undefined, report);
+        report.matchesInactiveTopology = true;
+      } catch (error) {
+        if (error?.code !== "QUEUE_STAGING_PROVIDER_TOPOLOGY_UNCONFIRMED") throw error;
+      }
+      return report;
+    },
+
+    peekQueueActivity,
 
     async peekDeadLetterProof(seedOperationId, signal) {
       try {

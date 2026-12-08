@@ -1,0 +1,113 @@
+name: Background job delivery topology diagnosis
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_revision:
+        description: Exact reviewed main revision approved for Queue topology diagnosis
+        required: true
+        type: string
+      published_worker_sha256:
+        description: Fingerprint of the Worker in the retained publication record
+        required: false
+        type: string
+      published_version_sha256:
+        description: Fingerprint of the version in the retained publication record
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stateful-validation
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  inspect-topology:
+    if: github.repository == 'Egeria-Systems/egeria-scaffold' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: stateful-validation
+    defaults:
+      run:
+        shell: bash
+    env:
+      EXPECTED_REVISION: ${{ inputs.expected_revision }}
+    steps:
+      - name: Check out the approved revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up pinned Node.js
+        uses: pnpm/setup@fbda4c85fc2e1e08721cd8763afea8f48d60f024
+        with:
+          version: 11.28.1
+          runtime: node@22.23.2
+          cache: false
+          install: false
+
+      - name: Verify the approved revision and current main
+        run: |
+          node scripts/verify-approved-revision.mjs
+          remote=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code origin refs/heads/main)
+          test "$remote" = "$(printf '%s\trefs/heads/main' "$EXPECTED_REVISION")"
+
+      - name: Report Worker inventory and Queue response categories
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_QUEUE_STAGING_API_TOKEN }}
+          QUEUE_STAGING_PRIMARY_ID: ${{ vars.QUEUE_STAGING_PRIMARY_ID }}
+          QUEUE_STAGING_DEAD_LETTER_ID: ${{ vars.QUEUE_STAGING_DEAD_LETTER_ID }}
+          QUEUE_PUBLISHED_WORKER_SHA256: ${{ inputs.published_worker_sha256 }}
+          QUEUE_PUBLISHED_VERSION_SHA256: ${{ inputs.published_version_sha256 }}
+        run: |
+          node --input-type=module <<'QUEUE_TOPOLOGY'
+          import { createQueueStagingProvider } from "./scripts/background-job-delivery-staging-provider.mjs";
+          import { createQueueStagingWorker } from "./scripts/background-job-delivery-staging-worker.mjs";
+          import { inspectPublishedQueue } from "./scripts/background-job-delivery-published-state.mjs";
+
+          try {
+            const input = {
+              accountId: process.env.CLOUDFLARE_ACCOUNT_ID,
+              token: process.env.CLOUDFLARE_API_TOKEN,
+              primaryQueueId: process.env.QUEUE_STAGING_PRIMARY_ID,
+              fetch,
+            };
+            const expectedWorker = process.env.QUEUE_PUBLISHED_WORKER_SHA256 ?? "";
+            const expectedVersion = process.env.QUEUE_PUBLISHED_VERSION_SHA256 ?? "";
+            if (expectedWorker || expectedVersion) {
+              console.log(JSON.stringify(await inspectPublishedQueue({
+                ...input, deadLetterQueueId: process.env.QUEUE_STAGING_DEAD_LETTER_ID, expectedWorker, expectedVersion,
+              })));
+            } else {
+              const worker = createQueueStagingWorker(input);
+              const provider = createQueueStagingProvider({
+                ...input, deadLetterQueueId: process.env.QUEUE_STAGING_DEAD_LETTER_ID,
+              });
+              const workerInventory = await worker.inspectAbsentWorker();
+              const queueTopology = await provider.inspectInactiveTopology();
+              let queueResumeBaseline;
+              try {
+                const { primaryObservedCount, deadLetterObservedCount } = await provider.checkResumeBaseline();
+                queueResumeBaseline = { outcome: "received", primaryObservedCount, deadLetterObservedCount };
+              } catch (error) {
+                if (error?.code === "QUEUE_STAGING_PROVIDER_TOPOLOGY_UNCONFIRMED") {
+                  queueResumeBaseline = { outcome: "topology-unconfirmed" };
+                } else if (error?.code === "QUEUE_STAGING_PROVIDER_PEEK_UNCONFIRMED") {
+                  queueResumeBaseline = { outcome: "peek-unconfirmed" };
+                } else {
+                  throw error;
+                }
+              }
+              console.log(JSON.stringify({ ...queueTopology, workerInventory, queueResumeBaseline }));
+            }
+          } catch {
+            process.stderr.write("Queue topology diagnostic setup or execution failed.\n");
+            process.exitCode = 1;
+          }
+          QUEUE_TOPOLOGY

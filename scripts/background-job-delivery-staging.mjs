@@ -6,6 +6,11 @@ const workerName = "stateful-validation-staging";
 const primaryQueueName = "stateful-validation-jobs-staging";
 const deadLetterQueueName = "stateful-validation-jobs-staging-dead";
 const retentionSeconds = 86400;
+const queueSettingFields = ["message_retention_period", "delivery_delay", "delivery_paused"];
+const queueResumeResultFields = [
+  "queue_id", "queue_name", "settings", "producers", "producers_total_count",
+  "consumers", "consumers_total_count", "jurisdiction", "created_on", "modified_on",
+];
 
 const resourceIdPattern = /^[0-9a-f]{32}$/u;
 const revisionPattern = /^[0-9a-f]{40}$/u;
@@ -53,7 +58,7 @@ function matchesDetailCount(details, count) {
   return details === undefined ? count === 0 : Array.isArray(details) && details.length === count;
 }
 
-function requireQueue(response, { id, name, producerCount, consumerCount }) {
+function requireQueue(response, { id, name, producerCount, consumerCount, allowOmittedDeliveryPause }) {
   if (!isObject(response) || response.success !== true || !matchesDetailCount(response.errors, 0)) {
     throw stagingError("TOPOLOGY_INVALID");
   }
@@ -66,9 +71,10 @@ function requireQueue(response, { id, name, producerCount, consumerCount }) {
   }
 
   const settings = queue.settings;
-  if (!hasOnlyFields(settings, ["message_retention_period", "delivery_delay", "delivery_paused"]) ||
+  if (!hasOnlyFields(settings, queueSettingFields) ||
       settings.message_retention_period !== retentionSeconds ||
-      settings.delivery_delay !== 0 || settings.delivery_paused !== false) {
+      settings.delivery_delay !== 0 ||
+      (settings.delivery_paused !== false && !(allowOmittedDeliveryPause === true && settings.delivery_paused === undefined))) {
     throw stagingError("TOPOLOGY_INVALID");
   }
 
@@ -99,27 +105,89 @@ function requirePrimaryConsumer(consumer) {
   return { id: consumer.consumer_id, workerName, deadLetterQueueName };
 }
 
-function requireQueueTopology(input, deployed) {
+function requireQueueTopology(input, deployed, allowOmittedDeliveryPause) {
   const { primaryQueueId, deadLetterQueueId, primary, deadLetter } = input ?? {};
   requireQueueIds(primaryQueueId, deadLetterQueueId);
 
   const producerCount = deployed ? 1 : 0;
   const primaryTopology = requireQueue(primary, {
-    id: primaryQueueId, name: primaryQueueName, producerCount, consumerCount: deployed ? 1 : 0,
+    id: primaryQueueId, name: primaryQueueName, producerCount, consumerCount: deployed ? 1 : 0, allowOmittedDeliveryPause,
   });
   const deadLetterTopology = requireQueue(deadLetter, {
-    id: deadLetterQueueId, name: deadLetterQueueName, producerCount, consumerCount: 0,
+    id: deadLetterQueueId, name: deadLetterQueueName, producerCount, consumerCount: 0, allowOmittedDeliveryPause,
   });
   if (deployed) primaryTopology.consumer = requirePrimaryConsumer(primary.result.consumers[0]);
   return { primary: primaryTopology, deadLetter: deadLetterTopology };
 }
 
-export function requireInactiveQueueTopology(input) {
-  return requireQueueTopology(input, false);
+function compareQueueField(value, expected) {
+  if (value === undefined) return "absent";
+  return value === expected ? "expected" : "different";
 }
 
-export function requireDeployedQueueTopology(input) {
-  return requireQueueTopology(input, true);
+function reportEmptyQueueDetails(details) {
+  if (details === undefined) return "absent";
+  return Array.isArray(details) && details.length === 0 ? "expected" : "different";
+}
+
+function reportQueueSettings(settings) {
+  if (settings === undefined) return { shape: "absent" };
+  if (!isObject(settings)) return { shape: "invalid" };
+  return {
+    shape: hasOnlyFields(settings, queueSettingFields) ? "known" : "extra-fields",
+    retention: compareQueueField(settings.message_retention_period, retentionSeconds),
+    deliveryDelay: compareQueueField(settings.delivery_delay, 0),
+    deliveryPaused: compareQueueField(settings.delivery_paused, false),
+  };
+}
+
+export function describeInactiveQueue(result, id, lane) {
+  if (result === undefined) return { result: "absent" };
+  if (!isObject(result)) return { result: "invalid" };
+  const name = lane === "deadLetter" ? deadLetterQueueName : primaryQueueName;
+  return {
+    result: "object",
+    id: compareQueueField(result.queue_id, id),
+    name: compareQueueField(result.queue_name, name),
+    producerCount: compareQueueField(result.producers_total_count, 0),
+    consumerCount: compareQueueField(result.consumers_total_count, 0),
+    producers: reportEmptyQueueDetails(result.producers),
+    consumers: reportEmptyQueueDetails(result.consumers),
+    settings: reportQueueSettings(result.settings),
+  };
+}
+
+export function requireInactiveQueueTopology(input, { allowOmittedDeliveryPause = false } = {}) {
+  return requireQueueTopology(input, false, allowOmittedDeliveryPause);
+}
+
+export function requireDeployedQueueTopology(input, { allowOmittedDeliveryPause = false } = {}) {
+  return requireQueueTopology(input, true, allowOmittedDeliveryPause);
+}
+
+function matchesOptionalField(value, expected) {
+  return value === undefined || value === expected;
+}
+
+export function requireQueueResumeResult(result, { id, name }) {
+  // The PATCH success envelope can omit the Queue result. Any reported fields must agree.
+  if (result === undefined) return;
+  if (!hasOnlyFields(result, queueResumeResultFields) ||
+      !matchesOptionalField(result.queue_id, id) || !matchesOptionalField(result.queue_name, name) ||
+      !matchesOptionalField(result.producers_total_count, 0) || !matchesOptionalField(result.consumers_total_count, 0) ||
+      !matchesDetailCount(result.producers, 0) || !matchesDetailCount(result.consumers, 0) ||
+      (result.jurisdiction !== undefined && !["eu", "us", "fedramp"].includes(result.jurisdiction)) ||
+      [result.created_on, result.modified_on].some((value) => value !== undefined && typeof value !== "string")) {
+    throw stagingError("RESUME_RESULT_INVALID");
+  }
+
+  const settings = result.settings;
+  if (settings !== undefined && (!hasOnlyFields(settings, queueSettingFields) ||
+      !matchesOptionalField(settings.message_retention_period, retentionSeconds) ||
+      !matchesOptionalField(settings.delivery_delay, 0) ||
+      !matchesOptionalField(settings.delivery_paused, false))) {
+    throw stagingError("RESUME_RESULT_INVALID");
+  }
 }
 
 const probe = "native-queue-staging";
