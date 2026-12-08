@@ -349,9 +349,9 @@ test("the release candidate materializes only the approved public versions", asy
     resolve(repositoryRoot, "packages/standards/CHANGELOG.md"),
     "utf8",
   );
-  assert.equal(standardsManifest.version, "0.2.0");
+  assert.equal(standardsManifest.version, "0.3.0");
   assert.match(standardsChangelog, /^# @egeria-systems\/standards$/m);
-  assert.doesNotMatch(standardsChangelog, /^## 0\.3\.0$/m);
+  assert.match(standardsChangelog, /^## 0\.3\.0$/m);
   assert.match(standardsChangelog, /^## 0\.2\.0$/m);
   assert.match(standardsChangelog, /^## 0\.1\.0$/m);
   assert.match(
