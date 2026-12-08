@@ -1,0 +1,295 @@
+name: Background job delivery certification
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_revision:
+        description: Exact reviewed main revision approved for Queue staging
+        required: true
+        type: string
+      job_retention_reviewed:
+        description: Both selected queues have verified 24-hour retention and an inspection owner
+        required: true
+        type: boolean
+        default: false
+      inspection_owner:
+        description: GitHub login of the operator who will verify message disposition before expiry
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stateful-validation
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  verify-and-exercise:
+    if: github.repository == 'Egeria-Systems/egeria-scaffold' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && inputs.job_retention_reviewed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment:
+      name: stateful-validation
+    defaults:
+      run:
+        shell: bash
+    env:
+      EXPECTED_REVISION: ${{ inputs.expected_revision }}
+      JOB_RETENTION_REVIEWED: ${{ inputs.job_retention_reviewed }}
+      QUEUE_STAGING_INSPECTION_OWNER: ${{ inputs.inspection_owner }}
+      BUILD_SOURCE_REVISION: ${{ github.sha }}
+      NEXT_TELEMETRY_DISABLED: '1'
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up pnpm and Node.js
+        uses: pnpm/setup@fbda4c85fc2e1e08721cd8763afea8f48d60f024
+        with:
+          version: 11.28.1
+          runtime: node@22.23.2
+          cache: false
+          install: false
+
+      - name: Verify approved revision
+        run: node scripts/verify-approved-revision.mjs
+
+      - name: Install builder dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build builder and verify capability admission
+        run: |
+          pnpm run build:builder
+          node scripts/check-capability-certification.mjs
+
+      - name: Generate the standalone Queue staging app
+        run: |
+          umask 077
+          directory="$RUNNER_TEMP/background-job-delivery-staging"
+          mkdir "$directory"
+          node apps/cli/dist/index.js create --profile app --name stateful-validation \
+            --display-name "Stateful validation" --directory "$directory/project" --background-job-delivery
+          printf 'QUEUE_STAGING_ROOT=%s/project\n' "$directory" >> "$GITHUB_ENV"
+          printf 'QUEUE_STAGING_EVIDENCE_DIRECTORY=%s\n' "$directory" >> "$GITHUB_ENV"
+
+      - name: Verify the generated staging configuration
+        run: |
+          node --input-type=module <<'CHECK'
+          import { readFileSync } from "node:fs";
+          import { join } from "node:path";
+          import { isDeepStrictEqual } from "node:util";
+          import { parseProjectYaml, parseStateJson } from "./packages/builder-core/dist/state/codecs.js";
+
+          const root = process.env.QUEUE_STAGING_ROOT;
+          const read = path => readFileSync(join(root, path), "utf8");
+          const project = parseProjectYaml(read(".egeria/project.yaml"));
+          const state = parseStateJson(read(".egeria/state.json"));
+          const expectedCapabilities = {
+            standards: "0.9.0",
+            "deployment-cloudflare": "0.17.0",
+            "content-files": "0.4.0",
+            "section-composition": "0.3.0",
+            observability: "0.4.0",
+            "app-foundation": "0.3.0",
+            "site-routing": "0.5.0",
+            "background-job-delivery": "0.4.0",
+          };
+          if (!project.ok || !state.ok || project.value.project.name !== "stateful-validation" ||
+              project.value.originProfile !== "app" || project.value.recipeVersion !== "0.3.0" ||
+              !isDeepStrictEqual(project.value.capabilitySettings, {}) ||
+              !isDeepStrictEqual([...project.value.selectedCapabilities].sort(), Object.keys(expectedCapabilities).sort()) ||
+              !isDeepStrictEqual(state.value.origin, { profile: "app", recipeVersion: "0.3.0" }) ||
+              state.value.installedCapabilities.length !== Object.keys(expectedCapabilities).length ||
+              !isDeepStrictEqual(Object.fromEntries(state.value.installedCapabilities.map(
+                ({ identifier, version }) => [identifier, version],
+              )), expectedCapabilities)) throw new Error("QUEUE_STAGING_GENERATED_APP_INVALID");
+
+          const config = JSON.parse(read("apps/web/wrangler.jsonc"));
+          const topLevelKeys = [
+            "$schema", "assets", "compatibility_date", "compatibility_flags", "env", "main",
+            "name", "observability", "queues", "rules", "vars", "version_metadata",
+          ].sort();
+          const primary = "stateful-validation-jobs-staging";
+          const deadLetter = "stateful-validation-jobs-staging-dead";
+          const expectedStaging = {
+            name: "stateful-validation-staging",
+            assets: { directory: ".open-next/assets", binding: "ASSETS" },
+            version_metadata: { binding: "CF_VERSION_METADATA" },
+            vars: {
+              APPLICATION_ENVIRONMENT: "staging",
+              JOB_ENVIRONMENT: "staging",
+              JOB_QUEUE_NAME: primary,
+              JOB_DEAD_LETTER_QUEUE_NAME: deadLetter,
+            },
+            queues: {
+              producers: [{ binding: "JOB_QUEUE", queue: primary }, { binding: "JOB_DEAD_LETTER_QUEUE", queue: deadLetter }],
+              consumers: [{ queue: primary, max_batch_size: 10, max_batch_timeout: 5, max_retries: 3, retry_delay: 5, dead_letter_queue: deadLetter }],
+            },
+            workers_dev: false,
+            preview_urls: false,
+          };
+          const expectedObservability = { enabled: true, head_sampling_rate: 1, logs: { invocation_logs: false } };
+          if (!isDeepStrictEqual(Object.keys(config).sort(), topLevelKeys) || config.main !== "worker.mjs" ||
+              !isDeepStrictEqual(config.observability, expectedObservability) ||
+              !isDeepStrictEqual(config.env?.staging, expectedStaging)) {
+            throw new Error("QUEUE_STAGING_WRANGLER_CONFIGURATION_INVALID");
+          }
+          CHECK
+
+      - name: Freeze the generated source and two fixture copies
+        run: |
+          fixture_directory=tests/capability-certification/fixtures/background-job-delivery-staging
+          handlers=apps/web/src/application/job-handlers.ts
+          composition=apps/web/src/composition/job-handler-composition.ts
+          git -C "$QUEUE_STAGING_ROOT" init --quiet --initial-branch=main
+          git -C "$QUEUE_STAGING_ROOT" add --all
+          cp "$fixture_directory/job-handlers.ts" "$QUEUE_STAGING_ROOT/$handlers"
+          cp "$fixture_directory/job-handler-composition.ts" "$QUEUE_STAGING_ROOT/$composition"
+          test "$(git -C "$QUEUE_STAGING_ROOT" diff --name-only)" = "$(printf '%s\n' "$handlers" "$composition")"
+          git -C "$QUEUE_STAGING_ROOT" add -- "$handlers" "$composition"
+          git -C "$QUEUE_STAGING_ROOT" -c user.name="Queue Certification Workflow" \
+            -c user.email="certification@example.invalid" -c commit.gpgsign=false \
+            commit --quiet -m "Record Queue staging candidate source"
+          test -z "$(git -C "$QUEUE_STAGING_ROOT" status --porcelain=v1 --untracked-files=all)"
+          printf 'QUEUE_STAGING_GENERATED_REVISION=%s\n' "$(git -C "$QUEUE_STAGING_ROOT" rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - name: Install and verify generated dependencies
+        run: |
+          pnpm --dir "$QUEUE_STAGING_ROOT" install --frozen-lockfile
+          pnpm --dir "$QUEUE_STAGING_ROOT" peers check
+          pnpm --dir "$QUEUE_STAGING_ROOT" audit --audit-level moderate
+          pnpm --dir "$QUEUE_STAGING_ROOT" audit signatures
+
+      - name: Run generated lint, types and unit checks
+        run: |
+          pnpm --dir "$QUEUE_STAGING_ROOT" run lint
+          pnpm --dir "$QUEUE_STAGING_ROOT/apps/web" run cf-typegen
+          pnpm --dir "$QUEUE_STAGING_ROOT" run typecheck
+          pnpm --dir "$QUEUE_STAGING_ROOT" run test:unit
+          pnpm --dir "$QUEUE_STAGING_ROOT" run test:component
+
+      - name: Exercise all five synthetic Queue fixture cases
+        run: |
+          report="$QUEUE_STAGING_EVIDENCE_DIRECTORY/fixture-tests.tap"
+          QUEUE_STAGING_GENERATED_APP="$QUEUE_STAGING_ROOT/apps/web" \
+            node --test --test-reporter=tap --test-name-pattern='^Queue staging fixture' \
+              tests/capability-certification/background-job-delivery-staging.test.mjs | tee "$report"
+          grep -Fxq '# tests 5' "$report"
+          grep -Fxq '# pass 5' "$report"
+          grep -Fxq '# skipped 0' "$report"
+
+      - name: Build the staged Worker and dry-run the native Queue bundle
+        env:
+          APPLICATION_ENVIRONMENT: staging
+          CLOUDFLARE_ENV: staging
+          NEXT_PUBLIC_SITE_URL: https://stateful-validation.invalid
+        run: |
+          app="$QUEUE_STAGING_ROOT/apps/web"
+          pnpm --dir "$app" run check:environment:deployment
+          pnpm --dir "$QUEUE_STAGING_ROOT" run build
+          pnpm --dir "$app" exec opennextjs-cloudflare build --skipNextBuild
+          pnpm --dir "$app" exec wrangler deploy --dry-run --env staging \
+            --config "$app/wrangler.jsonc" \
+            --outdir .open-next/jobs-bundle --metafile .open-next/jobs-inputs.json \
+            --x-provision=false --x-auto-create=false
+
+      - name: Bind the built artifact to the reviewed builder and generated source
+        run: |
+          pnpm --dir "$QUEUE_STAGING_ROOT/apps/web" run check:prepared-artifact \
+            record staging "$EXPECTED_REVISION" --builder-generated="$QUEUE_STAGING_GENERATED_REVISION"
+
+      - name: Test generated staging behavior in the local Workers runtime
+        env:
+          APPLICATION_ENVIRONMENT: staging
+          CLOUDFLARE_ENV: staging
+        run: pnpm --dir "$QUEUE_STAGING_ROOT/apps/web" run test:integration:cloudflare
+
+      - name: Prepare the inert Worker for exact closure
+        run: node scripts/background-job-delivery-staging-execute.mjs prepare-inert
+
+      - name: Verify the exact prepared artifact and record sanitized provenance
+        run: |
+          umask 077
+          pnpm --dir "$QUEUE_STAGING_ROOT/apps/web" run check:prepared-artifact \
+            verify staging "$EXPECTED_REVISION" --builder-generated="$QUEUE_STAGING_GENERATED_REVISION"
+          node --input-type=module <<'RECEIPT'
+          import { createHash } from "node:crypto";
+          import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+          import { join } from "node:path";
+
+          const { QUEUE_STAGING_ROOT: root, QUEUE_STAGING_EVIDENCE_DIRECTORY: directory,
+            QUEUE_STAGING_GENERATED_REVISION: generatedRevision, GITHUB_SHA: builderRevision } = process.env;
+          const bytes = path => readFileSync(join(root, path));
+          const fingerprint = value => createHash("sha256").update(value).digest("hex");
+          const fixtureDirectory = "tests/capability-certification/fixtures/background-job-delivery-staging";
+          const fixtures = {
+            "job-handlers.ts": "apps/web/src/application/job-handlers.ts",
+            "job-handler-composition.ts": "apps/web/src/composition/job-handler-composition.ts",
+          };
+          const fixtureSha256 = Object.fromEntries(Object.entries(fixtures).map(([name, destination]) => {
+            const expected = readFileSync(join(fixtureDirectory, name));
+            if (!expected.equals(bytes(destination))) throw new Error("QUEUE_STAGING_FIXTURE_CHANGED");
+            return [name, fingerprint(expected)];
+          }));
+          const wrangler = bytes("apps/web/wrangler.jsonc");
+          const staging = JSON.parse(wrangler).env.staging;
+          const preparedArtifactSha256 = fingerprint(bytes("apps/web/.open-next/prepared-artifact.json"));
+          const receipt = {
+            schemaVersion: 1,
+            runId: process.env.GITHUB_RUN_ID,
+            target: "staging",
+            builderRevision,
+            generatedRevision,
+            workerName: staging.name,
+            primaryQueueName: staging.vars.JOB_QUEUE_NAME,
+            deadLetterQueueName: staging.vars.JOB_DEAD_LETTER_QUEUE_NAME,
+            wranglerSha256: fingerprint(wrangler),
+            lockfileSha256: fingerprint(bytes("pnpm-lock.yaml")),
+            fixtureSha256,
+            preparedArtifactSha256,
+          };
+          writeFileSync(join(directory, "prepared-candidate.json"), JSON.stringify(receipt) + "\n", { flag: "wx", mode: 0o600 });
+          appendFileSync(process.env.GITHUB_ENV, "QUEUE_STAGING_PREPARED_ARTIFACT_SHA256=" + preparedArtifactSha256 + "\n");
+          RECEIPT
+
+      - name: Upload the Queue staging preparation receipt
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: queue-staging-prepared-candidate
+          path: ${{ runner.temp }}/background-job-delivery-staging/prepared-candidate.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Exercise and close the exact native Queue Worker
+        id: exercise
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_QUEUE_STAGING_API_TOKEN }}
+          QUEUE_STAGING_PRIMARY_ID: ${{ vars.QUEUE_STAGING_PRIMARY_ID }}
+          QUEUE_STAGING_DEAD_LETTER_ID: ${{ vars.QUEUE_STAGING_DEAD_LETTER_ID }}
+        run: node scripts/background-job-delivery-staging-execute.mjs exercise
+
+      - name: Retain sanitized Queue identity and closure evidence
+        if: ${{ always() && (steps.exercise.outcome == 'success' || steps.exercise.outcome == 'failure' || steps.exercise.outcome == 'cancelled') }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: queue-staging-provider-evidence
+          path: |
+            ${{ runner.temp }}/background-job-delivery-staging/provider-worker-metadata.json
+            ${{ runner.temp }}/background-job-delivery-staging/provider-publication.json
+            ${{ runner.temp }}/background-job-delivery-staging/provider-active.json
+            ${{ runner.temp }}/background-job-delivery-staging/provider-seed-attempt.json
+            ${{ runner.temp }}/background-job-delivery-staging/provider-seed-accepted.json
+            ${{ runner.temp }}/background-job-delivery-staging/provider-parked-publication.json
+            ${{ runner.temp }}/background-job-delivery-staging/provider-isolation.json
+            ${{ runner.temp }}/background-job-delivery-staging/provider-closure.json
+            ${{ runner.temp }}/background-job-delivery-staging/provider-proof.json
+          if-no-files-found: ignore
+          retention-days: 7
