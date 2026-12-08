@@ -1,8 +1,12 @@
+import https from "node:https";
+import { Readable } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
 import {
   buildQueueStagingEnvelopes,
   describeInactiveQueue,
   requireDeployedQueueTopology,
+  requirePublishedQueueConsumer,
+  requirePublishedQueueTopology,
   requireInactiveQueueTopology,
   requireQueueResumeResult,
 } from "./background-job-delivery-staging.mjs";
@@ -26,6 +30,36 @@ function isResourceId(value) {
 
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function requestQueueControlOnce(url, { method, headers, signal, body }) {
+  // An unpooled request retains the first response and never resends after a 421.
+  const requestHeaders = { ...headers, "Accept-Encoding": "identity" };
+  if (body !== undefined) requestHeaders["Content-Length"] = Buffer.byteLength(body);
+  return new Promise((resolve, reject) => {
+    const request = https.request(url, {
+      method, agent: false, headers: requestHeaders, signal,
+    }, (response) => {
+      const responseHeaders = new Headers();
+      for (const name of ["content-type", "content-length", "link"]) {
+        const values = response.headersDistinct[name];
+        if (values) responseHeaders.set(name, values.join(","));
+      }
+      const encodings = response.headersDistinct["content-encoding"] ?? [];
+      const identityEncoded = encodings.length === 0 || (encodings.length === 1 && encodings[0].toLowerCase() === "identity");
+      const singleContentType = response.headersDistinct["content-type"]?.length === 1;
+      const body = response.statusCode === 200 && identityEncoded && singleContentType ?
+        Readable.toWeb(response, { strategy: { highWaterMark: 0 } }) : undefined;
+      if (!body) response.destroy();
+      resolve({ status: response.statusCode, headers: responseHeaders, body });
+    });
+    request.once("upgrade", (response, socket) => {
+      socket.destroy();
+      resolve({ status: response.statusCode, headers: new Headers() });
+    });
+    request.once("error", reject);
+    request.end(body);
+  });
 }
 
 export async function readBoundedJson(response, url, signal) {
@@ -84,20 +118,20 @@ function peekMessages(result) {
 }
 
 export function createQueueStagingProvider(input) {
-  const { accountId, primaryQueueId, deadLetterQueueId, token, fetch: fetcher } = input ?? {};
+  const { accountId, primaryQueueId, deadLetterQueueId, token, fetch: fetcher, publishedContinuation = false } = input ?? {};
   if (!isResourceId(accountId) || !isResourceId(primaryQueueId) || !isResourceId(deadLetterQueueId) ||
       primaryQueueId === deadLetterQueueId || typeof token !== "string" || !tokenPattern.test(token) ||
-      typeof fetcher !== "function") throw providerError("INPUT_INVALID");
+      typeof fetcher !== "function" || typeof publishedContinuation !== "boolean") throw providerError("INPUT_INVALID");
 
   const queuesUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/queues`;
   const primaryUrl = `${queuesUrl}/${primaryQueueId}`;
   const deadLetterUrl = `${queuesUrl}/${deadLetterQueueId}`;
   let seedState = "unattempted";
   let consumerRemovalAttempted = false;
-  let resumePhase = "baseline";
+  let resumePhase = publishedContinuation ? "continuation" : "baseline";
   let resumeTopology;
 
-  async function request(url, method, reason, body, operationSignal, observation) {
+  async function request(url, method, reason, body, operationSignal, observation, exactConsumer = false) {
     try {
       const deadline = AbortSignal.timeout(requestTimeoutMs);
       const signal = operationSignal === undefined ? deadline : AbortSignal.any([operationSignal, deadline]);
@@ -116,10 +150,17 @@ export function createQueueStagingProvider(input) {
           observation.status = response.status;
         }
       }
+      if (exactConsumer && response.headers.has("link")) {
+        void response.body?.cancel().catch(() => {});
+        throw new Error();
+      }
       const envelope = await readBoundedJson(response, url, signal);
       if (observation) observation.outcome = "envelope-refused";
-      if (!isRecord(envelope) || envelope.success !== true ||
-          (envelope.errors !== undefined && (!Array.isArray(envelope.errors) || envelope.errors.length !== 0))) throw new Error();
+      const errors = envelope?.errors;
+      const noErrors = errors === undefined || (Array.isArray(errors) && errors.length === 0) || (exactConsumer && errors === null);
+      if (!isRecord(envelope) || envelope.success !== true || !noErrors || (exactConsumer && envelope.result_info !== undefined)) {
+        throw new Error();
+      }
       if (observation) observation.outcome = "received";
       return envelope;
     } catch {
@@ -134,7 +175,7 @@ export function createQueueStagingProvider(input) {
     const primary = await request(primaryUrl, "GET", "TOPOLOGY_UNCONFIRMED", undefined, signal, observations?.primary);
     if (observations) observations.primary.fields = describeInactiveQueue(primary.result, primaryQueueId, "primary");
     try {
-      return requireTopology({ primaryQueueId, deadLetterQueueId, primary, deadLetter });
+      return await requireTopology({ primaryQueueId, deadLetterQueueId, primary, deadLetter });
     } catch {
       throw providerError("TOPOLOGY_UNCONFIRMED");
     }
@@ -152,13 +193,25 @@ export function createQueueStagingProvider(input) {
   }
 
   function readExerciseTopology(requireTopology, signal) {
-    const allowOmittedDeliveryPause = resumePhase === "confirmed";
+    const allowOmittedDeliveryPause = resumePhase === "confirmed" || publishedContinuation;
     return readTopology((input) => requireTopology(input, { allowOmittedDeliveryPause }), signal);
+  }
+
+  function readDeployedTopology(expectedConsumerId, signal) {
+    if (!publishedContinuation) return readExerciseTopology(requireDeployedQueueTopology, signal);
+    if (!isResourceId(expectedConsumerId)) throw providerError("TOPOLOGY_UNCONFIRMED");
+    return readTopology(async (input) => {
+      const topology = requirePublishedQueueTopology(input, expectedConsumerId);
+      const detail = await request(primaryUrl + "/consumers/" + expectedConsumerId, "GET", "TOPOLOGY_UNCONFIRMED",
+        undefined, signal, undefined, true);
+      requirePublishedQueueConsumer(detail.result, expectedConsumerId, primaryQueueId);
+      return topology;
+    }, signal);
   }
 
   async function requireCurrentConsumer(expectedConsumerId, reason, signal) {
     try {
-      const { primary } = await readExerciseTopology(requireDeployedQueueTopology, signal);
+      const { primary } = await readDeployedTopology(expectedConsumerId, signal);
       if (primary.consumer.id !== expectedConsumerId) throw new Error();
     } catch {
       throw providerError(reason);
@@ -167,7 +220,7 @@ export function createQueueStagingProvider(input) {
 
   return {
     readInactiveTopology: () => readExerciseTopology(requireInactiveQueueTopology),
-    readDeployedTopology: () => readExerciseTopology(requireDeployedQueueTopology),
+    readDeployedTopology,
 
     async checkResumeBaseline() {
       if (resumePhase !== "baseline") throw providerError("RESUME_REFUSED");
@@ -232,7 +285,7 @@ export function createQueueStagingProvider(input) {
       }
     },
 
-    async sendSeed(seedOperationId, expectedConsumerId, signal, expiresAt) {
+    async sendSeed(seedOperationId, expectedConsumerId, signal, expiresAt, beforeSend) {
       if (seedState !== "unattempted") throw providerError("SEED_ALREADY_ATTEMPTED");
       if (consumerRemovalAttempted || !isResourceId(expectedConsumerId) ||
           !(signal instanceof AbortSignal) || signal.aborted ||
@@ -248,6 +301,7 @@ export function createQueueStagingProvider(input) {
       seedState = "in-flight";
       try {
         await requireCurrentConsumer(expectedConsumerId, "SEED_REFUSED", signal);
+        if (beforeSend) await beforeSend();
         if (signal.aborted || Date.now() >= expiresAt) throw providerError("SEED_REFUSED");
         await request(`${primaryUrl}/messages`, "POST", "SEED_UNCONFIRMED", { body: seed, content_type: "json" }, signal);
         return { accepted: true };

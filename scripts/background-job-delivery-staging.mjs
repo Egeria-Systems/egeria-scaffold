@@ -120,6 +120,34 @@ function requireQueueTopology(input, deployed, allowOmittedDeliveryPause) {
   return { primary: primaryTopology, deadLetter: deadLetterTopology };
 }
 
+const publishedConsumerFields = ["consumer_id", "type", "script", "dead_letter_queue", "settings", "created_on"];
+
+function projectPublishedConsumer(consumer, expectedConsumerId, fields) {
+  if (!hasOnlyFields(consumer, fields) || !isResourceId(expectedConsumerId) || consumer.consumer_id !== expectedConsumerId) {
+    throw stagingError("TOPOLOGY_INVALID");
+  }
+  return {
+    consumer_id: consumer.consumer_id, type: consumer.type, script_name: consumer.script, queue_name: primaryQueueName,
+    dead_letter_queue: consumer.dead_letter_queue, settings: consumer.settings, created_on: consumer.created_on,
+  };
+}
+
+export function requirePublishedQueueTopology(input, expectedConsumerId) {
+  const original = input.primary.result;
+  if (!Array.isArray(original?.consumers) || original.consumers.length !== 1) throw stagingError("TOPOLOGY_INVALID");
+  const consumer = projectPublishedConsumer(original.consumers[0], expectedConsumerId, publishedConsumerFields);
+  return requireQueueTopology({
+    ...input,
+    primary: { ...input.primary, result: { ...original, consumers: [consumer] } },
+  }, true, true);
+}
+
+export function requirePublishedQueueConsumer(consumer, expectedConsumerId, primaryQueueId) {
+  if (consumer?.queue_id !== primaryQueueId || consumer.queue_name !== primaryQueueName) throw stagingError("TOPOLOGY_INVALID");
+  return requirePrimaryConsumer(projectPublishedConsumer(consumer, expectedConsumerId,
+    [...publishedConsumerFields, "queue_id", "queue_name"]));
+}
+
 function compareQueueField(value, expected) {
   if (value === undefined) return "absent";
   return value === expected ? "expected" : "different";

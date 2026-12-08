@@ -1,8 +1,6 @@
 import { createHash } from "node:crypto";
-import https from "node:https";
-import { Readable } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
-import { readBoundedJson } from "./background-job-delivery-staging-provider.mjs";
+import { readBoundedJson, requestQueueControlOnce } from "./background-job-delivery-staging-provider.mjs";
 import { createQueueStagingWorker } from "./background-job-delivery-staging-worker.mjs";
 import { requireDeployedQueueTopology } from "./background-job-delivery-staging.mjs";
 
@@ -137,34 +135,6 @@ function observeMetadata(record, workerId, primaryQueueId) {
     primaryReference: queue?.queue_id === primaryQueueId && queue?.queue_name === primaryName,
     consumerIdValid: matches(queue?.queue_consumer_id, resourcePattern),
   };
-}
-
-function readConsumerOnce(url, { headers, signal }) {
-  // The exact Consumer probe has a single wire attempt, including after a 421 response.
-  return new Promise((resolve, reject) => {
-    const request = https.request(url, {
-      method: "GET", agent: false, headers: { ...headers, "Accept-Encoding": "identity" }, signal,
-    }, (response) => {
-      const responseHeaders = new Headers();
-      for (const name of ["content-type", "content-length", "link"]) {
-        const values = response.headersDistinct[name];
-        if (values) responseHeaders.set(name, values.join(","));
-      }
-      const encodings = response.headersDistinct["content-encoding"] ?? [];
-      const identityEncoded = encodings.length === 0 || (encodings.length === 1 && encodings[0].toLowerCase() === "identity");
-      const singleContentType = response.headersDistinct["content-type"]?.length === 1;
-      const body = response.statusCode === 200 && identityEncoded && singleContentType ?
-        Readable.toWeb(response, { strategy: { highWaterMark: 0 } }) : undefined;
-      if (!body) response.destroy();
-      resolve({ status: response.statusCode, headers: responseHeaders, body });
-    });
-    request.once("upgrade", (response, socket) => {
-      socket.destroy();
-      resolve({ status: response.statusCode, headers: new Headers() });
-    });
-    request.once("error", reject);
-    request.end();
-  });
 }
 
 export async function inspectPublishedQueue(input) {
@@ -327,7 +297,7 @@ export async function inspectPublishedQueue(input) {
       observations.primary.matchesTarget && primary.result.consumers_total_count === 1 &&
       Array.isArray(embedded) && embedded.length === 1 && embedded[0]?.type === "worker" &&
       embedded[0].consumer_id === activeWorker.consumerId) {
-    const detail = await read("exactConsumer", "/queues/" + primaryQueueId + "/consumers/" + activeWorker.consumerId, readConsumerOnce);
+    const detail = await read("exactConsumer", "/queues/" + primaryQueueId + "/consumers/" + activeWorker.consumerId, requestQueueControlOnce);
     const consumer = detail?.result;
     observations.exactConsumer.consumer = {
       ...observeConsumer(consumer),
