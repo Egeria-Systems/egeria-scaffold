@@ -49,7 +49,7 @@ jobs:
           remote=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code origin refs/heads/main)
           test "$remote" = "$(printf '%s\trefs/heads/main' "$EXPECTED_REVISION")"
 
-      - name: Report the Queue Get response categories
+      - name: Report Worker inventory and Queue response categories
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_QUEUE_STAGING_API_TOKEN }}
@@ -58,16 +58,35 @@ jobs:
         run: |
           node --input-type=module <<'QUEUE_TOPOLOGY'
           import { createQueueStagingProvider } from "./scripts/background-job-delivery-staging-provider.mjs";
+          import { createQueueStagingWorker } from "./scripts/background-job-delivery-staging-worker.mjs";
 
           try {
-            const provider = createQueueStagingProvider({
+            const input = {
               accountId: process.env.CLOUDFLARE_ACCOUNT_ID,
               token: process.env.CLOUDFLARE_API_TOKEN,
               primaryQueueId: process.env.QUEUE_STAGING_PRIMARY_ID,
-              deadLetterQueueId: process.env.QUEUE_STAGING_DEAD_LETTER_ID,
               fetch,
+            };
+            const worker = createQueueStagingWorker(input);
+            const provider = createQueueStagingProvider({
+              ...input, deadLetterQueueId: process.env.QUEUE_STAGING_DEAD_LETTER_ID,
             });
-            console.log(JSON.stringify(await provider.inspectInactiveTopology()));
+            const workerInventory = await worker.inspectAbsentWorker();
+            const queueTopology = await provider.inspectInactiveTopology();
+            let queueResumeBaseline;
+            try {
+              const { primaryObservedCount, deadLetterObservedCount } = await provider.checkResumeBaseline();
+              queueResumeBaseline = { outcome: "received", primaryObservedCount, deadLetterObservedCount };
+            } catch (error) {
+              if (error?.code === "QUEUE_STAGING_PROVIDER_TOPOLOGY_UNCONFIRMED") {
+                queueResumeBaseline = { outcome: "topology-unconfirmed" };
+              } else if (error?.code === "QUEUE_STAGING_PROVIDER_PEEK_UNCONFIRMED") {
+                queueResumeBaseline = { outcome: "peek-unconfirmed" };
+              } else {
+                throw error;
+              }
+            }
+            console.log(JSON.stringify({ ...queueTopology, workerInventory, queueResumeBaseline }));
           } catch {
             process.stderr.write("Queue topology diagnostic setup or execution failed.\n");
             process.exitCode = 1;
