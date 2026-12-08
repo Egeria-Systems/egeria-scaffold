@@ -5952,8 +5952,12 @@ test("the native Queue certification has one headless protected job and a narrow
 
   const evidence = job.steps.find(({ with: inputs }) => inputs?.name === "queue-staging-provider-evidence");
   assert.equal(isPinnedGitHubActionReference(evidence.uses, "actions/upload-artifact"), true);
-  assert.match(evidence.if, /always\(\) && .*steps\.exercise\.outcome/u);
+  assert.equal(
+    evidence.if,
+    "${{ always() && (steps.exercise.outcome == 'success' || steps.exercise.outcome == 'failure' || steps.exercise.outcome == 'cancelled') }}",
+  );
   const receiptNames = [
+    "dead-letter-resume-attempt", "dead-letter-resume-confirmed", "primary-resume-attempt", "primary-resume-confirmed",
     "worker-metadata", "publication", "active", "seed-attempt", "seed-accepted", "parked-publication",
     "isolation", "closure", "proof",
   ];
