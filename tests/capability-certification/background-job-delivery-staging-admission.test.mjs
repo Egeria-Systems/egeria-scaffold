@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import test from "node:test";
+import {
+  requireQueueContinuationArtifacts,
+  requireQueueContinuationHistory,
+} from "../../scripts/background-job-delivery-staging-predecessor.mjs";
 import {
   buildQueueStagingEnvelopes,
   requireDeployedQueueTopology,
@@ -85,6 +91,107 @@ const inactiveDeadLetter = {
 const dispatchError = { code: "QUEUE_STAGING_DISPATCH_INVALID", message: "QUEUE_STAGING_DISPATCH_INVALID" };
 const queueIdsError = { code: "QUEUE_STAGING_QUEUE_IDS_INVALID", message: "QUEUE_STAGING_QUEUE_IDS_INVALID" };
 const topologyError = { code: "QUEUE_STAGING_TOPOLOGY_INVALID", message: "QUEUE_STAGING_TOPOLOGY_INVALID" };
+
+const repository = { id: 1323286837, full_name: "Egeria-Systems/egeria-scaffold" };
+const predecessorRevision = "b531e4546ed1c3d817cc3706e70d1ed2df558f42";
+const predecessorRun = {
+  id: 48022441116, workflow_id: 445001303, head_branch: "main", head_sha: predecessorRevision,
+  path: ".github/workflows/background-job-delivery-certification.yml", event: "workflow_dispatch",
+  run_attempt: 1, status: "completed", conclusion: "failure", created_at: "2026-12-08T08:44:21Z",
+  repository, head_repository: repository,
+};
+const continuationRun = {
+  ...predecessorRun, id: 48045000000, workflow_id: 456000000, head_sha: revision,
+  path: ".github/workflows/background-job-delivery-continuation.yml", status: "in_progress", conclusion: null,
+  created_at: "2026-12-08T12:00:00Z",
+};
+const history = (...workflow_runs) => ({ total_count: workflow_runs.length, workflow_runs });
+const continuationError = { code: "QUEUE_STAGING_PREDECESSOR_UNCONFIRMED", message: "QUEUE_STAGING_PREDECESSOR_UNCONFIRMED" };
+
+test("only admits the exact failed publication and the sole first continuation on the reviewed main", () => {
+  const input = { revision, runId: String(continuationRun.id) };
+  const verify = (prior = history(predecessorRun), current = history(continuationRun), binding = input) =>
+    requireQueueContinuationHistory(prior, current, binding);
+  assert.doesNotThrow(() => verify());
+  for (const override of [
+    { run_attempt: 2 }, { conclusion: "success" }, { workflow_id: continuationRun.workflow_id },
+    { head_repository: { ...repository, id: 1 } }, { created_at: "2026-12-08T08:44:22Z" },
+  ]) assert.throws(() => verify(history({ ...predecessorRun, ...override })), continuationError);
+  assert.throws(() => verify(history(predecessorRun, { ...predecessorRun, id: predecessorRun.id + 1 })), continuationError);
+  assert.throws(() => verify({ ...history(predecessorRun), total_count: 2 }), continuationError);
+  for (const override of [
+    { run_attempt: 2 }, { status: "completed" }, { id: continuationRun.id + 1 }, { head_sha: predecessorRevision },
+    { path: predecessorRun.path }, { workflow_id: predecessorRun.workflow_id }, { head_branch: "staging" },
+  ]) assert.throws(() => verify(undefined, history({ ...continuationRun, ...override })), continuationError);
+  assert.throws(() => verify(undefined, history(continuationRun, { ...continuationRun, id: continuationRun.id - 1 })), continuationError);
+  assert.throws(() => verify(undefined, undefined, { ...input, revision: predecessorRevision }), continuationError);
+});
+
+test("the exact Queue handoff refuses expired, replaced, extra and ambiguously attributed archives", () => {
+  const lineage = {
+    id: predecessorRun.id, repository_id: repository.id, head_repository_id: repository.id,
+    head_branch: "main", head_sha: predecessorRevision,
+  };
+  const prepared = {
+    id: 16150083717, name: "queue-staging-prepared-candidate", size_in_bytes: 632, expired: false,
+    expires_at: "2026-12-09T08:57:53Z", workflow_run: lineage,
+    digest: "sha256:cdf22f6545c016142d18ee54e43474210d3d4ce11bf1b7809089b41df00dd06a",
+  };
+  const provider = {
+    ...prepared, id: 16149809362, name: "queue-staging-provider-evidence", size_in_bytes: 2262,
+    digest: "sha256:c1cfeb1e50537b6d6b8352e3c3e9400dc2cd3d5438b21ef767305fd347201a2a",
+  };
+  const now = Date.parse("2026-12-08T12:00:00Z");
+  const verify = (...artifacts) => requireQueueContinuationArtifacts({ total_count: artifacts.length, artifacts }, now);
+  assert.doesNotThrow(() => verify(provider, prepared));
+  for (const override of [
+    { expired: true }, { expires_at: new Date(now).toISOString() }, { size_in_bytes: 633 },
+    { id: prepared.id + 1 }, { name: "wrong" }, { digest: "sha256:" + "0".repeat(64) },
+    { workflow_run: { ...lineage, head_repository_id: 1 } }, { workflow_run: undefined },
+  ]) assert.throws(() => verify({ ...prepared, ...override }, provider), continuationError);
+  assert.throws(() => verify(provider, provider), continuationError);
+  assert.throws(() => verify(provider, prepared, { ...prepared, id: 3 }), continuationError);
+});
+
+test("the published continuation shares the protected Queue lease and separates predecessor and provider credentials", async () => {
+  const requireFromBuilder = createRequire(new URL("../../packages/builder-core/package.json", import.meta.url));
+  const { parse } = requireFromBuilder("yaml");
+  const read = (name) => readFile(new URL(`../../.github/workflows/${name}`, import.meta.url), "utf8").then(parse);
+  const [original, continuation] = await Promise.all([
+    read("background-job-delivery-certification.yml"), read("background-job-delivery-continuation.yml"),
+  ]);
+  assert.deepEqual(continuation.concurrency, original.concurrency);
+  assert.deepEqual(continuation.permissions, { contents: "read", actions: "read" });
+  assert.deepEqual(Object.keys(continuation.on), ["workflow_dispatch"]);
+  assert.deepEqual(Object.keys(continuation.jobs), ["continue-and-close"]);
+  const job = continuation.jobs["continue-and-close"];
+  const originalJob = original.jobs["verify-and-exercise"];
+  assert.equal(job.if, originalJob.if);
+  assert.deepEqual(job.environment, originalJob.environment);
+  assert.equal(job["timeout-minutes"] <= originalJob["timeout-minutes"], true);
+  assert.deepEqual(continuation.on.workflow_dispatch.inputs.job_retention_reviewed,
+    original.on.workflow_dispatch.inputs.job_retention_reviewed);
+
+  const command = "node scripts/background-job-delivery-staging-execute.mjs ";
+  const binding = job.steps.findIndex(step => step.run === command + "bind-continuation");
+  const live = job.steps.findIndex(step => step.run === command + "continue-published");
+  assert.ok(live > binding && binding > 0);
+  assert.deepEqual(job.steps[binding].env, { GH_TOKEN: "${{ github.token }}" });
+  assert.deepEqual(job.steps[live].env, originalJob.steps.find(step => step.id === "exercise").env);
+  assert.deepEqual(job.steps.flatMap((step, index) => step.env ? [index] : []), [binding, live]);
+  assert.equal(Object.values(job.env).some(value => /(?:secrets|runner)\./u.test(value)), false);
+  for (const step of job.steps) {
+    assert.doesNotMatch(step.run ?? "", / --background-job-delivery|\bwrangler deploy\b|staging-execute\.mjs exercise/u);
+  }
+  assert.equal(job.steps[0].with["persist-credentials"], false);
+  assert.equal(job.steps[0].with["fetch-depth"], 0);
+  const upload = job.steps.find(step => step.with?.name === "queue-staging-continuation-evidence");
+  const receiptNames = ["active", "seed-attempt", "seed-accepted", "parked-publication", "isolation", "closure", "proof"];
+  assert.deepEqual(upload.with.path.trimEnd().split("\n"), receiptNames.map(
+    name => "${{ runner.temp }}/background-job-delivery-staging/provider-" + name + ".json",
+  ));
+  assert.match(upload.if, /always\(\).*steps\.exercise\.outcome/su);
+});
 
 test("admits only the original repository's exact first manual main revision", () => {
   assert.deepEqual(requireQueueStagingDispatch({ ...dispatch, DEPLOYMENT_TOKEN: "unused" }), {

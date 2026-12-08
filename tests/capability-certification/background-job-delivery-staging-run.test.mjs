@@ -56,12 +56,13 @@ function harness() {
         return { primaryObservedCount: 0, deadLetterObservedCount: seeded ? 1 : 0 };
       },
       async readDeployedTopology() { steps.push("current consumer"); return { primary: { consumer: { id: consumerId } } }; },
-      async sendSeed(id, consumer, signal, expiresAt) {
+      async sendSeed(id, consumer, signal, expiresAt, beforeSend) {
         assert.equal(id, seedOperationId);
         assert.equal(consumer, consumerId);
         assert.ok(signal instanceof AbortSignal);
         assert.equal(expiresAt, observationDeadline);
         assert.ok(Number.isSafeInteger(expiresAt) && Date.now() < expiresAt);
+        if (beforeSend) await beforeSend();
         steps.push("one seed");
         seeded = true;
         return { accepted: true };
@@ -89,7 +90,12 @@ function harness() {
         return active;
       },
       async readDetachedWorker(identity) { assert.deepEqual(identity, active); steps.push("detached worker"); },
-      async startTail(identity) { assert.deepEqual(identity, active); steps.push("tail"); return session; },
+      async startTail(identity, beforeCreate) {
+        assert.deepEqual(identity, active);
+        if (beforeCreate) await beforeCreate();
+        steps.push("tail");
+        return session;
+      },
       async closeTail(id) { assert.equal(id, session.id); steps.push("close tail"); return { tailClosed: true }; },
       async readInertWorker(id) { assert.equal(id, parkedVersionId); steps.push("inert worker"); return parked; },
     },
@@ -140,6 +146,116 @@ test("binds one native seed to the deployed candidate and corroborates delivery,
   ]);
   const serialized = JSON.stringify(receipts);
   for (const forbidden of [seedOperationId, session.id, session.url]) assert.equal(serialized.includes(forbidden), false);
+});
+
+test("continues the retained publication without resuming or publishing a candidate again", async () => {
+  const { runPublishedQueueStaging } = await import("../../scripts/background-job-delivery-staging-run.mjs");
+  const { options, steps, receipts } = harness();
+  options.queue.readDeployedTopology = async (expectedConsumer) => {
+    assert.equal(expectedConsumer, consumerId);
+    steps.push("current consumer");
+    return { primary: { consumer: { id: consumerId } } };
+  };
+  const { proof, closure } = await runPublishedQueueStaging({
+    ...options, predecessor: { workerId, versionId }, verifyBeforeExercise: options.verifyBeforeDeploy,
+  });
+  assert.deepEqual(steps, [
+    "artifact and main", "active worker", "current consumer", "peek", "fresh main", "fresh main",
+    "tail", "observe", "active worker", "fresh main", "one seed", "dead letter", "close tail",
+    "active worker", "detach known consumer", "detached worker", "deploy inert", "inert worker", "inactive queues", "peek", "dead letter",
+  ]);
+  assert.equal(proof.followUp.retryObservations.length, 4);
+  assert.deepEqual(receipts.active, active);
+  assert.deepEqual(closure.parked, parked);
+  assert.equal(receipts.publication, undefined);
+  assert.equal(receipts["primary-resume-attempt"], undefined);
+});
+
+test("a continuation refuses any first mutation on unknown Queue activity or stale main", async () => {
+  const { runPublishedQueueStaging } = await import("../../scripts/background-job-delivery-staging-run.mjs");
+  for (const reason of ["backlog", "stale main", "stale after the Tail preflight"]) {
+    const { options, steps, receipts } = harness();
+    if (reason === "backlog") {
+      options.queue.peekQueueActivity = async () => ({ primaryObservedCount: 0, deadLetterObservedCount: 1 });
+    } else {
+      let checks = 0;
+      options.confirmCurrentMain = async () => {
+        checks++;
+        if (checks === 1 && reason === "stale after the Tail preflight") return;
+        throw new Error("stale revision");
+      };
+    }
+    await assert.rejects(runPublishedQueueStaging({
+      ...options, predecessor: { workerId, versionId }, verifyBeforeExercise: options.verifyBeforeDeploy,
+    }));
+    for (const mutation of ["tail", "close tail", "one seed", "detach known consumer", "deploy inert"]) {
+      assert.equal(steps.includes(mutation), false, mutation);
+    }
+    assert.equal(receipts.isolation, undefined);
+  }
+});
+
+test("a stale continuation revision after Tail prevents Seed and still closes the admitted identity", async () => {
+  const { runPublishedQueueStaging } = await import("../../scripts/background-job-delivery-staging-run.mjs");
+  const { options, steps, receipts } = harness();
+  const original = options.confirmCurrentMain;
+  options.confirmCurrentMain = async () => {
+    if (steps.includes("tail")) throw new Error("stale revision");
+    await original();
+  };
+  await assert.rejects(runPublishedQueueStaging({
+    ...options, predecessor: { workerId, versionId }, verifyBeforeExercise: options.verifyBeforeDeploy,
+  }), { code: "QUEUE_STAGING_EXERCISE_UNCONFIRMED" });
+  assert.equal(steps.includes("one seed"), false);
+  assert(steps.indexOf("close tail") < steps.indexOf("detach known consumer"));
+  assert.deepEqual(receipts.isolation.parked, parked);
+  assert.equal(receipts.isolation.seedDisposition, "not-attempted");
+});
+
+test("a retained exercise still isolates the exact Worker after an unconfirmed admitted Tail or Seed", async () => {
+  const { runPublishedQueueStaging } = await import("../../scripts/background-job-delivery-staging-run.mjs");
+  for (const write of ["tail", "one seed"]) {
+    const { options, steps, receipts } = harness();
+    if (write === "tail") {
+      options.worker.startTail = async (identity, beforeCreate) => {
+        assert.deepEqual(identity, active);
+        await beforeCreate();
+        steps.push(write);
+        throw new Error("Tail acknowledgment lost");
+      };
+      options.worker.closeTail = async (id) => {
+        assert.equal(id, undefined);
+        steps.push("close unknown tail refused");
+        throw new Error("no confirmed Tail ID");
+      };
+    } else {
+      options.queue.sendSeed = async (id, consumer, _signal, _expiresAt, beforeSend) => {
+        assert.equal(id, seedOperationId);
+        assert.equal(consumer, consumerId);
+        await beforeSend();
+        steps.push(write);
+        throw new Error("Seed acknowledgment lost");
+      };
+    }
+
+    await assert.rejects(runPublishedQueueStaging({
+      ...options, predecessor: { workerId, versionId }, verifyBeforeExercise: options.verifyBeforeDeploy,
+    }), { code: "QUEUE_STAGING_RECOVERY_REQUIRED" });
+    assert.equal(steps.filter(step => step === write).length, 1);
+    const tailDisposition = write === "tail" ? "close unknown tail refused" : "close tail";
+    assert.deepEqual(steps.slice(steps.indexOf(tailDisposition)), [
+      tailDisposition, "active worker", "detach known consumer", "detached worker", "deploy inert", "inert worker",
+      "inactive queues", "peek",
+    ]);
+    assert.deepEqual(receipts.isolation.active, active);
+    assert.deepEqual(receipts.isolation.parked, parked);
+    assert.equal(receipts.isolation.tailUnconfirmed, write === "tail");
+    assert.equal(receipts.isolation.seedDisposition, write === "tail" ? "not-attempted" : "unconfirmed");
+    assert.equal(receipts.isolation.retainedMessageDisposition, write === "tail" ? "none-observed" : "operator-pending");
+    assert.equal(receipts["seed-accepted"], undefined);
+    assert.equal(receipts.proof, undefined);
+    assert.equal(receipts.closure, undefined);
+  }
 });
 
 test("never resumes delivery when the prepared artifact, absent Worker or empty provider baseline is unconfirmed", async () => {

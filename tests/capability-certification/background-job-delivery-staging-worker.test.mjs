@@ -547,6 +547,35 @@ test("attests zero inert bindings from one exact version read when script settin
   }
 });
 
+test("retained Queue closure can prove omitted Beta bindings on the same immutable script version", async () => {
+  const inert = { version: inertVersionId, id: inertDeploymentId, phase: "inert" };
+  const betaVersion = `${metadataPath}/versions/${inertVersionId}`;
+  const scriptVersion = `versions/${inertVersionId}`;
+  for (const { beta, stable, continuation, accepted, readsScript } of [
+    { beta: { id: inertVersionId }, stable: { id: inertVersionId, resources: { bindings: [] } }, continuation: true,
+      accepted: true, readsScript: true },
+    { beta: { id: inertVersionId }, stable: { id: versionId, resources: { bindings: [] } }, continuation: true,
+      accepted: false, readsScript: true },
+    { beta: { id: inertVersionId }, stable: { id: inertVersionId, resources: {} }, continuation: true,
+      accepted: false, readsScript: true },
+    { beta: { id: inertVersionId }, stable: { id: inertVersionId, resources: { bindings } }, continuation: true,
+      accepted: false, readsScript: true },
+    { beta: { id: inertVersionId, bindings: null }, continuation: true, accepted: false, readsScript: false },
+    { beta: { id: versionId }, continuation: true, accepted: false, readsScript: false },
+    { beta: { id: inertVersionId }, continuation: false, accepted: false, readsScript: false },
+  ]) {
+    const replies = readbacks(inert);
+    replies.set("settings", [ok({ tail_consumers: [] })]);
+    replies.set(betaVersion, [ok(beta)]);
+    if (stable) replies.set(scriptVersion, [ok(stable)]);
+    const { worker, calls } = setup(replies, { publishedContinuation: continuation });
+    const closure = worker.readInertWorker(inertVersionId, expectedWorker);
+    if (accepted) assert.equal((await closure).bindingCount, 0);
+    else await assert.rejects(closure, error("WORKER_UNCONFIRMED"));
+    assert.equal(calls.filter(({ url }) => url === `${scriptUrl}/${scriptVersion}`).length, Number(readsScript));
+  }
+});
+
 test("starts one private Tail after the fresh active identity and closes only that session", async () => {
   const replies = readbacks();
   for (const [key, next] of readbacks()) replies.get(key).push(...next);
@@ -576,6 +605,18 @@ test("refuses a Tail write when current deployment changed during readback", asy
   replies.get("deployments")[1] = current(inertVersionId, inertDeploymentId);
   const { worker, calls } = setup(replies);
   await assert.rejects(worker.startTail(expectedWorker), error("TAIL_START_REFUSED"));
+  assert.ok(calls.every(({ method }) => method === "GET"));
+});
+
+test("the final continuation check can refuse Tail after the native Worker reread", async () => {
+  const { worker, calls } = setup(readbacks(), { publishedContinuation: true });
+  let checked = false;
+  await assert.rejects(worker.startTail(expectedWorker, async () => {
+    assert.equal(calls.at(-1).url, `${scriptUrl}/deployments`);
+    checked = true;
+    throw new Error("main advanced after native Worker preflight");
+  }), { message: "main advanced after native Worker preflight" });
+  assert.equal(checked, true);
   assert.ok(calls.every(({ method }) => method === "GET"));
 });
 
