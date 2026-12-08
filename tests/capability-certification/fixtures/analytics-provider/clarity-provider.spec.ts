@@ -1,11 +1,12 @@
 import { renameSync, writeFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import type { BrowserContext, Page, Request, Route } from "@playwright/test";
+import { createAnalyticsConsentRecord, parseAnalyticsConsentRecord } from "../../src/integrations/analytics/analytics-consent-state";
+import { analyticsConsentStorageKey as storageKey } from "../../src/integrations/analytics/analytics-runtime";
 import { expect, test } from "./application-test";
 
 const provider = "microsoft-clarity";
 const purpose = "consented-experience-analysis";
-const storageKey = "egeria.analytics.consent.v3";
 const advertisingViolationKey = "egeria.clarity-test.advertising-consent-violation";
 const collectionUrl = "https://www.clarity.ms/collect";
 const gzipMarker = "application/x-clarity-gzip";
@@ -46,23 +47,15 @@ function action(page: Page, name: "decline" | "manage" | "save") {
 }
 
 async function preference(page: Page, site: string, project: string): Promise<Preference> {
-  return page.evaluate(({ key, provider, purpose, site, project }) => {
-    const raw = window.localStorage.getItem(key);
-    if (raw === null) return "absent";
-    try {
-      const value = JSON.parse(raw);
-      const context = value?.collectionContext;
-      const decision = value?.purposes?.[0]?.decision;
-      if (value?.schemaVersion === 3 && value.noticeVersion === 1 &&
-          value.providerPurposeContext?.length === 1 && value.providerPurposeContext[0]?.provider === provider &&
-          value.providerPurposeContext[0]?.purpose === purpose && value.purposes?.length === 1 &&
-          value.purposes[0]?.purpose === purpose && (decision === "granted" || decision === "denied") &&
-          context?.collectionEnabled === true && context.applicationEnvironment === "staging" && context.siteOrigin === site &&
-          context.destinations?.length === 1 && context.destinations[0]?.provider === provider &&
-          context.destinations[0]?.destination === project && Date.parse(value.expiresAt) > Date.now()) return decision;
-    } catch { /* An invalid record must not authorize transport. */ }
-    return "invalid";
-  }, { key: storageKey, provider, purpose, site, project });
+  const { source, now } = await page.evaluate(key => ({ source: window.localStorage.getItem(key), now: Date.now() }), storageKey);
+  if (source === null) return "absent";
+  const resolution = parseAnalyticsConsentRecord(
+    source,
+    [{ provider, purpose }],
+    { collectionEnabled: true, applicationEnvironment: "staging", siteOrigin: site, destinations: [{ provider, destination: project }] },
+    new Date(now),
+  );
+  return resolution.status === "valid" ? resolution.record.purposes[0]?.decision ?? "invalid" : "invalid";
 }
 
 async function adStorageDenied(page: Page) {
@@ -97,7 +90,8 @@ async function observeAdvertisingConsent(page: Page, origin: URL) {
         }
         command = new Proxy(value, {
           apply(target, receiver, parameters) {
-            if (parameters[0] === "consentv2" && parameters[1]?.ad_Storage !== "denied") recordViolation();
+            const [name, state] = parameters;
+            if ((name === "consentv2" && state?.ad_Storage !== "denied") || (name === "consent" && state !== false)) recordViolation();
             return Reflect.apply(target, receiver, parameters);
           },
         });
@@ -188,13 +182,58 @@ function installClarityRouting(context: BrowserContext, origin: URL, mode: Mode,
 
 if (process.env.CLARITY_STAGING_MODE === "controlled") {
   test.use({ launchOptions: { args: ["--host-resolver-rules=MAP * ~NOTFOUND"] } });
+
+  async function openConsentObservationPage(page: Page, origin: URL) {
+    const url = new URL("/observation", origin).href;
+    await page.route(url, route => route.fulfill({
+      status: 200, contentType: "text/html", body: '<link rel="icon" href="data:,"><title>Consent observation</title>',
+    }));
+    await page.goto(url);
+  }
+
+  test("a future-dated saved Clarity grant does not authorize transport", async ({ page, baseURL }) => {
+    const { origin, site, project } = requireInputs(baseURL);
+    await openConsentObservationPage(page, origin);
+    const now = await page.evaluate(() => Date.now());
+    const record = createAnalyticsConsentRecord(
+      [{ purpose, decision: "granted" }],
+      [{ provider, purpose }],
+      { collectionEnabled: true, applicationEnvironment: "staging", siteOrigin: site, destinations: [{ provider, destination: project }] },
+      new Date(now + 60_000),
+    );
+    await page.evaluate(({ key, record }) => localStorage.setItem(key, JSON.stringify(record)), { key: storageKey, record });
+    expect(await preference(page, site, project)).toBe("invalid");
+  });
+
+  for (const grant of [{ label: "implicit", arguments: [] }, { label: "explicit", arguments: [true] }]) {
+    test(`advertising consent observation detects a late ${grant.label} legacy grant`, async ({ page, baseURL }) => {
+      const { origin } = requireInputs(baseURL);
+      await observeAdvertisingConsent(page, origin);
+      await openConsentObservationPage(page, origin);
+      const observed = await page.evaluate(parameters => {
+        type Command = (this: { kind: string }, ...parameters: unknown[]) => string;
+        const browser = window as Window & { clarity?: Command; __egeriaClarityAdvertisingDenied?: () => boolean };
+        const calls: unknown[][] = [];
+        browser.clarity = function (...received) { calls.push(received); return this.kind; };
+        browser.clarity.call({ kind: "analytics" }, "consentv2", { ad_Storage: "denied", analytics_Storage: "granted" });
+        const erased = browser.clarity.call({ kind: "erase" }, "consent", false);
+        const beforeGrant = browser.__egeriaClarityAdvertisingDenied?.();
+        const legacyResult = browser.clarity.call({ kind: "legacy" }, "consent", ...parameters);
+        return { erased, beforeGrant, legacyResult, forwarded: calls.slice(1), stayedDenied: browser.__egeriaClarityAdvertisingDenied?.() };
+      }, grant.arguments);
+      expect(observed).toEqual({
+        erased: "erase", beforeGrant: true, legacyResult: "legacy", forwarded: [["consent", false], ["consent", ...grant.arguments]],
+        stayedDenied: false,
+      });
+      await page.reload();
+      expect(await page.evaluate(key => sessionStorage.getItem(key), advertisingViolationKey)).toBe("1");
+    });
+  }
+
   test("advertising consent observation follows command replacement and preserves calls", async ({ page, baseURL }) => {
     const { origin } = requireInputs(baseURL);
     await observeAdvertisingConsent(page, origin);
-    await page.route(new URL("/observation", origin).href, route => route.fulfill({
-      status: 200, contentType: "text/html", body: '<link rel="icon" href="data:,"><title>Consent observation</title>',
-    }));
-    await page.goto(new URL("/observation", origin).href);
+    await openConsentObservationPage(page, origin);
     const observed = await page.evaluate(() => {
       type Command = ((this: { kind: string }, ...parameters: unknown[]) => string) & { q?: unknown[][] };
       const browser = window as Window & { clarity?: Command; __egeriaClarityAdvertisingDenied?: () => boolean };
