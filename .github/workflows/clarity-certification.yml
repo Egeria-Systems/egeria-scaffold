@@ -1,0 +1,364 @@
+name: Clarity certification
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_revision:
+        description: Exact reviewed revision approved for the Clarity staging exercise
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-test-deploy
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  verify-compiled-cli:
+    name: Compiled CLI (${{ matrix.group }})
+    if: github.repository == 'Egeria-Systems/egeria-scaffold' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [contracts, analytics]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up pnpm and Node.js
+        uses: pnpm/setup@fbda4c85fc2e1e08721cd8763afea8f48d60f024
+        with:
+          version: 11.28.1
+          runtime: node@22.23.2
+          cache: false
+          install: false
+
+      - name: Verify approved revision
+        env:
+          EXPECTED_REVISION: ${{ inputs.expected_revision }}
+        run: node scripts/verify-approved-revision.mjs
+
+      - name: Install builder dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build builder
+        run: pnpm run build:builder
+
+      - name: Test compiled CLI scope
+        env:
+          EGERIA_CLI_TEST_SCOPE: ${{ matrix.group }}
+        run: pnpm --filter @egeria-systems/cli run test
+
+  verify-and-deploy:
+    needs: [verify-compiled-cli]
+    if: github.repository == 'Egeria-Systems/egeria-scaffold' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+    environment:
+      name: integration-test-deploy
+      url: ${{ vars.DEPLOY_URL }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      APPLICATION_ENVIRONMENT: staging
+      CLOUDFLARE_ENV: staging
+      NEXT_PUBLIC_SITE_URL: ${{ vars.DEPLOY_URL }}
+      BUILD_SOURCE_REVISION: ${{ github.sha }}
+      EXPECTED_REVISION: ${{ inputs.expected_revision }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up pnpm and Node.js
+        uses: pnpm/setup@fbda4c85fc2e1e08721cd8763afea8f48d60f024
+        with:
+          version: 11.28.1
+          runtime: node@22.23.2
+          cache: false
+          install: false
+
+      - name: Verify approved revision
+        run: node scripts/verify-approved-revision.mjs
+
+      - name: Set runner work paths
+        run: |
+          {
+            printf 'CERTIFICATION_OWNER=%s/clarity-certification\n' "$RUNNER_TEMP"
+            printf 'CERTIFICATION_ROOT=%s/clarity-certification/project\n' "$RUNNER_TEMP"
+            printf 'EVIDENCE_DIRECTORY=%s/clarity-staging\n' "$RUNNER_TEMP"
+          } >> "$GITHUB_ENV"
+
+      - name: Validate protected inputs
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          MICROSOFT_CLARITY_PROJECT_ID: ${{ vars.MICROSOFT_CLARITY_PROJECT_ID }}
+        run: node scripts/clarity-staging.mjs validate
+
+      - name: Verify closed staging predecessor
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          GITHUB_TOKEN: ${{ github.token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_DEPLOY_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
+        run: node scripts/clarity-staging.mjs preflight
+
+      - name: Install builder dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check capability admission
+        run: pnpm run check:capability-certification
+
+      - name: Build builder
+        run: pnpm run build:builder
+
+      - name: Prepare exact generated app
+        run: |
+          umask 077
+          mkdir -p "$CERTIFICATION_OWNER"
+          node apps/cli/dist/index.js create --profile app --name clarity-certification --display-name "Clarity Certification" \
+            --directory "$CERTIFICATION_ROOT" --multilingual --microsoft-clarity --microsoft-clarity-audience not-directed-to-minors > "$CERTIFICATION_OWNER/create.json"
+          node apps/cli/dist/index.js infer --directory "$CERTIFICATION_ROOT" > "$CERTIFICATION_OWNER/infer.json"
+          node apps/cli/dist/index.js doctor --directory "$CERTIFICATION_ROOT" > "$CERTIFICATION_OWNER/doctor.json"
+          node apps/cli/dist/index.js diff --directory "$CERTIFICATION_ROOT" > "$CERTIFICATION_OWNER/diff.json"
+          node --input-type=module <<'CANDIDATE'
+          import { readFileSync } from "node:fs";
+          import { createRequire } from "node:module";
+          import { resolve } from "node:path";
+          import { isDeepStrictEqual } from "node:util";
+          const { CERTIFICATION_OWNER, CERTIFICATION_ROOT } = process.env;
+          const read = name => JSON.parse(readFileSync(CERTIFICATION_OWNER + "/" + name + ".json", "utf8"));
+          const [creation, inference, doctor, difference] = ["create", "infer", "doctor", "diff"].map(read);
+          const state = inference.result?.state;
+          const installed = state?.value?.installedCapabilities;
+          const required = { "app-foundation": "0.3.0", "site-routing": "0.5.0", analytics: "0.2.0", multilingual: "0.1.1" };
+          if (creation.ok !== true || inference.ok !== true || state?.kind !== "valid" ||
+              state.value.origin?.profile !== "app" || state.value.origin?.recipeVersion !== "0.3.0" ||
+              !Object.entries(required).every(([identifier, version]) => installed?.some(capability =>
+                capability.identifier === identifier && capability.version === version)) ||
+              doctor.ok !== true || doctor.result?.healthy !== true || doctor.result?.diagnostics?.length !== 0 ||
+              difference.ok !== true || difference.result?.equal !== true || difference.result?.differences?.length !== 0) process.exit(1);
+          const requireBuilder = createRequire(resolve("packages/builder-core/package.json"));
+          const { parse } = requireBuilder("yaml");
+          const project = parse(readFileSync(CERTIFICATION_ROOT + "/.egeria/project.yaml", "utf8"));
+          const expected = {
+            consent: { policy: "explicit-opt-in" },
+            providers: { microsoftClarity: { audience: "not-directed-to-minors" } },
+            operationalIntegrations: {},
+          };
+          if (!isDeepStrictEqual(project.capabilitySettings?.analytics, expected)) process.exit(1);
+          CANDIDATE
+          cp tests/capability-certification/fixtures/analytics-provider/clarity-provider.spec.ts "$CERTIFICATION_ROOT/apps/web/tests/e2e/"
+
+      - name: Verify deployment candidate dependencies
+        run: |
+          pnpm --dir "$CERTIFICATION_ROOT" install --frozen-lockfile
+          pnpm --dir "$CERTIFICATION_ROOT" peers check
+          pnpm --dir "$CERTIFICATION_ROOT" audit --audit-level moderate
+          pnpm --dir "$CERTIFICATION_ROOT" audit signatures
+
+      - name: Check generated app
+        run: |
+          pnpm --dir "$CERTIFICATION_ROOT" run lint
+          pnpm --dir "$CERTIFICATION_ROOT/apps/web" run cf-typegen
+          pnpm --dir "$CERTIFICATION_ROOT" run typecheck
+          pnpm --dir "$CERTIFICATION_ROOT/apps/web" run test:unit
+          pnpm --dir "$CERTIFICATION_ROOT/apps/web" run test:component
+
+      - name: Pin generated app source
+        run: |
+          git -C "$CERTIFICATION_ROOT" init -b main
+          git -C "$CERTIFICATION_ROOT" add --all
+          git -C "$CERTIFICATION_ROOT" -c user.name="Clarity Certification Workflow" -c user.email="certification@example.invalid" commit -m "Record generated Clarity certification app"
+          printf 'GENERATED_REVISION=%s\n' "$(git -C "$CERTIFICATION_ROOT" rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - name: Prepare staging artifact
+        env:
+          NEXT_PUBLIC_ANALYTICS_ENABLED: "true"
+          NEXT_PUBLIC_CLARITY_PROJECT_ID: ${{ vars.MICROSOFT_CLARITY_PROJECT_ID }}
+        run: |
+          umask 077
+          BUILD_LOG="$EVIDENCE_DIRECTORY/prepared-build.log"
+          trap 'rm -f "$BUILD_LOG"' EXIT
+          exec 3>&2
+          trap 'printf "%s\n" "Clarity staging build or artifact preparation failed." >&3' ERR
+          {
+            pnpm --dir "$CERTIFICATION_ROOT/apps/web" run check:environment:deployment
+            pnpm --dir "$CERTIFICATION_ROOT" run build
+            pnpm --dir "$CERTIFICATION_ROOT/apps/web" exec opennextjs-cloudflare build --skipNextBuild
+            pnpm --dir "$CERTIFICATION_ROOT/apps/web" run check:prepared-artifact record staging "$EXPECTED_REVISION" --builder-generated="$GENERATED_REVISION"
+          } > "$BUILD_LOG" 2>&1
+          node --input-type=module <<'RECEIPT'
+          import { createHash } from "node:crypto";
+          import { readFileSync, writeFileSync } from "node:fs";
+          const { CERTIFICATION_ROOT, EVIDENCE_DIRECTORY, EXPECTED_REVISION, GENERATED_REVISION } = process.env;
+          const lockfileSha256 = createHash("sha256").update(readFileSync(CERTIFICATION_ROOT + "/pnpm-lock.yaml")).digest("hex");
+          writeFileSync(EVIDENCE_DIRECTORY + "/prepared-candidate.json", JSON.stringify({
+            headSha: EXPECTED_REVISION, generatedRevision: GENERATED_REVISION, lockfileSha256,
+            target: "staging", provider: "microsoft-clarity",
+          }) + "\n", { flag: "wx", mode: 0o600 });
+          RECEIPT
+
+      - name: Install Chromium
+        run: pnpm --dir "$CERTIFICATION_ROOT/apps/web" run browser:install:ci
+
+      - name: Test controlled preview
+        timeout-minutes: 8
+        env:
+          CLARITY_STAGING_MODE: controlled
+          CLARITY_BROWSER_RESULT_PATH: ${{ runner.temp }}/clarity-staging/preview-result.json
+          MICROSOFT_CLARITY_PROJECT_ID: ${{ vars.MICROSOFT_CLARITY_PROJECT_ID }}
+        run: |
+          umask 077
+          PREVIEW_LOG="$EVIDENCE_DIRECTORY/preview.log"
+          trap 'rm -f "$PREVIEW_LOG" "$CLARITY_BROWSER_RESULT_PATH"' EXIT
+          pnpm --dir "$CERTIFICATION_ROOT/apps/web" run test:transport --retries=0
+          if ! pnpm --dir "$CERTIFICATION_ROOT/apps/web" run test:e2e:preview clarity-provider.spec.ts --project=chromium --workers=1 --retries=0 > "$PREVIEW_LOG" 2>&1; then
+            printf '%s\n' 'Clarity controlled Workerd preview failed.' >&2
+            exit 1
+          fi
+          DEPLOY_URL="$NEXT_PUBLIC_SITE_URL" node scripts/clarity-staging.mjs preview-receipt
+
+      - name: Deploy closed Worker
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_DEPLOY_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
+        run: |
+          umask 077
+          node scripts/clarity-staging.mjs verify-closed
+          (
+            unset CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_DEPLOY_API_TOKEN
+            pnpm --dir "$CERTIFICATION_ROOT/apps/web" run check:prepared-artifact verify staging "$EXPECTED_REVISION" --builder-generated="$GENERATED_REVISION"
+            remote_main="$(git ls-remote --exit-code origin refs/heads/main)"
+            test "$remote_main" = "$EXPECTED_REVISION"$'\t'refs/heads/main
+          )
+          DEPLOY_LOG="$EVIDENCE_DIRECTORY/deploy.log"
+          trap 'rm -f "$DEPLOY_LOG"' EXIT
+          if ! CLOUDFLARE_API_TOKEN="$CLOUDFLARE_DEPLOY_API_TOKEN" WRANGLER_SEND_METRICS=false NO_COLOR=1 FORCE_COLOR=0 \
+            pnpm --dir "$CERTIFICATION_ROOT/apps/web" exec opennextjs-cloudflare deploy --env staging --name integration-test-deploy \
+              -- --x-provision=false --x-auto-create=false > "$DEPLOY_LOG" 2>&1; then
+            printf '%s\n' 'Closed Worker deployment failed. Verify the live Worker identity and URL controls before proceeding.' >&2
+            exit 1
+          fi
+          node scripts/clarity-staging.mjs record
+
+      - name: Upload parked Worker identity
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: clarity-staging-parked-worker-identity
+          path: ${{ runner.temp }}/clarity-staging/worker-identity.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Open protected Worker route
+        id: open
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_DEPLOY_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
+        run: node scripts/clarity-staging.mjs open
+
+      - name: Verify protected readiness
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: node scripts/clarity-staging.mjs ready
+
+      - name: Test protected Clarity journey
+        id: protected_browser
+        timeout-minutes: 6
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          CLARITY_STAGING_MODE: live
+          CLARITY_BROWSER_RESULT_PATH: ${{ runner.temp }}/clarity-staging/browser-result.json
+          MICROSOFT_CLARITY_PROJECT_ID: ${{ vars.MICROSOFT_CLARITY_PROJECT_ID }}
+        run: |
+          umask 077
+          BROWSER_LOG="$EVIDENCE_DIRECTORY/browser.log"
+          trap 'rm -f "$BROWSER_LOG"' EXIT
+          if ! pnpm --dir "$CERTIFICATION_ROOT/apps/web" run test:e2e:deployed clarity-provider.spec.ts --project=chromium --workers=1 --retries=0 > "$BROWSER_LOG" 2>&1; then
+            rm -f "$CLARITY_BROWSER_RESULT_PATH"
+            printf '%s\n' 'Clarity protected browser verification failed.' >&2
+            exit 1
+          fi
+
+      - name: Record protected browser outcomes
+        id: browser_receipt
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+        run: |
+          trap 'rm -f "$EVIDENCE_DIRECTORY/browser-result.json"' EXIT
+          node scripts/clarity-staging.mjs browser-receipt
+          rm -f "$EVIDENCE_DIRECTORY/browser-result.json.checkpoint" "$EVIDENCE_DIRECTORY/browser-result.json.checkpoint.pending"
+
+      - name: Close protected Worker route
+        id: close
+        if: always() && (steps.open.outcome == 'success' || steps.open.outcome == 'failure' || steps.open.outcome == 'cancelled')
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          CLARITY_ROUTE_OPEN_OUTCOME: ${{ steps.open.outcome }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_DEPLOY_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
+        run: node scripts/clarity-staging.mjs close
+
+      - name: Verify closed anonymous access
+        id: closed_access
+        if: always() && steps.close.outcome == 'success'
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+        run: node scripts/clarity-staging.mjs closed-access
+
+      - name: Upload staging closure evidence
+        if: always() && steps.closed_access.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: clarity-staging-closure
+          path: ${{ runner.temp }}/clarity-staging/closure-receipt.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Report protected traffic checkpoint
+        if: always() && (steps.protected_browser.outcome == 'failure' || steps.protected_browser.outcome == 'cancelled' || steps.browser_receipt.outcome == 'failure' || steps.browser_receipt.outcome == 'cancelled')
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+        run: |
+          trap 'rm -f "$EVIDENCE_DIRECTORY/browser-result.json.checkpoint" "$EVIDENCE_DIRECTORY/browser-result.json.checkpoint.pending"' EXIT
+          node scripts/clarity-staging.mjs browser-checkpoint
+
+      - name: Upload protected staging receipt
+        if: success() && steps.browser_receipt.outcome == 'success' && steps.closed_access.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: clarity-staging-receipt
+          path: |
+            ${{ runner.temp }}/clarity-staging/prepared-candidate.json
+            ${{ runner.temp }}/clarity-staging/preview-journey.json
+            ${{ runner.temp }}/clarity-staging/readiness.json
+            ${{ runner.temp }}/clarity-staging/browser-journey.json
+            ${{ runner.temp }}/clarity-staging/closure-receipt.json
+          if-no-files-found: error
+          retention-days: 7

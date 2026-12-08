@@ -2940,6 +2940,73 @@ test("the Web3Forms staging workflow admits one isolated native browser exercise
   assert.match(policy, /Protected Web3Forms staging[\s\S]+47917238124[\s\S]+16107973993[\s\S]+16107762964/u);
 });
 
+test("the Clarity workflow cannot deploy without its compiled checks, exact predecessor and protected browser boundary", async () => {
+  const source = await readRepositoryFile(".github/workflows/clarity-certification.yml");
+  const workflow = parse(source);
+  const firstAttempt = "github.repository == 'Egeria-Systems/egeria-scaffold' && github.ref == 'refs/heads/main' && github.run_attempt == '1'";
+  assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
+  assert.deepEqual(Object.keys(workflow.on.workflow_dispatch.inputs), ["expected_revision"]);
+  assert.equal(workflow.on.workflow_dispatch.inputs.expected_revision.required, true);
+  assert.deepEqual(workflow.permissions, { contents: "read" });
+  assert.deepEqual(workflow.concurrency, { group: "integration-test-deploy", "cancel-in-progress": false, queue: "max" });
+  assert.deepEqual(Object.keys(workflow.jobs), ["verify-compiled-cli", "verify-and-deploy"]);
+  const compiled = workflow.jobs["verify-compiled-cli"];
+  const protectedJob = workflow.jobs["verify-and-deploy"];
+  assert.equal(compiled.if, firstAttempt);
+  assert.equal(compiled.environment, undefined);
+  assert.deepEqual(compiled.permissions, { contents: "read" });
+  assert.deepEqual(compiled.strategy.matrix, { group: ["contracts", "analytics"] });
+  assert.equal(compiled.steps.at(-1).env.EGERIA_CLI_TEST_SCOPE, "${{ matrix.group }}");
+  assert.equal(compiled.steps.at(-1).run, "pnpm --filter @egeria-systems/cli run test");
+  assert.doesNotMatch(JSON.stringify(compiled), /secrets\.|github\.token/u);
+  assert.equal(protectedJob.if, firstAttempt);
+  assert.deepEqual(protectedJob.needs, ["verify-compiled-cli"]);
+  assert.deepEqual(protectedJob.environment, { name: "integration-test-deploy", url: "${{ vars.DEPLOY_URL }}" });
+  assert.deepEqual(protectedJob.permissions, { actions: "read", contents: "read" });
+  assert.equal(protectedJob["timeout-minutes"], 60);
+  assert.doesNotMatch(JSON.stringify(protectedJob.env), /runner\.|secrets\.|github\.token/u);
+
+  const access = ["CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET"];
+  const deployment = ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_DEPLOY_API_TOKEN"];
+  const secrets = new Map([
+    ["Validate protected inputs", access], ["Verify closed staging predecessor", deployment],
+    ["Deploy closed Worker", deployment], ["Open protected Worker route", deployment], ["Verify protected readiness", access],
+    ["Test protected Clarity journey", access], ["Close protected Worker route", deployment],
+  ]);
+  const steps = Object.fromEntries(protectedJob.steps.map(step => [step.name, step]));
+  const order = [
+    "Verify approved revision", "Set runner work paths", "Validate protected inputs", "Verify closed staging predecessor",
+    "Prepare exact generated app", "Prepare staging artifact", "Test controlled preview", "Deploy closed Worker",
+    "Upload parked Worker identity", "Open protected Worker route", "Verify protected readiness", "Test protected Clarity journey",
+    "Record protected browser outcomes", "Close protected Worker route", "Verify closed anonymous access", "Upload staging closure evidence",
+  ];
+  assert.deepEqual(protectedJob.steps.map(step => step.name).filter(name => order.includes(name)), order);
+  for (const step of protectedJob.steps) {
+    const serialized = JSON.stringify(step);
+    const bindings = [...serialized.matchAll(/secrets\.([A-Z_]+)/gu)].map(([, key]) => key).sort();
+    assert.deepEqual(bindings, [...(secrets.get(step.name) ?? [])].sort(), step.name);
+    assert.equal(serialized.includes("github.token"), step.name === "Verify closed staging predecessor", step.name);
+    assert.equal(step["continue-on-error"], undefined, step.name);
+    if (secrets.has(step.name) && step.name !== "Close protected Worker route") assert.equal(step.if, undefined, step.name);
+  }
+  assert.equal(steps["Test controlled preview"].env.CLARITY_STAGING_MODE, "controlled");
+  assert.equal(steps["Test controlled preview"].env.DEPLOY_URL, undefined);
+  assert.equal(steps["Test protected Clarity journey"].env.CLARITY_STAGING_MODE, "live");
+  for (const step of [steps["Test controlled preview"], steps["Test protected Clarity journey"]]) {
+    assert.match(step.run, /clarity-provider\.spec\.ts --project=chromium --workers=1 --retries=0/u);
+  }
+  assert.match(steps["Deploy closed Worker"].run,
+    /clarity-staging\.mjs verify-closed[\s\S]+unset CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_DEPLOY_API_TOKEN[\s\S]+check:prepared-artifact verify staging[\s\S]+git ls-remote --exit-code origin refs\/heads\/main[\s\S]+opennextjs-cloudflare deploy --env staging --name integration-test-deploy[\s\S]+--x-provision=false --x-auto-create=false[\s\S]+clarity-staging\.mjs record/u);
+  assert.equal(steps["Close protected Worker route"].if,
+    "always() && (steps.open.outcome == 'success' || steps.open.outcome == 'failure' || steps.open.outcome == 'cancelled')");
+  assert.equal(steps["Close protected Worker route"].env.CLARITY_ROUTE_OPEN_OUTCOME, "${{ steps.open.outcome }}");
+  assert.equal(steps["Verify closed anonymous access"].if, "always() && steps.close.outcome == 'success'");
+  assert.equal(steps["Upload staging closure evidence"].if, "always() && steps.closed_access.outcome == 'success'");
+  assert.equal(steps["Upload protected staging receipt"].if, "success() && steps.browser_receipt.outcome == 'success' && steps.closed_access.outcome == 'success'");
+  assert.doesNotMatch(JSON.stringify(protectedJob.steps.filter(step => step.uses?.startsWith("actions/upload-artifact"))),
+    /deploy\.log|browser\.log|browser-result\.json|test-results|playwright-report/u);
+});
+
 test("the Web3Forms deploy shell stops on tampered artifacts or stale main before any Worker write", async (context) => {
   const workflow = parse(await readRepositoryFile(".github/workflows/web3forms-certification.yml"));
   const deploy = workflow.jobs["verify-and-deploy"].steps.find(step => step.name === "Deploy closed Worker");
