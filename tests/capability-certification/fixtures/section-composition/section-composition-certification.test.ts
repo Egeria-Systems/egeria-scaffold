@@ -109,7 +109,7 @@ describe("section composition generated ownership", () => {
     ).toBe(true);
   });
 
-  it("binds the four typed registry shapes to both supported profiles", () => {
+  it("binds the four typed registry shapes to all supported profiles", () => {
     expect(Object.keys(sectionRegistry)).toEqual([
       "hero",
       "text",
@@ -135,7 +135,7 @@ describe("section composition generated ownership", () => {
         type: "hero",
         contentSchemaVersion: "1.0.0",
         approvedVariants: ["default"],
-        supportedProfiles: ["portfolio", "site"],
+        supportedProfiles: ["portfolio", "site", "app"],
         analyticsDeclarations: [],
         migrationHooks: [],
       },
@@ -143,7 +143,7 @@ describe("section composition generated ownership", () => {
         type: "text",
         contentSchemaVersion: "1.0.0",
         approvedVariants: ["default"],
-        supportedProfiles: ["portfolio", "site"],
+        supportedProfiles: ["portfolio", "site", "app"],
         analyticsDeclarations: [],
         migrationHooks: [],
       },
@@ -151,7 +151,7 @@ describe("section composition generated ownership", () => {
         type: "project-list",
         contentSchemaVersion: "1.0.0",
         approvedVariants: ["default"],
-        supportedProfiles: ["portfolio", "site"],
+        supportedProfiles: ["portfolio", "site", "app"],
         analyticsDeclarations: [],
         migrationHooks: [],
       },
@@ -159,7 +159,7 @@ describe("section composition generated ownership", () => {
         type: "call-to-action",
         contentSchemaVersion: "1.0.0",
         approvedVariants: ["default"],
-        supportedProfiles: ["portfolio", "site"],
+        supportedProfiles: ["portfolio", "site", "app"],
         analyticsDeclarations: [],
         migrationHooks: [],
       },
