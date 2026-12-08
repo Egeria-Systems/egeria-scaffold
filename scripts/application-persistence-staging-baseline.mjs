@@ -62,8 +62,12 @@ async function requestJson(request, url, init, reason, collection = false, obser
     const signal = AbortSignal.timeout(10_000);
     if (observation) observation.outcome = "transport-unconfirmed";
     const response = await request(url, { ...init, redirect: "error", signal });
-    if (observation) Object.assign(observation, { outcome: "response-refused", status: response.status });
-    if (collection && response.headers.has("link")) {
+    const linkPresent = collection && response.headers.has("link");
+    if (observation) {
+      Object.assign(observation, { outcome: "response-refused", status: response.status });
+      if (collection) observation.linkPresent = linkPresent;
+    }
+    if (linkPresent) {
       void response.body?.cancel().catch(() => {});
       throw new Error();
     }
@@ -180,18 +184,72 @@ async function readExactDeployment(api, expectedVersionId) {
   return deploymentId;
 }
 
-async function verifyAnonymousDenial(request, origin) {
-  for (const path of ["/", "/api/health"]) {
+async function verifyAnonymousDenial(request, origin, observations) {
+  for (const [name, path] of [["root", "/"], ["health", "/api/health"]]) {
     let status;
     try {
       const response = await request(origin + path, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(10_000) });
       status = response.status;
       void response.body?.cancel().catch(() => {});
     } catch {
+      if (observations) observations[name] = { outcome: "transport-unconfirmed" };
       requireBaseline(false, "INGRESS_UNCONFIRMED");
     }
-    requireBaseline([401, 403, 404].includes(status), "INGRESS_UNCONFIRMED");
+    const matches = [401, 403, 404].includes(status);
+    if (observations) observations[name] = { outcome: "received", status, matches };
+    requireBaseline(matches, "INGRESS_UNCONFIRMED");
   }
+}
+
+function ingressPagination(info) {
+  if (info === undefined) return "absent";
+  if (info === null || typeof info !== "object" || Array.isArray(info)) return "invalid";
+  const fields = ["page", "count", "per_page", "total_count", "total_pages"];
+  const summary = Object.fromEntries(fields.map((field) => {
+    const value = info[field];
+    return [field, value === undefined ? "absent" :
+      (Number.isSafeInteger(value) && value >= 0 ? value : "invalid")];
+  }));
+  return { ...summary, extraFieldCount: Object.keys(info).filter(field => !fields.includes(field)).length };
+}
+
+function describeUrlToggle(value) {
+  if (typeof value === "boolean") return value;
+  return value === undefined ? "absent" : "invalid";
+}
+
+async function verifyIngressControls(api, observations) {
+  const reason = "INGRESS_UNCONFIRMED";
+  const read = async (name, path, check, collection = false) => {
+    const observation = observations?.[name];
+    const { result, result_info: info } = await api(path, reason, { collection, observation });
+    const { matches, ...facts } = check(result, info);
+    if (observation) Object.assign(observation, { matches, ...facts });
+    return matches;
+  };
+  const checkCollection = (values, info, matches) => ({
+    matches, count: Array.isArray(values) ? values.length : values === undefined ? "absent" : "invalid",
+    pagination: ingressPagination(info),
+  });
+  const checks = await Promise.allSettled([
+    read("subdomain", script + "/subdomain", result => ({
+      matches: isDeepStrictEqual(result, closedFlags),
+      enabled: describeUrlToggle(result?.enabled), previewsEnabled: describeUrlToggle(result?.previews_enabled),
+      extraFieldCount: result !== null && typeof result === "object" && !Array.isArray(result) ?
+        Object.keys(result).filter(field => !Object.hasOwn(closedFlags, field)).length : "invalid",
+    })),
+    read("secrets", script + "/secrets", (values, info) =>
+      checkCollection(values, info, emptyArray(values) && completeList(values, info)), true),
+    read("schedules", script + "/schedules", (result, info) => {
+      const values = result?.schedules;
+      return checkCollection(values, info, emptyArray(values) && completeList(values, info));
+    }, true),
+    read("customDomains", "/workers/domains?" + new URLSearchParams({ service: workerName }), (values, info) =>
+      checkCollection(values, info, emptyArray(values) && (info === undefined ||
+        (info?.count === 0 && info.page === 1 && [0, 1].includes(info.total_pages) &&
+          (info.total_count === undefined || info.total_count === 0)))), true),
+  ]);
+  requireBaseline(checks.every(check => check.status === "fulfilled" && check.value === true), reason);
 }
 
 function baselineVersionChecks(version, versionId, tag) {
@@ -248,7 +306,7 @@ async function verifyOmittedVersionBindings(api, version, versionId, observation
 
 async function verifyActiveBaseline(api, request, {
   workerId, versionId, origin, versionTag, usePublishedBindingProof = false,
-}, observation) {
+}, observation, ingressObservations) {
   const immutableWorker = workerInventory + "/" + workerId;
   const deploymentId = await readExactDeployment(api, versionId);
   const { result: metadata } = await api(immutableWorker, "WORKER_METADATA_UNCONFIRMED");
@@ -265,21 +323,8 @@ async function verifyActiveBaseline(api, request, {
     requireBaseline(explicitEmptyBindings, "VERSION_UNCONFIRMED");
   }
 
-  const reason = "INGRESS_UNCONFIRMED";
-  const [flags, secrets, schedule, domains] = await Promise.all([
-    api(script + "/subdomain", reason),
-    api(script + "/secrets", reason, { collection: true }),
-    api(script + "/schedules", reason, { collection: true }),
-    api("/workers/domains?" + new URLSearchParams({ service: workerName }), reason, { collection: true }),
-  ]);
-  const domainInfo = domains.result_info;
-  requireBaseline(isDeepStrictEqual(flags.result, closedFlags) &&
-    emptyArray(secrets.result) && completeList(secrets.result, secrets.result_info) &&
-    emptyArray(schedule.result?.schedules) && completeList(schedule.result.schedules, schedule.result_info) &&
-    emptyArray(domains.result) && (domainInfo === undefined ||
-      (domainInfo?.count === 0 && domainInfo.page === 1 && [0, 1].includes(domainInfo.total_pages) &&
-        (domainInfo.total_count === undefined || domainInfo.total_count === 0))), reason);
-  await verifyAnonymousDenial(request, origin);
+  await verifyIngressControls(api, ingressObservations);
+  await verifyAnonymousDenial(request, origin, ingressObservations?.anonymous);
   requireBaseline(await readExactDeployment(api, versionId) === deploymentId, "DEPLOYMENT_UNCONFIRMED");
   return deploymentId;
 }
@@ -348,11 +393,16 @@ export async function inspectPublishedD1Baseline(input, adapters) {
   requireBaseline(sha256(versionId) === retainedVersion, reason);
 
   const versionReadback = { outcome: "not-read" };
+  const ingressReadback = {
+    subdomain: { outcome: "not-read" }, secrets: { outcome: "not-read" },
+    schedules: { outcome: "not-read" }, customDomains: { outcome: "not-read" },
+    anonymous: { root: { outcome: "not-read" }, health: { outcome: "not-read" } },
+  };
   let failure;
   try {
     const verifiedDeployment = await verifyActiveBaseline(api, request, {
       workerId, versionId, origin, versionTag: "d1-baseline-" + retainedAuthority, usePublishedBindingProof: true,
-    }, versionReadback);
+    }, versionReadback, ingressReadback);
     requireBaseline(verifiedDeployment === deploymentId, reason);
   } catch (error) {
     if (!/^D1_BASELINE_[A-Z_]+$/u.test(error?.code ?? "")) throw error;
@@ -362,7 +412,7 @@ export async function inspectPublishedD1Baseline(input, adapters) {
     authoritySha256, retainedAuthority, accountFingerprint: sha256(accountId),
     workerFingerprint: sha256(workerId), versionFingerprint: sha256(versionId), deploymentFingerprint: sha256(deploymentId),
     moduleSha256, controlPlaneVerified: failure === undefined, independentIngressCheckRequired: true,
-    versionReadback, ...(failure === undefined ? {} : { failure }),
+    versionReadback, ingressReadback, ...(failure === undefined ? {} : { failure }),
   };
   await adapters.record("published-baseline-readback", result);
   return result;
