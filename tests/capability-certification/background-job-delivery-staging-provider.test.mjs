@@ -105,6 +105,90 @@ test("reads only the named Queue pair with a bearer token, redirect refusal and 
   }
 });
 
+function publishedTopology() {
+  const pair = queues(true);
+  const [consumer] = pair[1].consumers;
+  consumer.script = consumer.script_name;
+  delete consumer.script_name;
+  const detail = { ...consumer, queue_id: primaryQueueId };
+  delete consumer.queue_name;
+  return { pair, detail };
+}
+
+const consumerUrl = primaryUrl + "/consumers/" + consumerId;
+
+test("strictly rechecks the published legacy Consumer before Seed and removal without resuming", async () => {
+  const { pair, detail } = publishedTopology();
+  const verifiedReads = () => [...pair.map(ok), json({ success: true, errors: null, result: detail })];
+  const { provider, calls } = mockProvider([
+    ...verifiedReads(), ...verifiedReads(), ok(undefined), ...verifiedReads(), ok(undefined),
+  ], { publishedContinuation: true });
+
+  assert.equal((await provider.readDeployedTopology(consumerId)).primary.consumer.id, consumerId);
+  assert.deepEqual(await provider.sendSeed(seedOperationId, consumerId, observing, seedDeadline), { accepted: true });
+  assert.deepEqual(await provider.removePrimaryConsumer(consumerId), { removalAccepted: true });
+  await assert.rejects(provider.checkResumeBaseline(), error("RESUME_REFUSED"));
+  const reads = [["GET", deadLetterUrl], ["GET", primaryUrl], ["GET", consumerUrl]];
+  assert.deepEqual(routes(calls), [...reads, ...reads, ["POST", primaryUrl + "/messages"], ...reads, ["DELETE", consumerUrl]]);
+  assert.equal(calls[6].body.body.operationId, seedOperationId);
+});
+
+test("the final continuation check can refuse Seed after the native Consumer reread", async () => {
+  const { pair, detail } = publishedTopology();
+  const { provider, calls } = mockProvider([
+    ...pair.map(ok), json({ success: true, errors: null, result: detail }),
+  ], { publishedContinuation: true });
+  let checked = false;
+  await assert.rejects(provider.sendSeed(seedOperationId, consumerId, observing, seedDeadline, async () => {
+    assert.equal(calls.at(-1).url, consumerUrl);
+    checked = true;
+    throw new Error("main advanced after native Queue preflight");
+  }), { message: "main advanced after native Queue preflight" });
+  assert.equal(checked, true);
+  assert.deepEqual(routes(calls), [["GET", deadLetterUrl], ["GET", primaryUrl], ["GET", consumerUrl]]);
+});
+
+test("continuation refuses a discordant or ambiguous exact Consumer without sending a seed", async () => {
+  const { pair, detail } = publishedTopology();
+  for (const replacement of [
+    { ...detail, consumer_id: "5".repeat(32) },
+    { ...detail, script: "another-worker" },
+    { ...detail, queue_id: deadLetterQueueId },
+    { ...detail, queue_name: deadLetterName },
+    { ...detail, settings: { ...detail.settings, retry_delay: 0 } },
+    { ...detail, worker_id: "6".repeat(32) },
+  ]) {
+    const { provider, calls } = mockProvider([
+      ...pair.map(ok), json({ success: true, errors: null, result: replacement }),
+    ], { publishedContinuation: true });
+    await assert.rejects(provider.sendSeed(seedOperationId, consumerId, observing, seedDeadline), error("SEED_REFUSED"));
+    assert.deepEqual(routes(calls), [["GET", deadLetterUrl], ["GET", primaryUrl], ["GET", consumerUrl]]);
+  }
+  const deniedLink = Response.json({ success: true, errors: null, result: detail }, { headers: { Link: "<https://other.invalid>" } });
+  const { provider, calls } = mockProvider([...pair.map(ok), deniedLink], { publishedContinuation: true });
+  await assert.rejects(provider.removePrimaryConsumer(consumerId), error("CONSUMER_REFUSED"));
+  assert.deepEqual(routes(calls), [["GET", deadLetterUrl], ["GET", primaryUrl], ["GET", consumerUrl]]);
+});
+
+test("a paused, multi-consumer or different embedded identity stops before the published Consumer lookup", async () => {
+  for (const change of [
+    (queue) => { queue.settings.delivery_paused = true; },
+    (queue) => { queue.consumers.push(queue.consumers[0]); },
+    (queue) => { queue.consumers[0].consumer_id = "a".repeat(32); },
+    (queue) => { queue.consumers[0].script_name = approvedWorker; },
+  ]) {
+    const { pair } = publishedTopology();
+    change(pair[1]);
+    const { provider, calls } = mockProvider(pair.map(ok), { publishedContinuation: true });
+    await assert.rejects(provider.readDeployedTopology(consumerId), error("TOPOLOGY_UNCONFIRMED"));
+    assert.deepEqual(routes(calls), [["GET", deadLetterUrl], ["GET", primaryUrl]]);
+  }
+  const { pair } = publishedTopology();
+  const { provider, calls } = mockProvider(pair.map(ok));
+  await assert.rejects(provider.readDeployedTopology(), error("TOPOLOGY_UNCONFIRMED"));
+  assert.deepEqual(routes(calls), [["GET", deadLetterUrl], ["GET", primaryUrl]]);
+});
+
 test("refuses missing pause and delay evidence for either inactive Queue before staging", async () => {
   for (const position of [0, 1]) {
     for (const field of ["delivery_delay", "delivery_paused"]) {

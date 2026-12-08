@@ -182,7 +182,7 @@ function isClosedEmptyMetadata(result, workerId) {
 }
 
 export function createQueueStagingWorker(input) {
-  const { accountId, primaryQueueId, token, fetch: fetcher, now = Date.now } = input ?? {};
+  const { accountId, primaryQueueId, token, fetch: fetcher, now = Date.now, publishedContinuation = false } = input ?? {};
   if (!isResourceId(accountId) || !isResourceId(primaryQueueId) ||
       typeof token !== "string" || !tokenPattern.test(token) || typeof fetcher !== "function" ||
       typeof now !== "function") throw workerError("INPUT_INVALID");
@@ -278,9 +278,16 @@ export function createQueueStagingWorker(input) {
       const emptyBindings = isDeepStrictEqual(versionBindings, []);
       const emptyEnvironment = isDeepStrictEqual(versionEnvironment, {});
       // The version endpoint documents env as a mirror of the full bindings list.
-      if (version?.id !== versionId || (!emptyBindings && !emptyEnvironment) ||
-          (versionBindings !== undefined && !emptyBindings) ||
+      if (version?.id !== versionId || (versionBindings !== undefined && !emptyBindings) ||
           (versionEnvironment !== undefined && !emptyEnvironment)) throw workerError("WORKER_UNCONFIRMED");
+      if (!emptyBindings && !emptyEnvironment) {
+        if (publishedContinuation !== true) throw workerError("WORKER_UNCONFIRMED");
+        // The script-version endpoint can expose the full list when Beta omits both locations.
+        const { result } = await request(`${scriptUrl}/versions/${versionId}`, "WORKER_UNCONFIRMED");
+        if (result?.id !== versionId || !isDeepStrictEqual(result.resources?.bindings, [])) {
+          throw workerError("WORKER_UNCONFIRMED");
+        }
+      }
     } else if (!hasExactBindings(settings.result.bindings, bindings)) {
       throw workerError("WORKER_UNCONFIRMED");
     }
@@ -400,12 +407,13 @@ export function createQueueStagingWorker(input) {
       return worker;
     },
 
-    async startTail(identity) {
+    async startTail(identity, beforeCreate) {
       if (tailStartAttempted) throw workerError("TAIL_START_ALREADY_ATTEMPTED");
       if (!isActiveWorkerIdentity(identity)) throw workerError("TAIL_START_REFUSED");
       tailStartAttempted = true;
 
       const confirmedWorker = await requireCurrentTailWorker(identity, "TAIL_START_REFUSED");
+      if (beforeCreate) await beforeCreate();
       const { result } = await request(tailsUrl, "TAIL_START_UNCONFIRMED", { method: "POST", body: { filters: [] } });
       try {
         const expiresAt = tailExpiration(result);

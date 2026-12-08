@@ -161,8 +161,41 @@ export async function runQueueStaging({
     throw refusal("RECOVERY_REQUIRED");
   }
 
+  return completeActiveQueueExercise({
+    queue, worker, active, seedOperationId, inspectionOwner, deployInert, observe, record, publicationRecorded,
+  });
+}
+
+export async function runPublishedQueueStaging({
+  predecessor, queue, worker, seedOperationId, inspectionOwner, verifyBeforeExercise,
+  confirmCurrentMain, deployInert, observe, record,
+}) {
+  buildQueueStagingEnvelopes(seedOperationId);
+  await verifyBeforeExercise();
+
+  const active = await worker.readActiveWorker(predecessor.workerId, predecessor.versionId);
+  if (active.workerId !== predecessor.workerId || active.versionId !== predecessor.versionId) throw refusal("RECOVERY_REQUIRED");
+  const topology = await queue.readDeployedTopology(active.consumerId);
+  if (topology.primary.consumer.id !== active.consumerId) throw refusal("RECOVERY_REQUIRED");
+  const counts = await queue.peekQueueActivity();
+  if (counts.primaryObservedCount !== 0 || counts.deadLetterObservedCount !== 0) throw refusal("BASELINE_UNCONFIRMED");
+
+  await record("active", active);
+  // A stale reference before the first mutation must not enter the cleanup path.
+  await confirmCurrentMain();
+  return completeActiveQueueExercise({
+    queue, worker, active, seedOperationId, inspectionOwner, deployInert, observe, record,
+    publicationRecorded: true, recordActive: false, confirmLiveRevision: confirmCurrentMain,
+  });
+}
+
+async function completeActiveQueueExercise({
+  queue, worker, active, seedOperationId, inspectionOwner, deployInert, observe, record,
+  publicationRecorded, recordActive = true, confirmLiveRevision,
+}) {
   let session;
   let proof;
+  let tailAttempted = false;
   let tailUnconfirmed = false;
   let localTailClosed = false;
   let seedDisposition = "not-attempted";
@@ -174,11 +207,19 @@ export async function runQueueStaging({
       ...fingerprints, inspectionOwner,
       inspectBefore: new Date(startedAt + retentionMilliseconds).toISOString(),
     });
-    signal.throwIfAborted();
-    if (Date.now() >= expiresAt) throw refusal("EXERCISE_UNCONFIRMED");
-    seedDisposition = "unconfirmed";
+    function markSeedAttempt() {
+      signal.throwIfAborted();
+      if (Date.now() >= expiresAt) throw refusal("EXERCISE_UNCONFIRMED");
+      seedDisposition = "unconfirmed";
+    }
+
+    const beforeSend = confirmLiveRevision && (async () => {
+      await confirmLiveRevision();
+      markSeedAttempt();
+    });
+    if (!beforeSend) markSeedAttempt();
     try {
-      const sent = await queue.sendSeed(seedOperationId, active.consumerId, signal, expiresAt);
+      const sent = await queue.sendSeed(seedOperationId, active.consumerId, signal, expiresAt, beforeSend);
       if (sent.accepted !== true) throw refusal("EXERCISE_UNCONFIRMED");
     } catch (error) {
       if (error?.code === "QUEUE_STAGING_PROVIDER_SEED_REFUSED") seedDisposition = "refused";
@@ -190,14 +231,24 @@ export async function runQueueStaging({
 
   try {
     if (!publicationRecorded) throw refusal("RECOVERY_REQUIRED");
-    await record("active", active);
-    tailUnconfirmed = true;
-    session = await worker.startTail(active);
+    if (recordActive) await record("active", active);
+    if (confirmLiveRevision) {
+      session = await worker.startTail(active, async () => {
+        await confirmLiveRevision();
+        tailAttempted = true;
+        tailUnconfirmed = true;
+      });
+    } else {
+      tailUnconfirmed = true;
+      session = await worker.startTail(active);
+    }
     proof = await observeSeed({
       queue, worker, active, seedOperationId, session, observe, sendSeed,
       onClosed: () => { localTailClosed = true; },
     });
   } catch {
+    // A retained candidate stays parked when the final check never admitted the first write.
+    if (confirmLiveRevision && !tailAttempted) throw refusal("RECOVERY_REQUIRED");
     // Any admitted provider change is reconciled below, even when the seed or trace failed.
   } finally {
     if (tailUnconfirmed) {
