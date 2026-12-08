@@ -41,22 +41,35 @@ function requireBaseline(condition, reason) {
   }
 }
 
-function requireAuthority({ accountId, origin, revision, runId, token, authoritySha256 }) {
+function requireAuthority({ accountId, origin, revision, runId, token, authoritySha256 }, retained) {
   requireBaseline(isResourceId(accountId) && originPattern.test(origin) && revisionPattern.test(revision) &&
     runIdPattern.test(runId) && typeof token === "string" && tokenPattern.test(token) && digestPattern.test(authoritySha256), "AUTHORITY_INVALID");
-  const fields = [1, revision, workerName, accountId, workerName, origin, compatibilityDate, moduleSha256];
+  const workerFields = [revision, workerName, accountId, workerName, origin, compatibilityDate, moduleSha256];
+  const fields = retained === undefined ? [1, ...workerFields] : [2, "published-baseline-readback", ...workerFields,
+    retained.retainedAuthority, retained.retainedWorker, retained.retainedVersion];
   requireBaseline(sha256(JSON.stringify(fields)) === authoritySha256, "AUTHORITY_INVALID");
 }
 
-async function requestJson(request, url, init, reason, collection = false) {
+function requireReadbackAuthority(input) {
+  const { retainedAuthority, retainedWorker, retainedVersion } = input;
+  requireBaseline([retainedAuthority, retainedWorker, retainedVersion].every(value =>
+    typeof value === "string" && digestPattern.test(value)), "PUBLISHED_AUTHORITY_INVALID");
+  requireAuthority(input, input);
+}
+
+async function requestJson(request, url, init, reason, collection = false, observation) {
   try {
     const signal = AbortSignal.timeout(10_000);
+    if (observation) observation.outcome = "transport-unconfirmed";
     const response = await request(url, { ...init, redirect: "error", signal });
+    if (observation) Object.assign(observation, { outcome: "response-refused", status: response.status });
     if (collection && response.headers.has("link")) {
       void response.body?.cancel().catch(() => {});
       throw new Error();
     }
-    return await readBoundedJson(response, url, signal);
+    const envelope = await readBoundedJson(response, url, signal);
+    if (observation) observation.outcome = "received";
+    return envelope;
   } catch {
     requireBaseline(false, reason);
   }
@@ -75,17 +88,23 @@ async function requireUniqueDispatch({ request }, { revision, runId }) {
 
 function createWorkerControl({ request }, { accountId, token }) {
   const base = "https://api.cloudflare.com/client/v4/accounts/" + accountId;
-  return async (path, reason, { method = "GET", body, collection = false } = {}) => {
+  return async (path, reason, { method = "GET", body, collection = false, observation } = {}) => {
     const envelope = await requestJson(request, base + path, {
       method,
       headers: { Accept: "application/json", Authorization: "Bearer " + token,
         ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    }, reason, collection);
+    }, reason, collection, observation);
     const metadataRequest = path === workerInventory || path.startsWith(workerInventory + "/") ||
       path.startsWith(workerInventory + "?");
     const errors = envelope?.errors;
     const noErrors = errors === undefined || emptyArray(errors) || (metadataRequest && errors === null);
+    if (observation) {
+      observation.success = envelope?.success === true;
+      observation.errors = errors === undefined ? "absent" : errors === null ? "null" :
+        (emptyArray(errors) ? "empty" : Array.isArray(errors) ? "nonempty" : "other");
+      if (!observation.success || !noErrors || envelope.result === undefined) observation.outcome = "envelope-refused";
+    }
     requireBaseline(envelope?.success === true && noErrors && envelope.result !== undefined, reason);
     return envelope;
   };
@@ -103,16 +122,22 @@ function completeList(values, info, { allowOmittedTotalPages = false } = {}) {
     (pageCapacity === undefined || validCapacity);
 }
 
-async function verifyWorkerAbsence(api, origin) {
-  const reason = "WORKER_ABSENCE_UNCONFIRMED";
+async function readWorkerInventory(api, origin, reason) {
   const { result: account } = await api("/workers/subdomain", reason);
-  requireBaseline(origin === "https://" + workerName + "." + account?.subdomain + ".workers.dev", reason);
+  requireBaseline(typeof account?.subdomain === "string" && origin === "https://" + workerName + "." + account.subdomain + ".workers.dev", reason);
   const { result: workers, result_info: info } = await api(workerInventory + listPage, reason, { collection: true });
   requireBaseline(info !== undefined && completeList(workers, info, { allowOmittedTotalPages: true }) &&
     workers.every(worker => typeof worker?.name === "string" && worker.name.trim() === worker.name &&
-      worker.name.length > 0 && worker.name !== workerName && isResourceId(worker.id)) &&
+      worker.name.length > 0 && isResourceId(worker.id)) &&
     new Set(workers.map(worker => worker.name)).size === workers.length &&
     new Set(workers.map(worker => worker.id)).size === workers.length, reason);
+  return workers;
+}
+
+async function verifyWorkerAbsence(api, origin) {
+  const reason = "WORKER_ABSENCE_UNCONFIRMED";
+  const workers = await readWorkerInventory(api, origin, reason);
+  requireBaseline(!workers.some(worker => worker.name === workerName), reason);
 }
 
 function verifyWorkerMetadata(metadata, workerId, origin, deployed, reason) {
@@ -136,16 +161,23 @@ async function runProviderWrite(stage, authoritySha256, adapters, verifyProvider
   return write();
 }
 
-async function readExactDeployment(api, versionId) {
-  const reason = "DEPLOYMENT_UNCONFIRMED";
+async function readCurrentDeployment(api, reason) {
   const { result, result_info: info } = await api(script + "/deployments" + listPage, reason, { collection: true });
   const deployments = result?.deployments;
   requireBaseline(completeList(deployments, info) && deployments.length === 1, reason);
   const [active] = deployments;
+  const versionId = Array.isArray(active?.versions) ? active.versions[0]?.version_id : undefined;
   requireBaseline(isWorkerUuid(active?.id) && active.strategy === "percentage" &&
-    Number.isFinite(Date.parse(active.created_on)) &&
+    Number.isFinite(Date.parse(active.created_on)) && isWorkerUuid(versionId) &&
     isDeepStrictEqual(active.versions, [{ version_id: versionId, percentage: 100 }]), reason);
-  return active.id;
+  return { deploymentId: active.id, versionId };
+}
+
+async function readExactDeployment(api, expectedVersionId) {
+  const reason = "DEPLOYMENT_UNCONFIRMED";
+  const { deploymentId, versionId } = await readCurrentDeployment(api, reason);
+  requireBaseline(versionId === expectedVersionId, reason);
+  return deploymentId;
 }
 
 async function verifyAnonymousDenial(request, origin) {
@@ -162,17 +194,45 @@ async function verifyAnonymousDenial(request, origin) {
   }
 }
 
-async function verifyActiveBaseline(api, request, { workerId, versionId, origin, versionTag }) {
+function baselineVersionChecks(version, versionId, tag) {
+  return {
+    identity: version?.id === versionId,
+    compatibility: version?.compatibility_date === compatibilityDate,
+    entrypoint: version?.main_module === moduleName,
+    tag: version?.annotations?.["workers/tag"] === tag,
+    moduleRecord: isDeepStrictEqual(version?.modules, [inertModule]),
+    bindings: emptyArray(version?.bindings),
+    environment: version?.env === undefined || isDeepStrictEqual(version.env, {}),
+    assets: version?.assets == null,
+    urls: version?.urls === undefined || emptyArray(version.urls),
+    cache: version?.cache_options === undefined || version.cache_options?.enabled === false,
+  };
+}
+
+function summarizeVersion(observation, version, checks) {
+  const module = Array.isArray(version?.modules) ? version.modules[0] : undefined;
+  const bytes = typeof module?.content_base64 === "string" ? Buffer.from(module.content_base64, "base64") : undefined;
+  Object.assign(observation, Object.fromEntries(Object.entries(checks)
+    .map(([name, matches]) => [name, matches ? "expected" : "different"])), {
+    moduleCount: Array.isArray(version?.modules) ? version.modules.length : version?.modules === undefined ? "absent" : "invalid",
+    moduleBytes: bytes === undefined ? "absent-or-invalid" : bytes.equals(moduleBytes) ? "expected" : "different",
+    moduleName: module?.name === moduleName ? "expected" : "different",
+    moduleType: module?.content_type === inertModule.content_type ? "expected" : "different",
+    moduleExtraFieldCount: Object.keys(module ?? {}).filter((field) => !Object.hasOwn(inertModule, field)).length,
+    bindingCount: Array.isArray(version?.bindings) ? version.bindings.length : version?.bindings === undefined ? "absent" : "invalid",
+  });
+}
+
+async function verifyActiveBaseline(api, request, { workerId, versionId, origin, versionTag }, observation) {
   const immutableWorker = workerInventory + "/" + workerId;
   const deploymentId = await readExactDeployment(api, versionId);
   const { result: metadata } = await api(immutableWorker, "WORKER_METADATA_UNCONFIRMED");
   verifyWorkerMetadata(metadata, workerId, origin, true, "WORKER_METADATA_UNCONFIRMED");
-  const { result: version } = await api(immutableWorker + "/versions/" + versionId + "?include=modules", "VERSION_UNCONFIRMED");
-  requireBaseline(version?.id === versionId && version.compatibility_date === compatibilityDate && version.main_module === moduleName &&
-    version.annotations?.["workers/tag"] === versionTag && isDeepStrictEqual(version.modules, [inertModule]) &&
-    emptyArray(version.bindings) && (version.env === undefined || isDeepStrictEqual(version.env, {})) &&
-    version.assets == null && (version.urls === undefined || emptyArray(version.urls)) &&
-    (version.cache_options === undefined || version.cache_options?.enabled === false), "VERSION_UNCONFIRMED");
+  const { result: version } = await api(immutableWorker + "/versions/" + versionId + "?include=modules", "VERSION_UNCONFIRMED",
+    { observation });
+  const checks = baselineVersionChecks(version, versionId, versionTag);
+  if (observation) summarizeVersion(observation, version, checks);
+  requireBaseline(Object.values(checks).every(Boolean), "VERSION_UNCONFIRMED");
 
   const reason = "INGRESS_UNCONFIRMED";
   const [flags, secrets, schedule, domains] = await Promise.all([
@@ -186,7 +246,8 @@ async function verifyActiveBaseline(api, request, { workerId, versionId, origin,
     emptyArray(secrets.result) && completeList(secrets.result, secrets.result_info) &&
     emptyArray(schedule.result?.schedules) && completeList(schedule.result.schedules, schedule.result_info) &&
     emptyArray(domains.result) && (domainInfo === undefined ||
-      (domainInfo?.count === 0 && domainInfo.page === 1 && [0, 1].includes(domainInfo.total_pages))), reason);
+      (domainInfo?.count === 0 && domainInfo.page === 1 && [0, 1].includes(domainInfo.total_pages) &&
+        (domainInfo.total_count === undefined || domainInfo.total_count === 0))), reason);
   await verifyAnonymousDenial(request, origin);
   requireBaseline(await readExactDeployment(api, versionId) === deploymentId, "DEPLOYMENT_UNCONFIRMED");
   return deploymentId;
@@ -237,6 +298,45 @@ export async function bootstrapD1Baseline(input, adapters) {
   return result;
 }
 
+export async function inspectPublishedD1Baseline(input, adapters) {
+  requireReadbackAuthority(input);
+  const { retainedAuthority, retainedWorker, retainedVersion, origin, accountId, authoritySha256 } = input;
+  const request = (url, options) => {
+    requireBaseline(options.method === "GET", "PUBLISHED_READ_REQUIRED");
+    return adapters.request(url, options);
+  };
+  await requireUniqueDispatch({ request }, input);
+  await adapters.verifyMain();
+
+  const api = createWorkerControl({ request }, input);
+  const reason = "PUBLISHED_IDENTITY_UNCONFIRMED";
+  const workers = await readWorkerInventory(api, origin, reason);
+  const workerId = workers.find(worker => worker.name === workerName)?.id;
+  requireBaseline(isResourceId(workerId) && sha256(workerId) === retainedWorker, reason);
+  const { deploymentId, versionId } = await readCurrentDeployment(api, reason);
+  requireBaseline(sha256(versionId) === retainedVersion, reason);
+
+  const versionReadback = { outcome: "not-read" };
+  let failure;
+  try {
+    const verifiedDeployment = await verifyActiveBaseline(api, request, {
+      workerId, versionId, origin, versionTag: "d1-baseline-" + retainedAuthority,
+    }, versionReadback);
+    requireBaseline(verifiedDeployment === deploymentId, reason);
+  } catch (error) {
+    if (!/^D1_BASELINE_[A-Z_]+$/u.test(error?.code ?? "")) throw error;
+    failure = error.code;
+  }
+  const result = {
+    authoritySha256, retainedAuthority, accountFingerprint: sha256(accountId),
+    workerFingerprint: sha256(workerId), versionFingerprint: sha256(versionId), deploymentFingerprint: sha256(deploymentId),
+    moduleSha256, controlPlaneVerified: failure === undefined, independentIngressCheckRequired: true,
+    versionReadback, ...(failure === undefined ? {} : { failure }),
+  };
+  await adapters.record("published-baseline-readback", result);
+  return result;
+}
+
 function guardRemoteMain(revision, executablePath) {
   let result;
   try {
@@ -258,18 +358,28 @@ async function bootstrapFromEnvironment(environment) {
   "EXECUTION_INVALID");
   const input = { accountId: environment.D1_STAGING_ACCOUNT_ID, origin: environment.D1_STAGING_ORIGIN,
     token: environment.D1_WORKER_TOKEN, authoritySha256: environment.D1_BASELINE_AUTHORITY_SHA256, revision, runId };
-  requireAuthority(input);
+  const retained = {
+    retainedAuthority: environment.D1_RETAINED_AUTHORITY_SHA256 ?? "",
+    retainedWorker: environment.D1_RETAINED_WORKER_SHA256 ?? "",
+    retainedVersion: environment.D1_RETAINED_VERSION_SHA256 ?? "",
+  };
+  const readbackInput = Object.values(retained).some(Boolean) ? { ...input, ...retained } : undefined;
+  if (readbackInput) requireReadbackAuthority(readbackInput);
+  else requireAuthority(input);
   const directory = join(runner, "d1-staging-baseline");
   const receipts = join(directory, "receipts");
   await mkdir(directory, { mode: 0o700 });
   await mkdir(receipts, { mode: 0o700 });
-  const result = await bootstrapD1Baseline(input, {
+  const adapters = {
     request: fetch,
     verifyMain: () => guardRemoteMain(revision, environment.PATH),
     record: (name, evidence) => writeFile(join(receipts, name + ".json"), JSON.stringify({
       schemaVersion: 1, revision, runId, workerName, ...evidence,
     }) + "\n", { mode: 0o600, flag: "wx" }),
-  });
+  };
+  const result = readbackInput ?
+    await inspectPublishedD1Baseline(readbackInput, adapters) : await bootstrapD1Baseline(input, adapters);
+  requireBaseline(!readbackInput || result.controlPlaneVerified === true, "PUBLISHED_READBACK_UNCONFIRMED");
   return { ok: true, ...result };
 }
 
