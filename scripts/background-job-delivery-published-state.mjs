@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import https from "node:https";
+import { Readable } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
 import { readBoundedJson } from "./background-job-delivery-staging-provider.mjs";
 import { createQueueStagingWorker } from "./background-job-delivery-staging-worker.mjs";
@@ -95,19 +97,27 @@ function observeQueue(record, expectedId, expectedName) {
     paused: diffValue(settings?.delivery_paused, false),
     producer: { ...observeShape(producer, producerFields), type: diffValue(producer?.type, "worker"),
       worker: diffValue(producer?.script, workerName) },
-    consumer: {
-      ...observeShape(consumer, consumerFields),
-      idValid: matches(consumer?.consumer_id, resourcePattern),
-      type: diffValue(consumer?.type, "worker"),
-      worker: diffValue(consumer?.script_name, workerName),
-      queueName: diffValue(consumer?.queue_name, primaryName),
-      deadLetter: diffValue(consumer?.dead_letter_queue, deadLetterName),
-      batchSize: diffValue(consumer?.settings?.batch_size, 10),
-      maxWait: diffValue(consumer?.settings?.max_wait_time_ms, 5000),
-      retries: diffValue(consumer?.settings?.max_retries, 3),
-      retryDelay: diffValue(consumer?.settings?.retry_delay, 5),
-      concurrency: diffValue(consumer?.settings?.max_concurrency, null),
-    },
+    consumer: observeConsumer(consumer),
+  };
+}
+
+function observeConsumer(consumer) {
+  const settings = consumer?.settings;
+  return {
+    ...observeShape(consumer, consumerFields),
+    idValid: matches(consumer?.consumer_id, resourcePattern),
+    type: diffValue(consumer?.type, "worker"),
+    worker: diffValue(consumer?.script_name, workerName),
+    workerLegacyName: diffValue(consumer?.script, workerName),
+    workerAliasName: diffValue(consumer?.worker_name, workerName),
+    serviceName: diffValue(consumer?.service, workerName),
+    queueName: diffValue(consumer?.queue_name, primaryName),
+    deadLetter: diffValue(consumer?.dead_letter_queue, deadLetterName),
+    batchSize: diffValue(settings?.batch_size, 10),
+    maxWait: diffValue(settings?.max_wait_time_ms, 5000),
+    retries: diffValue(settings?.max_retries, 3),
+    retryDelay: diffValue(settings?.retry_delay, 5),
+    concurrency: diffValue(settings?.max_concurrency, null),
   };
 }
 
@@ -129,6 +139,34 @@ function observeMetadata(record, workerId, primaryQueueId) {
   };
 }
 
+function readConsumerOnce(url, { headers, signal }) {
+  // The exact Consumer probe has a single wire attempt, including after a 421 response.
+  return new Promise((resolve, reject) => {
+    const request = https.request(url, {
+      method: "GET", agent: false, headers: { ...headers, "Accept-Encoding": "identity" }, signal,
+    }, (response) => {
+      const responseHeaders = new Headers();
+      for (const name of ["content-type", "content-length", "link"]) {
+        const values = response.headersDistinct[name];
+        if (values) responseHeaders.set(name, values.join(","));
+      }
+      const encodings = response.headersDistinct["content-encoding"] ?? [];
+      const identityEncoded = encodings.length === 0 || (encodings.length === 1 && encodings[0].toLowerCase() === "identity");
+      const singleContentType = response.headersDistinct["content-type"]?.length === 1;
+      const body = response.statusCode === 200 && identityEncoded && singleContentType ?
+        Readable.toWeb(response, { strategy: { highWaterMark: 0 } }) : undefined;
+      if (!body) response.destroy();
+      resolve({ status: response.statusCode, headers: responseHeaders, body });
+    });
+    request.once("upgrade", (response, socket) => {
+      socket.destroy();
+      resolve({ status: response.statusCode, headers: new Headers() });
+    });
+    request.once("error", reject);
+    request.end();
+  });
+}
+
 export async function inspectPublishedQueue(input) {
   const { accountId, primaryQueueId, deadLetterQueueId, token, expectedWorker, expectedVersion, fetch: fetcher } = input;
   if (![accountId, primaryQueueId, deadLetterQueueId].every((id) => matches(id, resourcePattern)) ||
@@ -143,13 +181,13 @@ export async function inspectPublishedQueue(input) {
   const replay = new Map();
   const report = { schemaVersion: 1, identity: { worker: "refused", version: "not-read" }, observations };
 
-  async function read(label, path) {
+  async function read(label, path, transport = fetcher) {
     const entry = { outcome: "transport-unconfirmed" };
     observations[label] = entry;
     const url = base + path;
     try {
       const signal = AbortSignal.timeout(10000);
-      const response = await fetcher(url, {
+      const response = await transport(url, {
         method: "GET", redirect: "error", signal,
         headers: { Accept: "application/json", Authorization: "Bearer " + token },
       });
@@ -282,5 +320,22 @@ export async function inspectPublishedQueue(input) {
   report.postResumeQueueGuard = postResumeTopology ? "accepted" : "refused";
   report.postResumeConsumerCorrespondence = activeWorker && postResumeTopology ?
     (activeWorker.consumerId === postResumeTopology.primary.consumer.id ? "matched" : "different") : "unconfirmed";
+
+  observations.exactConsumer = { outcome: "not-qualified" };
+  const embedded = primary?.result?.consumers;
+  if (activeWorker && observations.primary.success && ["absent", "empty"].includes(observations.primary.errors) &&
+      observations.primary.matchesTarget && primary.result.consumers_total_count === 1 &&
+      Array.isArray(embedded) && embedded.length === 1 && embedded[0]?.type === "worker" &&
+      embedded[0].consumer_id === activeWorker.consumerId) {
+    const detail = await read("exactConsumer", "/queues/" + primaryQueueId + "/consumers/" + activeWorker.consumerId, readConsumerOnce);
+    const consumer = detail?.result;
+    observations.exactConsumer.consumer = {
+      ...observeConsumer(consumer),
+      idMatchesWorkerReference: consumer?.consumer_id === activeWorker.consumerId,
+      queueId: diffValue(consumer?.queue_id, primaryQueueId),
+      workerId: diffValue(consumer?.worker_id, workerId),
+      consumerSettings: observeShape(consumer?.settings, consumerSettings),
+    };
+  }
   return report;
 }
