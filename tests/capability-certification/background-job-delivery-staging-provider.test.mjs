@@ -577,15 +577,25 @@ test("runs the protected Queue diagnostics shell without forwarding credentials 
   const job = workflow.jobs["inspect-topology"];
   assert.equal(job.if, "github.repository == 'Egeria-Systems/egeria-scaffold' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == '1'");
   assert.deepEqual(job.environment, { name: "stateful-validation" });
+  assert.equal(job["runs-on"], "ubuntu-24.04");
+  assert.equal(job["timeout-minutes"], 5);
   const freshMain = job.steps.at(-2);
   const diagnostic = job.steps.at(-1);
   assert.equal(job.steps[0].with["persist-credentials"], false);
   assert.equal(job.steps[1].with.install, false);
+  assert.equal(job.steps[1].with.runtime, "node@22.23.2");
+  assert.equal(job.steps[1].with.version, "11.28.1");
   assert.equal(freshMain.env, undefined);
+  assert.equal(freshMain.if, undefined, "the freshness step must run after successful preparation");
+  assert.equal(freshMain["continue-on-error"], undefined, "a freshness refusal must stop the job");
+  assert.equal(freshMain.shell ?? job.defaults?.run?.shell, "bash", "the freshness step requires Bash error propagation");
   assert.doesNotMatch(JSON.stringify({ ...workflow, jobs: { "inspect-topology": { ...job, steps: job.steps.slice(0, -1) } } }), /secrets\./u);
-  assert.deepEqual(Object.keys(diagnostic.env).sort(), ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN",
-    "QUEUE_STAGING_DEAD_LETTER_ID", "QUEUE_STAGING_PRIMARY_ID"]);
-  assert.match(diagnostic.env.CLOUDFLARE_API_TOKEN, /secrets\.CLOUDFLARE_QUEUE_STAGING_API_TOKEN/u);
+  assert.deepEqual(diagnostic.env, {
+    CLOUDFLARE_ACCOUNT_ID: "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}",
+    CLOUDFLARE_API_TOKEN: "${{ secrets.CLOUDFLARE_QUEUE_STAGING_API_TOKEN }}",
+    QUEUE_STAGING_PRIMARY_ID: "${{ vars.QUEUE_STAGING_PRIMARY_ID }}",
+    QUEUE_STAGING_DEAD_LETTER_ID: "${{ vars.QUEUE_STAGING_DEAD_LETTER_ID }}",
+  });
   assert.equal(diagnostic.if, undefined);
   assert.equal(job["continue-on-error"], undefined);
   assert.equal(diagnostic["continue-on-error"], undefined);
@@ -601,6 +611,8 @@ test("runs the protected Queue diagnostics shell without forwarding credentials 
   const runWithRemoteMain = remoteRevision => spawnSync("bash", ["-e", "-o", "pipefail", "-c", `
     git() {
       [[ "$*" = "ls-remote --exit-code origin refs/heads/main" ]] || return 41
+      [[ -z "$CLOUDFLARE_ACCOUNT_ID" && -z "$CLOUDFLARE_API_TOKEN" ]] || return 42
+      [[ "$GIT_CONFIG_NOSYSTEM" = 1 && "$GIT_CONFIG_GLOBAL" = /dev/null && "$GIT_TERMINAL_PROMPT" = 0 ]] || return 43
       printf '%s\\trefs/heads/main\\n' "$QUEUE_DIAGNOSTIC_TEST_REMOTE_MAIN"
     }
     ${freshMain.run}
@@ -614,24 +626,87 @@ test("runs the protected Queue diagnostics shell without forwarding credentials 
   assert.equal(changedMain.error, undefined);
   assert.equal(changedMain.status, 1, "the workflow must refuse main changing after checkout admission");
 
-  const read = `globalThis.fetch = async (url, options) => {
-    if (url !== ${JSON.stringify(deadLetterUrl)} || options.method !== "GET" || options.redirect !== "error") {
-      throw new Error("unexpected transport");
+  const workersListUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/workers?page=1&per_page=100`;
+  const [deadLetter, primary] = omitDeliveryPause(queues());
+  const envelope = result => ({ success: true, errors: [], result, messages: [privateCanary] });
+  const denied = { success: false, errors: [{ message: privateCanary }] };
+  const workerResponse = ["GET", workersListUrl, null, 200, {
+    ...envelope([{ id: "5".repeat(32), name: privateCanary }]),
+    result_info: { page: 1, [privateCanary]: privateCanary },
+  }];
+  const queueReads = [["GET", deadLetterUrl, null, 200, envelope(deadLetter)], ["GET", primaryUrl, null, 200, envelope(primary)]];
+  const primaryPeek = ["POST", `${primaryUrl}/messages/peek`, { batch_size: 4 }, 200, envelope({ messages: [] })];
+  const deadLetterPeek = ["POST", `${deadLetterUrl}/messages/peek`, { batch_size: 4 }, 200, envelope({ messages: [message()] })];
+
+  function runDiagnostic(expectedCalls) {
+    const read = `
+      const expected = ${JSON.stringify(expectedCalls)};
+      let unexpected = false;
+      let index = 0;
+      process.on("exit", () => {
+        if (unexpected || index !== expected.length) {
+          process.stderr.write("synthetic diagnostic transport inventory mismatch\\n");
+          process.exitCode = 71;
+        }
+      });
+      globalThis.fetch = async (url, options) => {
+        const call = expected[index++];
+        const body = options.body === undefined ? null : JSON.parse(options.body);
+        if (!call || options.method !== call[0] || url !== call[1] || JSON.stringify(body) !== JSON.stringify(call[2]) ||
+            new Headers(options.headers).get("authorization") !== ${JSON.stringify(`Bearer ${token}`)} ||
+            options.redirect !== "error" || !(options.signal instanceof AbortSignal)) {
+          unexpected = true;
+          throw new Error("unexpected transport");
+        }
+        return Response.json(call[4], { status: call[3] });
+      };`;
+    const observed = spawnSync("bash", ["-e", "-o", "pipefail", "-c", diagnostic.run], {
+      cwd: root, encoding: "utf8", env: {
+        PATH: process.env.PATH, CLOUDFLARE_ACCOUNT_ID: accountId, CLOUDFLARE_API_TOKEN: token,
+        QUEUE_STAGING_PRIMARY_ID: primaryQueueId, QUEUE_STAGING_DEAD_LETTER_ID: deadLetterQueueId,
+        NODE_OPTIONS: "--import=data:text/javascript," + encodeURIComponent(read),
+      },
+    });
+    assert.equal(observed.error, undefined);
+    assert.equal(observed.status, 0, observed.stderr);
+    assert.equal(observed.stderr, "");
+    for (const secret of [token, accountId, primaryQueueId, deadLetterQueueId, privateCanary, "opaque-id", "opaque-ref"]) {
+      assert.equal(observed.stdout.includes(secret), false);
     }
-    return Response.json({ secret: ${JSON.stringify(privateCanary)} }, { status: 403 });
-  };`;
-  const observed = spawnSync("bash", ["-e", "-o", "pipefail", "-c", diagnostic.run], {
-    cwd: root, encoding: "utf8", env: {
-      PATH: process.env.PATH, CLOUDFLARE_ACCOUNT_ID: accountId, CLOUDFLARE_API_TOKEN: token,
-      QUEUE_STAGING_PRIMARY_ID: primaryQueueId, QUEUE_STAGING_DEAD_LETTER_ID: deadLetterQueueId,
-      NODE_OPTIONS: "--import=data:text/javascript," + encodeURIComponent(read),
+    return JSON.parse(observed.stdout);
+  }
+
+  const observed = runDiagnostic([workerResponse, ...queueReads, ...queueReads, primaryPeek, deadLetterPeek]);
+  const queueFields = {
+    result: "object", id: "expected", name: "expected", producerCount: "expected", consumerCount: "expected",
+    producers: "expected", consumers: "expected",
+    settings: { shape: "known", retention: "expected", deliveryDelay: "expected", deliveryPaused: "absent" },
+  };
+  const laneReport = { outcome: "received", status: 200, fields: queueFields };
+  assert.deepEqual(observed, {
+    schemaVersion: 1, matchesInactiveTopology: false, deadLetter: laneReport, primary: laneReport,
+    workerInventory: {
+      schemaVersion: 1, matchesAbsentWorker: false, outcome: "collection-refused", status: 200, linkPresent: false,
+      fields: {
+        result: "array", resultCount: 1,
+        pagination: { shape: "object", count: "absent", page: "expected", perPage: "absent", totalCount: "absent",
+          totalPages: "absent", unknownFieldCount: 1 },
+        identities: { invalidNameCount: 0, invalidIdCount: 0, duplicateNameCount: 0, duplicateIdCount: 0, exactWorkerPresent: false },
+      },
     },
+    queueResumeBaseline: { outcome: "received", primaryObservedCount: 0, deadLetterObservedCount: 1 },
   });
-  assert.equal(observed.error, undefined);
-  assert.equal(observed.status, 0, observed.stderr);
-  assert.equal(observed.stderr, "");
-  assert.deepEqual(JSON.parse(observed.stdout), {
-    schemaVersion: 1, matchesInactiveTopology: false,
-    deadLetter: { outcome: "response-refused", status: 403 }, primary: { outcome: "not-attempted" },
+
+  const refusedQueue = ["GET", deadLetterUrl, null, 403, denied];
+  const blocked = runDiagnostic([["GET", workersListUrl, null, 403, denied], refusedQueue, refusedQueue]);
+  assert.deepEqual(blocked, {
+    schemaVersion: 1, matchesInactiveTopology: false, deadLetter: { outcome: "response-refused", status: 403 },
+    primary: { outcome: "not-attempted" },
+    workerInventory: { schemaVersion: 1, matchesAbsentWorker: false, outcome: "response-refused", status: 403, linkPresent: false },
+    queueResumeBaseline: { outcome: "topology-unconfirmed" },
+  });
+  const refusedPeek = [primaryPeek[0], primaryPeek[1], primaryPeek[2], 403, denied];
+  assert.deepEqual(runDiagnostic([workerResponse, ...queueReads, ...queueReads, refusedPeek]).queueResumeBaseline, {
+    outcome: "peek-unconfirmed",
   });
 });
