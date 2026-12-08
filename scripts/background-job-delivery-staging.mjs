@@ -6,6 +6,7 @@ const workerName = "stateful-validation-staging";
 const primaryQueueName = "stateful-validation-jobs-staging";
 const deadLetterQueueName = "stateful-validation-jobs-staging-dead";
 const retentionSeconds = 86400;
+const queueSettingFields = ["message_retention_period", "delivery_delay", "delivery_paused"];
 
 const resourceIdPattern = /^[0-9a-f]{32}$/u;
 const revisionPattern = /^[0-9a-f]{40}$/u;
@@ -66,7 +67,7 @@ function requireQueue(response, { id, name, producerCount, consumerCount }) {
   }
 
   const settings = queue.settings;
-  if (!hasOnlyFields(settings, ["message_retention_period", "delivery_delay", "delivery_paused"]) ||
+  if (!hasOnlyFields(settings, queueSettingFields) ||
       settings.message_retention_period !== retentionSeconds ||
       settings.delivery_delay !== 0 || settings.delivery_paused !== false) {
     throw stagingError("TOPOLOGY_INVALID");
@@ -112,6 +113,43 @@ function requireQueueTopology(input, deployed) {
   });
   if (deployed) primaryTopology.consumer = requirePrimaryConsumer(primary.result.consumers[0]);
   return { primary: primaryTopology, deadLetter: deadLetterTopology };
+}
+
+function compareQueueField(value, expected) {
+  if (value === undefined) return "absent";
+  return value === expected ? "expected" : "different";
+}
+
+function reportEmptyQueueDetails(details) {
+  if (details === undefined) return "absent";
+  return Array.isArray(details) && details.length === 0 ? "expected" : "different";
+}
+
+function reportQueueSettings(settings) {
+  if (settings === undefined) return { shape: "absent" };
+  if (!isObject(settings)) return { shape: "invalid" };
+  return {
+    shape: hasOnlyFields(settings, queueSettingFields) ? "known" : "extra-fields",
+    retention: compareQueueField(settings.message_retention_period, retentionSeconds),
+    deliveryDelay: compareQueueField(settings.delivery_delay, 0),
+    deliveryPaused: compareQueueField(settings.delivery_paused, false),
+  };
+}
+
+export function describeInactiveQueue(result, id, lane) {
+  if (result === undefined) return { result: "absent" };
+  if (!isObject(result)) return { result: "invalid" };
+  const name = lane === "deadLetter" ? deadLetterQueueName : primaryQueueName;
+  return {
+    result: "object",
+    id: compareQueueField(result.queue_id, id),
+    name: compareQueueField(result.queue_name, name),
+    producerCount: compareQueueField(result.producers_total_count, 0),
+    consumerCount: compareQueueField(result.consumers_total_count, 0),
+    producers: reportEmptyQueueDetails(result.producers),
+    consumers: reportEmptyQueueDetails(result.consumers),
+    settings: reportQueueSettings(result.settings),
+  };
 }
 
 export function requireInactiveQueueTopology(input) {
