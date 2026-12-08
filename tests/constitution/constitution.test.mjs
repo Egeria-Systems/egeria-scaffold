@@ -5886,3 +5886,58 @@ test("app transition hosted retention preserves successful measurements and boun
   assert.deepEqual(workflow.permissions, { contents: "read" });
   assert.equal(job.steps.some(step => /--promote|--update-snapshots/u.test(step.run ?? "")), false);
 });
+
+test("the native Queue certification has one headless protected job and a narrowly scoped credential step", async () => {
+  const source = await readRepositoryFile(".github/workflows/background-job-delivery-certification.yml");
+  const workflow = parse(source);
+  assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
+  const {
+    expected_revision: expectedRevision, job_retention_reviewed: retention, inspection_owner: inspectionOwner, ...otherInputs
+  } = workflow.on.workflow_dispatch.inputs;
+  assert.deepEqual(otherInputs, {});
+  assert.equal(expectedRevision.type, "string");
+  assert.equal(expectedRevision.required, true);
+  assert.equal(retention.type, "boolean");
+  assert.equal(retention.default, false);
+  assert.equal(retention.required, true);
+  assert.equal(inspectionOwner.type, "string");
+  assert.equal(inspectionOwner.required, true);
+  assert.deepEqual(workflow.permissions, { contents: "read" });
+  assert.deepEqual(workflow.concurrency, { group: "stateful-validation", "cancel-in-progress": false, queue: "max" });
+  assert.deepEqual(Object.keys(workflow.jobs), ["verify-and-exercise"]);
+  const job = workflow.jobs["verify-and-exercise"];
+  assert.deepEqual(job.environment, { name: "stateful-validation" });
+  assert.match(job.if, /github\.ref == 'refs\/heads\/main' && github\.run_attempt == '1' && inputs\.job_retention_reviewed$/u);
+  assert.equal(job["timeout-minutes"], 60);
+  assert.doesNotMatch(JSON.stringify(job.env), /\$\{\{\s*runner\./u);
+
+  const step = job.steps.find(({ id }) => id === "exercise");
+  assert.equal(step.run, "node scripts/background-job-delivery-staging-execute.mjs exercise");
+  assert.deepEqual(step.env, {
+    CLOUDFLARE_ACCOUNT_ID: "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}",
+    CLOUDFLARE_API_TOKEN: "${{ secrets.CLOUDFLARE_QUEUE_STAGING_API_TOKEN }}",
+    QUEUE_STAGING_PRIMARY_ID: "${{ vars.QUEUE_STAGING_PRIMARY_ID }}",
+    QUEUE_STAGING_DEAD_LETTER_ID: "${{ vars.QUEUE_STAGING_DEAD_LETTER_ID }}",
+  });
+  const secretNames = [...source.matchAll(/\$\{\{\s*secrets\.(\w+)\s*\}\}/gu)].map(([, name]) => name);
+  assert.deepEqual(secretNames, ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_QUEUE_STAGING_API_TOKEN"]);
+  const names = job.steps.map(({ name }) => name);
+  const exercise = names.indexOf(step.name);
+  for (const preparation of [
+    "Verify approved revision", "Test generated staging behavior in the local Workers runtime",
+    "Prepare the inert Worker for exact closure", "Verify the exact prepared artifact and record sanitized provenance",
+  ]) assert.ok(names.indexOf(preparation) >= 0 && names.indexOf(preparation) < exercise, preparation);
+
+  const evidence = job.steps.find(({ with: inputs }) => inputs?.name === "queue-staging-provider-evidence");
+  assert.equal(isPinnedGitHubActionReference(evidence.uses, "actions/upload-artifact"), true);
+  assert.match(evidence.if, /always\(\) && .*steps\.exercise\.outcome/u);
+  const receiptNames = [
+    "worker-metadata", "publication", "active", "seed-attempt", "seed-accepted", "parked-publication",
+    "isolation", "closure", "proof",
+  ];
+  assert.deepEqual(evidence.with.path.trim().split("\n"), receiptNames.map(
+    (receipt) => "\${{ runner.temp }}/background-job-delivery-staging/provider-" + receipt + ".json",
+  ));
+  const policy = await readRepositoryFile("docs/governance/shared-test-deployment.md");
+  assert.ok(/^## Protected headless Queue staging$/mu.test(policy), "missing Queue staging policy");
+});

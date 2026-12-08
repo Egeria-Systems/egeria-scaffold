@@ -1,0 +1,273 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { buildQueueStagingEnvelopes } from "../../scripts/background-job-delivery-staging.mjs";
+import { readQueueStagingArtifactDigest, readQueueStagingDeployVersion, runQueueStaging } from "../../scripts/background-job-delivery-staging-run.mjs";
+
+const seedOperationId = "1abe1215-f4f5-4aeb-8fc5-dedb8425c15f";
+const versionId = "60123f93-d4e3-4158-85f4-dfbb42bf7fa4";
+const parkedVersionId = "60123f93-d4e3-4158-85f4-dfbb42bf7fa5";
+const consumerId = "a".repeat(32);
+const workerId = "c".repeat(32);
+const active = { workerId, deploymentId: "fa7de0f9-5ea9-4e23-88ec-70e092756178", versionId, consumerId };
+const parked = { workerId, deploymentId: "fa7de0f9-5ea9-4e23-88ec-70e092756179", versionId: parkedVersionId };
+const session = { id: "b".repeat(32), url: "wss://tail.example.invalid", expires_at: new Date(Date.now() + 600_000).toISOString() };
+const { followUp } = buildQueueStagingEnvelopes(seedOperationId);
+
+function traceObservation(job, operationId, disposition, attempt) {
+  const fingerprint = (domain, value) => createHash("sha256").update(`native-queue-staging/${domain}:${value}`).digest("hex");
+  return {
+    event: "native-queue-staging", job, disposition, attempt,
+    invokedAt: 1_800_000_000_000 + (job === "parent" ? 0 : attempt * 5_000),
+    operationFingerprint: fingerprint("operation", operationId),
+    versionFingerprint: fingerprint("version", versionId),
+  };
+}
+
+const observations = [
+  traceObservation("parent", seedOperationId, "started", 1),
+  traceObservation("parent", seedOperationId, "follow-up-accepted", 1),
+  ...[1, 2, 3, 4].map((attempt) => traceObservation("follow-up", followUp.operationId, "retry-requested", attempt)),
+];
+
+function harness() {
+  const steps = [];
+  const receipts = {};
+  const peekSignals = [];
+  const observationSignal = new AbortController().signal;
+  let staged = false;
+  let seeded = false;
+  const options = {
+    seedOperationId, inspectionOwner: "queue-owner",
+    queue: {
+      async readInactiveTopology() { steps.push("inactive queues"); },
+      async peekQueueActivity() {
+        steps.push("peek");
+        return { primaryObservedCount: 0, deadLetterObservedCount: seeded ? 1 : 0 };
+      },
+      async readDeployedTopology() { steps.push("current consumer"); return { primary: { consumer: { id: consumerId } } }; },
+      async sendSeed(id, consumer, signal) {
+        assert.equal(id, seedOperationId);
+        assert.equal(consumer, consumerId);
+        assert.ok(signal instanceof AbortSignal);
+        steps.push("one seed");
+        seeded = true;
+        return { accepted: true };
+      },
+      async peekDeadLetterProof(id, signal) {
+        assert.equal(id, seedOperationId);
+        peekSignals.push(signal);
+        steps.push("dead letter");
+        return { observedCount: 1, deadLetterBody: followUp };
+      },
+      async removePrimaryConsumer(id) {
+        assert.equal(id, consumerId);
+        steps.push("detach known consumer");
+        return { removalAccepted: true };
+      },
+    },
+    worker: {
+      async requireAbsentWorker() { steps.push("absent worker"); },
+      async createClosedWorker() { steps.push("closed Worker metadata"); return { workerId }; },
+      async requireClosedEmptyWorker(id) { assert.equal(id, workerId); steps.push("closed empty Worker"); },
+      async readActiveWorker(immutableWorker, id) {
+        assert.equal(immutableWorker, workerId);
+        assert.equal(id, versionId);
+        steps.push("active worker");
+        return active;
+      },
+      async readDetachedWorker(identity) { assert.deepEqual(identity, active); steps.push("detached worker"); },
+      async startTail(identity) { assert.deepEqual(identity, active); steps.push("tail"); return session; },
+      async closeTail(id) { assert.equal(id, session.id); steps.push("close tail"); return { tailClosed: true }; },
+      async readInertWorker(id) { assert.equal(id, parkedVersionId); steps.push("inert worker"); return parked; },
+    },
+    async verifyBeforeDeploy() { steps.push("artifact and main"); },
+    async confirmCurrentMain() { steps.push("fresh main"); },
+    async deployCandidate() { assert.equal(staged, false); staged = true; steps.push("deploy candidate"); return versionId; },
+    async deployInert() { steps.push("deploy inert"); return parkedVersionId; },
+    async observe(input, callback) {
+      assert.equal(input.sessionUrl, session.url);
+      steps.push("observe");
+      try {
+        return await callback({ readObservations: () => observations, signal: observationSignal });
+      } finally {
+        input.onClosed();
+      }
+    },
+    async record(name, value) { receipts[name] = value; },
+  };
+  return { options, steps, receipts, peekSignals, observationSignal };
+}
+
+test("binds one native seed to the deployed candidate and corroborates delivery, DLQ and closure", async () => {
+  const { options, steps, receipts, peekSignals, observationSignal } = harness();
+  const result = await runQueueStaging(options);
+  assert.deepEqual(steps, [
+    "inactive queues", "peek", "absent worker", "artifact and main",
+    "closed Worker metadata", "closed empty Worker", "fresh main", "deploy candidate", "active worker",
+    "current consumer", "tail", "observe", "active worker", "one seed", "dead letter", "close tail",
+    "active worker", "detach known consumer", "detached worker", "deploy inert", "inert worker", "inactive queues", "peek", "dead letter",
+  ]);
+  assert.deepEqual(result.proof.followUp.retryObservations.map(({ attempt }) => attempt), [1, 2, 3, 4]);
+  assert.equal(peekSignals.length, 2);
+  assert.equal(peekSignals[0], observationSignal);
+  assert.equal(peekSignals[1], undefined);
+  assert.deepEqual(receipts.closure.parked, parked);
+  assert.equal(receipts.closure.syntheticDeadLetterObservedCount, 1);
+  assert.equal(receipts["seed-attempt"].inspectionOwner, "queue-owner");
+  const serialized = JSON.stringify(receipts);
+  for (const forbidden of [seedOperationId, session.id, session.url]) assert.equal(serialized.includes(forbidden), false);
+});
+
+test("stops before deploy when the empty provider baseline or final artifact read is unconfirmed", async () => {
+  for (const reject of ["queue", "artifact"]) {
+    const { options, steps } = harness();
+    if (reject === "queue") options.queue.peekQueueActivity = async () => ({
+      primaryObservedCount: 0, deadLetterObservedCount: 1,
+    });
+    else options.verifyBeforeDeploy = async () => { throw new Error("tampered artifact"); };
+    await assert.rejects(runQueueStaging(options));
+    assert.equal(steps.includes("deploy candidate"), false);
+    assert.equal(steps.includes("one seed"), false);
+    assert.equal(steps.includes("closed Worker metadata"), false);
+  }
+});
+
+test("never publishes the generated app when the new Worker is open or its exact main moved", async () => {
+  for (const reject of ["open Worker", "moved main"]) {
+    const { options, steps, receipts } = harness();
+    if (reject === "open Worker") options.worker.requireClosedEmptyWorker = async () => { throw new Error("route open"); };
+    else options.confirmCurrentMain = async () => { throw new Error("stale reference"); };
+    await assert.rejects(runQueueStaging(options), { code: "QUEUE_STAGING_RECOVERY_REQUIRED" });
+    assert.deepEqual(receipts["worker-metadata"], { workerId });
+    assert.equal(steps.includes("deploy candidate"), false);
+  }
+});
+
+test("parks the confirmed Worker after an ambiguous seed and withholds closure after an empty peek", async () => {
+  const { options, steps, receipts } = harness();
+  options.queue.sendSeed = async () => {
+    steps.push("one seed");
+    throw new Error("transport interrupted");
+  };
+  await assert.rejects(runQueueStaging(options), { code: "QUEUE_STAGING_RECOVERY_REQUIRED" });
+  assert.equal(steps.filter((step) => step === "one seed").length, 1);
+  assert.ok(steps.includes("detach known consumer"));
+  assert.equal(receipts.closure, undefined);
+  assert.equal(receipts.proof, undefined);
+  assert.equal(receipts.isolation.seedDisposition, "unconfirmed");
+  assert.match(receipts["seed-attempt"].operationFingerprint, /^[0-9a-f]{64}$/u);
+  assert.equal(
+    receipts["seed-attempt"].followUpFingerprint,
+    createHash("sha256").update(`native-queue-staging/operation:${followUp.operationId}`).digest("hex"),
+  );
+  assert.equal(JSON.stringify(receipts).includes(seedOperationId), false);
+});
+
+test("verifies and parks the actual published Worker when its sidecar could not be recorded", async () => {
+  const { options, steps, receipts } = harness();
+  const record = options.record;
+  options.record = async (name, value) => {
+    if (name === "publication") throw new Error("receipt could not be written");
+    await record(name, value);
+  };
+  await assert.rejects(runQueueStaging(options), { code: "QUEUE_STAGING_RECOVERY_REQUIRED" });
+  assert.ok(steps.includes("detach known consumer"));
+  assert.ok(steps.includes("inert worker"));
+  assert.equal(steps.includes("one seed"), false);
+  assert.deepEqual(receipts.isolation.parked, parked);
+  assert.equal(receipts.closure, undefined);
+});
+
+test("records the known published version but does not act on a mismatched deployment identity", async () => {
+  const { options, steps, receipts } = harness();
+  options.worker.readActiveWorker = async () => { throw new Error("unconfirmed Worker"); };
+  await assert.rejects(runQueueStaging(options), { code: "QUEUE_STAGING_RECOVERY_REQUIRED" });
+  assert.deepEqual(receipts.publication, { versionId });
+  assert.equal(steps.includes("one seed"), false);
+  assert.equal(steps.includes("detach known consumer"), false);
+  assert.equal(receipts.closure, undefined);
+});
+
+test("detaches the confirmed consumer and parks the Worker even when tail closure is unconfirmed", async () => {
+  const { options, steps, receipts } = harness();
+  options.worker.closeTail = async () => { throw new Error("unconfirmed tail"); };
+  await assert.rejects(runQueueStaging(options), { code: "QUEUE_STAGING_RECOVERY_REQUIRED" });
+  assert.ok(steps.includes("detach known consumer"));
+  assert.ok(steps.includes("inert worker"));
+  assert.equal(receipts.closure, undefined);
+  assert.equal(receipts.proof, undefined);
+});
+
+test("a provider Tail DELETE acknowledgement cannot cover an unconfirmed local socket close", async () => {
+  const { options, steps, receipts } = harness();
+  options.observe = async () => { throw new Error("local closing handshake failed"); };
+  await assert.rejects(runQueueStaging(options), { code: "QUEUE_STAGING_RECOVERY_REQUIRED" });
+  assert.ok(steps.includes("close tail"));
+  assert.ok(steps.includes("inert worker"));
+  assert.equal(steps.includes("one seed"), false);
+  assert.equal(receipts.isolation.tailUnconfirmed, true);
+  assert.equal(receipts.closure, undefined);
+});
+
+test("withholds proof when an otherwise exact observed dead letter arrives at the deadline", async (context) => {
+  const { options, receipts } = harness();
+  let wallTime = Date.now();
+  context.mock.method(Date, "now", () => wallTime);
+  const peek = options.queue.peekDeadLetterProof;
+  options.queue.peekDeadLetterProof = async (id, signal) => {
+    if (signal !== undefined) wallTime += 300_000;
+    return await peek(id, signal);
+  };
+  await assert.rejects(runQueueStaging(options), { code: "QUEUE_STAGING_RECOVERY_REQUIRED" });
+  assert.equal(receipts.isolation.seedDisposition, "accepted");
+  assert.equal(receipts.closure, undefined);
+  assert.equal(receipts.proof, undefined);
+});
+
+const wranglerOutput = {
+  type: "deploy", version: 1, worker_name: "stateful-validation-staging", version_id: versionId,
+  wrangler_environment: "staging", worker_name_overridden: false,
+  targets: [
+    "Producer for stateful-validation-jobs-staging",
+    "Producer for stateful-validation-jobs-staging-dead",
+    "Consumer for stateful-validation-jobs-staging",
+  ],
+};
+
+function deployLog(...entries) {
+  return [{ type: "wrangler-session", version: 1 }, ...entries].map((entry) => JSON.stringify(entry)).join("\n") + "\n";
+}
+
+test("reads the pinned Wrangler structured output for the exact closed candidate or inert publication", () => {
+  assert.equal(readQueueStagingDeployVersion(deployLog(wranglerOutput), "candidate"), versionId);
+  assert.equal(readQueueStagingDeployVersion(deployLog({ ...wranglerOutput, targets: [] }), "inert"), versionId);
+});
+
+test("rejects an unexpected route, trigger, environment or ambiguous Wrangler output", () => {
+  const refusal = { code: "QUEUE_STAGING_PUBLICATION_UNCONFIRMED" };
+  for (const changed of [
+    { targets: wranglerOutput.targets.concat("https://public.example.invalid") },
+    { targets: wranglerOutput.targets.slice(1) },
+    { wrangler_environment: "production" }, { worker_name_overridden: true }, { version_id: "" },
+  ]) assert.throws(() => readQueueStagingDeployVersion(deployLog({ ...wranglerOutput, ...changed }), "candidate"), refusal);
+  assert.throws(() => readQueueStagingDeployVersion(deployLog(wranglerOutput, wranglerOutput), "candidate"), refusal);
+  assert.throws(() => readQueueStagingDeployVersion(deployLog(wranglerOutput, { type: "command-failed" }), "candidate"), refusal);
+  assert.throws(() => readQueueStagingDeployVersion(deployLog(wranglerOutput), "inert"), refusal);
+});
+
+test("accepts the ordinary generated receipt size while retaining the artifact verifier's metadata bound", (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "egeria-queue-candidate-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const receipt = join(directory, "prepared-artifact.json");
+  const nativeReceiptSize = 409_384;
+  const bytes = Buffer.alloc(nativeReceiptSize, "a");
+  writeFileSync(receipt, bytes);
+  assert.equal(readQueueStagingArtifactDigest(receipt), createHash("sha256").update(bytes).digest("hex"));
+  writeFileSync(receipt, Buffer.alloc(1024 * 1024 + 1, "a"));
+  assert.throws(() => readQueueStagingArtifactDigest(receipt), { code: "QUEUE_STAGING_CANDIDATE_INVALID" });
+});

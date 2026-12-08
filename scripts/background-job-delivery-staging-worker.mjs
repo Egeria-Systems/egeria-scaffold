@@ -1,0 +1,297 @@
+import { isDeepStrictEqual } from "node:util";
+import { readBoundedJson } from "./background-job-delivery-staging-provider.mjs";
+
+const workerName = "stateful-validation-staging";
+const resourceIdPattern = /^[a-f0-9]{32}$/u;
+const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
+const tokenPattern = /^[a-zA-Z0-9_-]{10,4096}$/u;
+const utcTimestampPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;
+const requestTimeoutMs = 10_000;
+const collectionLimit = 100;
+const primaryQueue = "stateful-validation-jobs-staging";
+const deadLetterQueue = "stateful-validation-jobs-staging-dead";
+const activeBindings = [
+  { name: "ASSETS", type: "assets" },
+  { name: "CF_VERSION_METADATA", type: "version_metadata" },
+  { name: "APPLICATION_ENVIRONMENT", type: "plain_text", text: "staging" },
+  { name: "JOB_ENVIRONMENT", type: "plain_text", text: "staging" },
+  { name: "JOB_QUEUE_NAME", type: "plain_text", text: primaryQueue },
+  { name: "JOB_DEAD_LETTER_QUEUE_NAME", type: "plain_text", text: deadLetterQueue },
+  { name: "JOB_QUEUE", type: "queue", queue_name: primaryQueue },
+  { name: "JOB_DEAD_LETTER_QUEUE", type: "queue", queue_name: deadLetterQueue },
+];
+
+function workerError(reason) {
+  const code = `QUEUE_STAGING_WORKER_${reason}`;
+  return Object.assign(new Error(code), { code });
+}
+
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isWorkerUuid(value) {
+  return typeof value === "string" && uuidPattern.test(value);
+}
+
+function isResourceId(value) {
+  return typeof value === "string" && resourceIdPattern.test(value);
+}
+
+function isActiveWorkerIdentity(identity) {
+  return identity?.workerName === workerName && isResourceId(identity.workerId) && isResourceId(identity.consumerId) &&
+    isWorkerUuid(identity.versionId) && isWorkerUuid(identity.deploymentId);
+}
+
+function isCompleteCollection(items, info) {
+  if (!Array.isArray(items) || items.length >= collectionLimit) return false;
+  if (info === undefined) return true;
+  return isRecord(info) && Object.keys(info).every((field) =>
+    ["count", "page", "per_page", "total_count", "total_pages"].includes(field)) &&
+    info.page === 1 && info.count === items.length && info.total_count === items.length &&
+    (info.total_pages === 1 || (items.length === 0 && info.total_pages === 0)) &&
+    (info.per_page === undefined || (Number.isSafeInteger(info.per_page) && info.per_page > 0 && info.per_page >= items.length));
+}
+
+function hasExactBindings(bindings, expected) {
+  return Array.isArray(bindings) && bindings.length === expected.length &&
+    expected.every((binding) => bindings.some((actual) => isDeepStrictEqual(binding, actual)));
+}
+
+function tailExpiration(record) {
+  if (!isRecord(record) || Object.keys(record).length !== 3 || typeof record.id !== "string" ||
+      !resourceIdPattern.test(record.id) || typeof record.url !== "string" || record.url.length > 4096 ||
+      typeof record.expires_at !== "string" || !utcTimestampPattern.test(record.expires_at)) return NaN;
+
+  const url = URL.parse(record.url);
+  if (url?.protocol !== "wss:" || url.username || url.password || url.port || url.hash || url.href !== record.url) return NaN;
+  const expiration = Date.parse(record.expires_at);
+  return Number.isFinite(expiration) &&
+    new Date(expiration).toISOString().slice(0, 19) === record.expires_at.slice(0, 19) ? expiration : NaN;
+}
+
+function hasClosedWorkerMetadata(result, expectedWorkerId) {
+  if (!isResourceId(expectedWorkerId) || result?.id !== expectedWorkerId || result.name !== workerName ||
+      result.logpush !== false || !isDeepStrictEqual(result.tail_consumers, [])) return false;
+
+  const { subdomain, references } = result;
+  return isRecord(subdomain) &&
+    Object.keys(subdomain).every((field) => ["enabled", "previews_enabled", "preview_url_suffix", "url"].includes(field)) &&
+    subdomain.enabled === false && subdomain.previews_enabled === false &&
+    (subdomain.url === undefined || typeof subdomain.url === "string") &&
+    (subdomain.preview_url_suffix === undefined || typeof subdomain.preview_url_suffix === "string") &&
+    Array.isArray(references?.queues) &&
+    isDeepStrictEqual(references, {
+      dispatch_namespace_outbounds: [], domains: [], durable_objects: [], queues: references.queues, workers: [],
+    });
+}
+
+function isClosedEmptyMetadata(result, workerId) {
+  return hasClosedWorkerMetadata(result, workerId) && result.deployed_on === null && result.references.queues.length === 0;
+}
+
+export function createQueueStagingWorker(input) {
+  const { accountId, primaryQueueId, token, fetch: fetcher, now = Date.now } = input ?? {};
+  if (!isResourceId(accountId) || !isResourceId(primaryQueueId) ||
+      typeof token !== "string" || !tokenPattern.test(token) || typeof fetcher !== "function" ||
+      typeof now !== "function") throw workerError("INPUT_INVALID");
+
+  const scriptsUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/scripts`;
+  const scriptUrl = `${scriptsUrl}/${workerName}`;
+  const tailsUrl = `${scriptUrl}/tails`;
+  const workersUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/workers`;
+  let bootstrapAttempted = false;
+  let tailStartAttempted = false;
+  let tailCloseAttempted = false;
+  let knownTail;
+
+  async function request(url, reason, { method = "GET", body, completeList = false } = {}) {
+    try {
+      const signal = AbortSignal.timeout(requestTimeoutMs);
+      const headers = { Authorization: `Bearer ${token}`, Accept: "application/json" };
+      if (body !== undefined) headers["Content-Type"] = "application/json";
+      const response = await fetcher(url, { method, headers, redirect: "error", signal, body: JSON.stringify(body) });
+      if (completeList && response.headers.has("link")) {
+        void response.body?.cancel().catch(() => {});
+        throw new Error();
+      }
+      const envelope = await readBoundedJson(response, url, signal);
+      if (!isRecord(envelope) || envelope.success !== true ||
+          (envelope.errors !== undefined && (!Array.isArray(envelope.errors) || envelope.errors.length !== 0))) throw new Error();
+      return envelope;
+    } catch {
+      throw workerError(reason);
+    }
+  }
+
+  async function currentDeployment(versionId, expectedDeploymentId) {
+    const { result, result_info: info } = await request(`${scriptUrl}/deployments`, "WORKER_UNCONFIRMED");
+    const deployments = result?.deployments;
+    if (!Array.isArray(deployments) || deployments.length === 0 || deployments.length > collectionLimit ||
+        (info !== undefined && (!isRecord(info) || info.page !== 1 ||
+          (info.count !== undefined && info.count !== deployments.length)))) throw workerError("WORKER_UNCONFIRMED");
+
+    // Cloudflare lists the deployment actively serving traffic first.
+    const [active] = deployments;
+    if (!isWorkerUuid(active?.id) || (expectedDeploymentId !== undefined && active.id !== expectedDeploymentId) ||
+        active.strategy !== "percentage" || typeof active.created_on !== "string" || !Number.isFinite(Date.parse(active.created_on)) ||
+        !isDeepStrictEqual(active.versions, [{ percentage: 100, version_id: versionId }])) {
+      throw workerError("WORKER_UNCONFIRMED");
+    }
+    return active.id;
+  }
+
+  async function readWorker({ workerId, versionId, expectedDeploymentId, phase }) {
+    if (!isResourceId(workerId) || !isWorkerUuid(versionId) ||
+        (expectedDeploymentId !== undefined && !isWorkerUuid(expectedDeploymentId))) throw workerError("WORKER_UNCONFIRMED");
+
+    const bindings = phase === "inert" ? [] : activeBindings;
+    const deploymentId = await currentDeployment(versionId, expectedDeploymentId);
+    const [subdomain, settings, secrets, schedules] = await Promise.all([
+      request(`${scriptUrl}/subdomain`, "WORKER_UNCONFIRMED"),
+      request(`${scriptUrl}/settings`, "WORKER_UNCONFIRMED"),
+      request(`${scriptUrl}/secrets`, "WORKER_UNCONFIRMED", { completeList: true }),
+      request(`${scriptUrl}/schedules`, "WORKER_UNCONFIRMED", { completeList: true }),
+    ]);
+
+    const tailConsumers = settings.result?.tail_consumers;
+    if (!isDeepStrictEqual(subdomain.result, { enabled: false, previews_enabled: false }) ||
+        !hasExactBindings(settings.result?.bindings, bindings) ||
+        (tailConsumers !== undefined && !isDeepStrictEqual(tailConsumers, [])) ||
+        !isDeepStrictEqual(secrets.result, []) || !isCompleteCollection(secrets.result, secrets.result_info) ||
+        !isDeepStrictEqual(schedules.result, { schedules: [] }) ||
+        !isCompleteCollection(schedules.result.schedules, schedules.result_info)) throw workerError("WORKER_UNCONFIRMED");
+
+    await currentDeployment(versionId, deploymentId);
+    const { result: metadata } = await request(`${workersUrl}/${workerId}`, "WORKER_UNCONFIRMED");
+    if (!hasClosedWorkerMetadata(metadata, workerId) ||
+        typeof metadata.deployed_on !== "string" || !Number.isFinite(Date.parse(metadata.deployed_on))) {
+      throw workerError("WORKER_UNCONFIRMED");
+    }
+
+    const incomingQueues = metadata.references.queues;
+    const closedWorker = {
+      workerName, workerId, versionId, deploymentId, workersDevEnabled: false, previewsEnabled: false,
+      secretCount: 0, scheduleCount: 0, tailConsumerCount: 0, bindingCount: bindings.length,
+      incomingReferenceCount: incomingQueues.length,
+    };
+    if (phase !== "active") {
+      if (incomingQueues.length !== 0) throw workerError("WORKER_UNCONFIRMED");
+      return closedWorker;
+    }
+
+    const [queue] = incomingQueues;
+    const consumerId = queue?.queue_consumer_id;
+    if (incomingQueues.length !== 1 || !isResourceId(consumerId) || !isDeepStrictEqual(queue, {
+      queue_consumer_id: consumerId, queue_id: primaryQueueId, queue_name: primaryQueue,
+    })) throw workerError("WORKER_UNCONFIRMED");
+    return { ...closedWorker, consumerId };
+  }
+
+  const readActiveWorker = (workerId, versionId, expectedDeploymentId) =>
+    readWorker({ workerId, versionId, expectedDeploymentId, phase: "active" });
+
+  async function requireCurrentTailWorker(identity, reason) {
+    try {
+      const worker = await readActiveWorker(identity.workerId, identity.versionId, identity.deploymentId);
+      if (worker.consumerId !== identity.consumerId) throw new Error();
+      return worker;
+    } catch {
+      throw workerError(reason);
+    }
+  }
+
+  async function requireAbsentWorker() {
+    // The Workers inventory includes metadata-only Workers, which need not have an uploaded script.
+    const { result, result_info: info } = await request(`${workersUrl}?page=1&per_page=${collectionLimit}`, "ABSENCE_UNCONFIRMED", {
+      completeList: true,
+    });
+    if (info === undefined || !isCompleteCollection(result, info) || !Number.isSafeInteger(info.per_page) ||
+        info.per_page > collectionLimit || result.length >= info.per_page) throw workerError("ABSENCE_UNCONFIRMED");
+
+    const names = new Set();
+    const ids = new Set();
+    for (const worker of result) {
+      const { id, name } = worker ?? {};
+      if (typeof name !== "string" || name.length === 0 || name.trim() !== name || name === workerName || names.has(name) ||
+          typeof id !== "string" || !resourceIdPattern.test(id) || ids.has(id)) throw workerError("ABSENCE_UNCONFIRMED");
+      names.add(name);
+      ids.add(id);
+    }
+    return { workerName, absent: true };
+  }
+
+  return {
+    requireAbsentWorker,
+
+    async createClosedWorker() {
+      if (bootstrapAttempted) throw workerError("BOOTSTRAP_ALREADY_ATTEMPTED");
+      bootstrapAttempted = true;
+      await requireAbsentWorker();
+
+      const { result } = await request(workersUrl, "BOOTSTRAP_UNCONFIRMED", {
+        method: "POST",
+        body: { name: workerName, subdomain: { enabled: false, previews_enabled: false } },
+      });
+      if (!isClosedEmptyMetadata(result, result?.id)) throw workerError("BOOTSTRAP_UNCONFIRMED");
+      return { workerId: result.id };
+    },
+
+    async requireClosedEmptyWorker(workerId) {
+      if (!isResourceId(workerId)) throw workerError("BOOTSTRAP_UNCONFIRMED");
+
+      const { result } = await request(`${workersUrl}/${workerId}`, "BOOTSTRAP_UNCONFIRMED");
+      if (!isClosedEmptyMetadata(result, workerId)) throw workerError("BOOTSTRAP_UNCONFIRMED");
+      return {
+        workerName, workerId, deployed: false, workersDevEnabled: false, previewsEnabled: false,
+        incomingReferenceCount: 0, tailConsumerCount: 0,
+      };
+    },
+
+    readActiveWorker,
+
+    async readDetachedWorker(activeWorker) {
+      if (!isActiveWorkerIdentity(activeWorker)) throw workerError("WORKER_UNCONFIRMED");
+      const { workerId, versionId, deploymentId: expectedDeploymentId } = activeWorker;
+      return readWorker({ workerId, versionId, expectedDeploymentId, phase: "detached" });
+    },
+
+    async readInertWorker(versionId, priorActiveWorker) {
+      if (!isActiveWorkerIdentity(priorActiveWorker) || versionId === priorActiveWorker.versionId) throw workerError("WORKER_UNCONFIRMED");
+      const worker = await readWorker({ workerId: priorActiveWorker.workerId, versionId, phase: "inert" });
+      if (worker.deploymentId === priorActiveWorker.deploymentId) throw workerError("WORKER_UNCONFIRMED");
+      return worker;
+    },
+
+    async startTail(identity) {
+      if (tailStartAttempted) throw workerError("TAIL_START_ALREADY_ATTEMPTED");
+      if (!isActiveWorkerIdentity(identity)) throw workerError("TAIL_START_REFUSED");
+      tailStartAttempted = true;
+
+      const confirmedWorker = await requireCurrentTailWorker(identity, "TAIL_START_REFUSED");
+      const { result } = await request(tailsUrl, "TAIL_START_UNCONFIRMED", { method: "POST", body: { filters: [] } });
+      try {
+        const expiresAt = tailExpiration(result);
+        const observedAt = now();
+        if (!Number.isSafeInteger(observedAt) || !Number.isFinite(expiresAt) || expiresAt <= observedAt) throw new Error();
+        knownTail = { id: result.id, worker: confirmedWorker };
+        return { id: result.id, url: result.url, expires_at: result.expires_at };
+      } catch {
+        throw workerError("TAIL_START_UNCONFIRMED");
+      }
+    },
+
+    async closeTail(id) {
+      if (tailCloseAttempted) throw workerError("TAIL_CLOSE_ALREADY_ATTEMPTED");
+      if (!knownTail || id !== knownTail.id) throw workerError("TAIL_CLOSE_REFUSED");
+      tailCloseAttempted = true;
+
+      await requireCurrentTailWorker(knownTail.worker, "TAIL_CLOSE_REFUSED");
+      const { result: deleted } = await request(`${tailsUrl}/${knownTail.id}`, "TAIL_CLOSE_UNCONFIRMED", { method: "DELETE" });
+      if (deleted !== undefined && deleted !== null) throw workerError("TAIL_CLOSE_UNCONFIRMED");
+
+      // The exact provider DELETE acknowledgement pairs with socket closure in the caller.
+      return { tailClosed: true };
+    },
+  };
+}
