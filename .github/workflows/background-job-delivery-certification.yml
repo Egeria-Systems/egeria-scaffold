@@ -282,6 +282,10 @@ jobs:
         with:
           name: queue-staging-provider-evidence
           path: |
+            ${{ runner.temp }}/background-job-delivery-staging/provider-dead-letter-resume-attempt.json
+            ${{ runner.temp }}/background-job-delivery-staging/provider-dead-letter-resume-confirmed.json
+            ${{ runner.temp }}/background-job-delivery-staging/provider-primary-resume-attempt.json
+            ${{ runner.temp }}/background-job-delivery-staging/provider-primary-resume-confirmed.json
             ${{ runner.temp }}/background-job-delivery-staging/provider-worker-metadata.json
             ${{ runner.temp }}/background-job-delivery-staging/provider-publication.json
             ${{ runner.temp }}/background-job-delivery-staging/provider-active.json

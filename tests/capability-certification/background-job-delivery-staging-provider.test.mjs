@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createQueueStagingProvider } from "../../scripts/background-job-delivery-staging-provider.mjs";
+import { runQueueStaging } from "../../scripts/background-job-delivery-staging-run.mjs";
 
 const accountId = "1".repeat(32);
 const primaryQueueId = "2".repeat(32);
@@ -116,6 +117,187 @@ test("refuses missing pause and delay evidence for either inactive Queue before 
       assert.deepEqual(routes(calls), [["GET", deadLetterUrl], ["GET", primaryUrl]]);
     }
   }
+});
+
+function resumeBaseline(pair = queues()) {
+  return [...pair.map(ok), ok({ messages: [] }), ok({ messages: [] })];
+}
+
+function omitDeliveryPause(pair) {
+  for (const queue of pair) delete queue.settings.delivery_paused;
+  return pair;
+}
+
+test("the protected runner reaches Worker creation with the observed omitted pause fields after both recorded confirmations", async () => {
+  const inactive = omitDeliveryPause(queues());
+  const timeline = [];
+  const record = async (name) => { timeline.push(name); };
+  const { provider, calls } = mockProvider([
+    ...resumeBaseline(inactive),
+    () => { timeline.push("PATCH dead letter"); return ok(undefined); },
+    () => { timeline.push("PATCH primary"); return ok(undefined); },
+    ...inactive.map(ok),
+  ]);
+  const beforeCreation = new Error("synthetic stop before Worker creation");
+  await assert.rejects(runQueueStaging({
+    queue: provider, seedOperationId, inspectionOwner: "queue-owner", record,
+    verifyBeforeDeploy: async () => { timeline.push("prepare"); },
+    confirmCurrentMain: async () => { timeline.push("main"); },
+    worker: {
+      requireAbsentWorker: async () => { timeline.push("absent Worker"); },
+      createClosedWorker: async () => { timeline.push("create Worker"); throw beforeCreation; },
+    },
+  }), { code: "QUEUE_STAGING_RECOVERY_REQUIRED" });
+  assert.deepEqual(timeline, [
+    "prepare", "absent Worker", "dead-letter-resume-attempt", "main", "PATCH dead letter",
+    "dead-letter-resume-confirmed", "primary-resume-attempt", "main", "PATCH primary", "primary-resume-confirmed",
+    "main", "create Worker",
+  ]);
+  assert.deepEqual(routes(calls).slice(-2), [["GET", deadLetterUrl], ["GET", primaryUrl]]);
+});
+
+test("admits omitted paused state on fresh topology guards only after both exact resume acknowledgements", async () => {
+  const inactive = omitDeliveryPause(queues());
+  const deployed = omitDeliveryPause(queues(true));
+  const { provider, calls } = mockProvider([
+    ...inactive.map(ok), ...resumeBaseline(inactive), ok(inactive[0]), ...inactive.map(ok), ok(undefined),
+    ...inactive.map(ok), ...deployed.map(ok),
+    ...deployed.map(ok), ok(undefined), ...deployed.map(ok), ok(undefined), ...inactive.map(ok),
+  ]);
+
+  await assert.rejects(provider.readInactiveTopology(), error("TOPOLOGY_UNCONFIRMED"));
+  await assert.rejects(provider.resumeDelivery("deadLetter"), error("RESUME_REFUSED"));
+  assert.deepEqual(await provider.checkResumeBaseline(), { primaryObservedCount: 0, deadLetterObservedCount: 0 });
+  await assert.rejects(provider.resumeDelivery("primary"), error("RESUME_REFUSED"));
+  const pendingDeadLetterResume = provider.resumeDelivery("deadLetter");
+  await assert.rejects(provider.resumeDelivery("deadLetter"), error("RESUME_REFUSED"));
+  await assert.rejects(provider.resumeDelivery("primary"), error("RESUME_REFUSED"));
+  assert.deepEqual(await pendingDeadLetterResume, { resumeAccepted: true });
+  await assert.rejects(provider.readInactiveTopology(), error("TOPOLOGY_UNCONFIRMED"));
+  await assert.rejects(provider.resumeDelivery("deadLetter"), error("RESUME_REFUSED"));
+  assert.deepEqual(await provider.resumeDelivery("primary"), { resumeAccepted: true });
+  assert.equal((await provider.readInactiveTopology()).deadLetter.id, deadLetterQueueId);
+  assert.equal((await provider.readDeployedTopology()).primary.consumer.id, consumerId);
+  assert.deepEqual(await provider.sendSeed(seedOperationId, consumerId, observing, seedDeadline), { accepted: true });
+  assert.deepEqual(await provider.removePrimaryConsumer(consumerId), { removalAccepted: true });
+  const diagnostic = await provider.inspectInactiveTopology();
+  assert.equal(diagnostic.matchesInactiveTopology, false);
+  assert.equal(diagnostic.primary.fields.settings.deliveryPaused, "absent");
+  assert.equal(diagnostic.deadLetter.fields.settings.deliveryPaused, "absent");
+  await assert.rejects(provider.checkResumeBaseline(), error("RESUME_REFUSED"));
+  await assert.rejects(provider.resumeDelivery("primary"), error("RESUME_REFUSED"));
+  assert.deepEqual(routes(calls), [
+    ["GET", deadLetterUrl], ["GET", primaryUrl],
+    ["GET", deadLetterUrl], ["GET", primaryUrl],
+    ["POST", `${primaryUrl}/messages/peek`], ["POST", `${deadLetterUrl}/messages/peek`],
+    ["PATCH", deadLetterUrl], ["GET", deadLetterUrl], ["GET", primaryUrl], ["PATCH", primaryUrl],
+    ["GET", deadLetterUrl], ["GET", primaryUrl], ["GET", deadLetterUrl], ["GET", primaryUrl],
+    ["GET", deadLetterUrl], ["GET", primaryUrl], ["POST", `${primaryUrl}/messages`],
+    ["GET", deadLetterUrl], ["GET", primaryUrl], ["DELETE", `${primaryUrl}/consumers/${consumerId}`],
+    ["GET", deadLetterUrl], ["GET", primaryUrl],
+  ]);
+  for (const [call, name] of [[calls[6], deadLetterName], [calls[9], primaryName]]) {
+    assert.deepEqual(call.body, { queue_name: name, settings: { delivery_paused: false } });
+    assert.equal(new Headers(call.headers).get("authorization"), `Bearer ${token}`);
+    assert.equal(call.redirect, "error");
+    assert.ok(call.signal instanceof AbortSignal);
+  }
+});
+
+test("refuses a resume baseline with busy queues, wrong identity, nonzero delay, or explicit paused state", async () => {
+  for (const change of [
+    (queue) => { queue.queue_id = deadLetterQueueId; },
+    (queue) => { queue.queue_name = deadLetterName; },
+    (queue) => { queue.producers_total_count = 1; },
+    (queue) => { queue.settings.message_retention_period = 172800; },
+    (queue) => { queue.settings.delivery_delay = 5; },
+    (queue) => { delete queue.settings.delivery_delay; },
+    (queue) => { queue.settings.delivery_paused = true; },
+    (queue) => { queue.settings.delivery_paused = null; },
+    (queue) => { queue.settings.delivery_paused = "false"; },
+  ]) {
+    const pair = queues();
+    change(pair[1]);
+    const { provider, calls } = mockProvider(pair.map(ok));
+    await assert.rejects(provider.checkResumeBaseline(), error("TOPOLOGY_UNCONFIRMED"));
+    await assert.rejects(provider.resumeDelivery("deadLetter"), error("RESUME_REFUSED"));
+    assert.deepEqual(routes(calls), [["GET", deadLetterUrl], ["GET", primaryUrl]]);
+  }
+  for (const nonemptyLane of ["primary", "deadLetter"]) {
+    const { provider, calls } = mockProvider([
+      ...queues().map(ok),
+      ok({ messages: nonemptyLane === "primary" ? [message()] : [] }),
+      ok({ messages: nonemptyLane === "deadLetter" ? [message()] : [] }),
+    ]);
+    assert.deepEqual(await provider.checkResumeBaseline(), {
+      primaryObservedCount: Number(nonemptyLane === "primary"),
+      deadLetterObservedCount: Number(nonemptyLane === "deadLetter"),
+    });
+    await assert.rejects(provider.resumeDelivery("deadLetter"), error("RESUME_REFUSED"));
+    assert.deepEqual(routes(calls), [
+      ["GET", deadLetterUrl], ["GET", primaryUrl],
+      ["POST", `${primaryUrl}/messages/peek`], ["POST", `${deadLetterUrl}/messages/peek`],
+    ]);
+  }
+});
+
+test("withholds resume admission after an ambiguous or contradictory provider acknowledgement", async () => {
+  const invalidAck = [
+    () => { throw new Error(privateCanary); },
+    () => json({ success: true }, 206),
+    () => json({ success: false }),
+    () => json({ success: true, errors: [privateCanary] }),
+    () => ok(null),
+    () => ok([]),
+    () => ok({ queue_id: "5".repeat(32) }),
+    () => ok({ queue_name: "wrong-queue" }),
+    () => ok({ consumers_total_count: 1 }),
+    () => ok({ producers: {} }),
+    () => ok({ modified_on: 1 }),
+    () => ok({ jurisdiction: "unknown" }),
+    () => ok({ settings: null }),
+    () => ok({ settings: { delivery_paused: true } }),
+    () => ok({ settings: { delivery_paused: "false" } }),
+    () => ok({ settings: { delivery_delay: 5 } }),
+    () => ok({ settings: { message_retention_period: "86400" } }),
+  ];
+  for (const lane of ["deadLetter", "primary"]) {
+    for (const invalid of invalidAck) {
+      const inactive = omitDeliveryPause(queues());
+      const { provider, calls } = mockProvider([
+        ...resumeBaseline(inactive), ...(lane === "primary" ? [ok(undefined)] : []), invalid, ...inactive.map(ok),
+      ]);
+      await provider.checkResumeBaseline();
+      if (lane === "primary") await provider.resumeDelivery("deadLetter");
+      await assert.rejects(provider.resumeDelivery(lane), error("RESUME_UNCONFIRMED"));
+      await assert.rejects(provider.resumeDelivery(lane), error("RESUME_REFUSED"));
+      await assert.rejects(provider.resumeDelivery("primary"), error("RESUME_REFUSED"));
+      await assert.rejects(provider.checkResumeBaseline(), error("RESUME_REFUSED"));
+      await assert.rejects(provider.readInactiveTopology(), error("TOPOLOGY_UNCONFIRMED"));
+      assert.deepEqual(routes(calls).filter(([method]) => method === "PATCH"), lane === "deadLetter"
+        ? [["PATCH", deadLetterUrl]]
+        : [["PATCH", deadLetterUrl], ["PATCH", primaryUrl]]);
+    }
+  }
+});
+
+test("rejects explicit paused or malformed settings on all fresh guards after both acknowledgements", async () => {
+  const [pausedDeadLetter, inactivePrimary] = queues();
+  pausedDeadLetter.settings.delivery_paused = true;
+  const [deployedDeadLetter, malformedPrimary] = queues(true);
+  malformedPrimary.settings.delivery_paused = "false";
+  const { provider, calls } = mockProvider([
+    ...resumeBaseline(), ok(undefined), ok(undefined),
+    ok(pausedDeadLetter), ok(inactivePrimary), ok(deployedDeadLetter), ok(malformedPrimary),
+  ]);
+  await provider.checkResumeBaseline();
+  await provider.resumeDelivery("deadLetter");
+  await provider.resumeDelivery("primary");
+  await assert.rejects(provider.readInactiveTopology(), error("TOPOLOGY_UNCONFIRMED"));
+  await assert.rejects(provider.readDeployedTopology(), error("TOPOLOGY_UNCONFIRMED"));
+  assert.deepEqual(routes(calls).slice(-4), [
+    ["GET", deadLetterUrl], ["GET", primaryUrl], ["GET", deadLetterUrl], ["GET", primaryUrl],
+  ]);
 });
 
 test("redacts transport and response failures and caps streamed JSON without trusting Content-Length", async () => {
