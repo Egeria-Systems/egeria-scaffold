@@ -55,7 +55,7 @@ async function observeSeed({ queue, worker, active, seedOperationId, session, ob
   return await observe({ sessionUrl: session.url, window, onClosed }, async ({ readObservations, signal }) => {
     await confirmActiveWorker(worker, active);
     signal.throwIfAborted();
-    await sendSeed(signal);
+    await sendSeed(signal, expiresAt);
     while (Date.now() < expiresAt) {
       signal.throwIfAborted();
       const events = readObservations();
@@ -158,17 +158,19 @@ export async function runQueueStaging({
   let tailUnconfirmed = false;
   let localTailClosed = false;
   let seedDisposition = "not-attempted";
-  async function sendSeed(signal) {
+  async function sendSeed(signal, expiresAt) {
     const startedAt = Date.now();
+    if (startedAt >= expiresAt) throw refusal("EXERCISE_UNCONFIRMED");
     const fingerprints = queueStagingSeedFingerprints(seedOperationId);
     await record("seed-attempt", {
       ...fingerprints, inspectionOwner,
       inspectBefore: new Date(startedAt + retentionMilliseconds).toISOString(),
     });
     signal.throwIfAborted();
+    if (Date.now() >= expiresAt) throw refusal("EXERCISE_UNCONFIRMED");
     seedDisposition = "unconfirmed";
     try {
-      const sent = await queue.sendSeed(seedOperationId, active.consumerId, signal);
+      const sent = await queue.sendSeed(seedOperationId, active.consumerId, signal, expiresAt);
       if (sent.accepted !== true) throw refusal("EXERCISE_UNCONFIRMED");
     } catch (error) {
       if (error?.code === "QUEUE_STAGING_PROVIDER_SEED_REFUSED") seedDisposition = "refused";
@@ -181,12 +183,8 @@ export async function runQueueStaging({
   try {
     if (!publicationRecorded) throw refusal("RECOVERY_REQUIRED");
     await record("active", active);
-    try {
-      session = await worker.startTail(active);
-    } catch {
-      tailUnconfirmed = true;
-      throw refusal("EXERCISE_UNCONFIRMED");
-    }
+    tailUnconfirmed = true;
+    session = await worker.startTail(active);
     proof = await observeSeed({
       queue, worker, active, seedOperationId, session, observe, sendSeed,
       onClosed: () => { localTailClosed = true; },
@@ -194,10 +192,10 @@ export async function runQueueStaging({
   } catch {
     // Any admitted provider change is reconciled below, even when the seed or trace failed.
   } finally {
-    if (session) {
+    if (tailUnconfirmed) {
       try {
-        const tail = await worker.closeTail(session.id);
-        tailUnconfirmed = !localTailClosed || tail.tailClosed !== true;
+        const tail = await worker.closeTail(session?.id);
+        tailUnconfirmed = (session !== undefined && !localTailClosed) || tail.tailClosed !== true;
       } catch {
         tailUnconfirmed = true;
       }

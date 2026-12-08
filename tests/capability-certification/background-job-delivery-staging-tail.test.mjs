@@ -6,7 +6,7 @@ import { readQueueStagingTailEvent, withQueueStagingTail } from "../../scripts/b
 
 const workerName = "stateful-validation-staging";
 const queueName = "stateful-validation-jobs-staging";
-const startedAt = 1_800_000_000_000;
+const startedAt = Date.now();
 const window = { workerName, queueName, startedAt, expiresAt: startedAt + 300_000 };
 
 const observation = (job, disposition, attempt = 1, mark = "a") => ({
@@ -99,10 +99,28 @@ test("refuses unencrypted or credential-bearing tail URLs before connecting", as
   for (const sessionUrl of [
     "https://tail.example.invalid/session", "wss://user:secret@tail.example.invalid/session",
   ]) {
+    let connectionCount = 0;
     await assert.rejects(withQueueStagingTail({
-      sessionUrl, window, connect: () => assert.fail("unexpected connection"),
+      sessionUrl, window, connect: () => { connectionCount++; throw new Error("unexpected connection"); },
     }, () => assert.fail("unexpected call")), refusal);
+    assert.equal(connectionCount, 0);
   }
+});
+
+test("refuses the exercise after the absolute deadline even if the abort timer has not fired", async (context) => {
+  const socket = new FixtureTail();
+  let wallTime = startedAt;
+  let exerciseCount = 0;
+  context.mock.method(Date, "now", () => wallTime);
+  await assert.rejects(withQueueStagingTail({
+    sessionUrl: "wss://tail.example.invalid/session", window,
+    connect() {
+      queueMicrotask(() => { wallTime = window.expiresAt; socket.open(); });
+      return socket;
+    },
+  }, () => { exerciseCount++; }), refusal);
+  assert.equal(exerciseCount, 0);
+  assert.equal(socket.closed, true);
 });
 
 test("closes a failed or wrong-protocol handshake before running the caller", async () => {
@@ -158,11 +176,17 @@ test("waits for an in-flight caller to settle after an invalid frame before endi
     entered.resolve();
     await callerSettled.promise;
   });
-  const expectedRejection = assert.rejects(run, refusal);
-  await entered.promise;
-  assert.equal(socket.closed, false);
-  callerSettled.resolve();
-  await expectedRejection;
+  try {
+    const enteredBeforeExit = await Promise.race([
+      entered.promise.then(() => true),
+      run.then(() => false, () => false),
+    ]);
+    assert.equal(enteredBeforeExit, true, "exercise completed before entering the caller");
+    assert.equal(socket.closed, false);
+  } finally {
+    callerSettled.resolve();
+    await assert.rejects(run, refusal);
+  }
   assert.equal(socket.closed, true);
 });
 
@@ -175,9 +199,13 @@ test("waits for the local socket close event before reporting the observation", 
     sessionUrl: "wss://tail.example.invalid/session", window,
     connect() { queueMicrotask(() => socket.open()); return socket; },
   }, () => "synthetic observation").then((result) => { completed = true; return result; });
-  await requested.promise;
-  await setImmediate();
+  const closeRequestedBeforeExit = await Promise.race([
+    requested.promise.then(() => true),
+    run.then(() => false, () => false),
+  ]);
+  assert.equal(closeRequestedBeforeExit, true, "observation completed before requesting socket closure");
   try {
+    await setImmediate();
     assert.equal(completed, false);
   } finally {
     socket.dispatchEvent(new Event("close"));

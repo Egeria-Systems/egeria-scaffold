@@ -285,16 +285,18 @@ export function createQueueStagingWorker(input) {
       const { result } = await request(tailsUrl, "TAIL_START_UNCONFIRMED", { method: "POST", body: { filters: [] } });
       try {
         const expiresAt = tailExpiration(result);
-        const observedAt = now();
-        if (!Number.isSafeInteger(observedAt) || !Number.isFinite(expiresAt) || expiresAt <= observedAt) throw new Error();
+        if (!Number.isFinite(expiresAt)) throw new Error();
+        // Retain the provider-confirmed session for guarded cleanup if the clock fails.
         knownTail = { id: result.id, worker: confirmedWorker };
+        const observedAt = now();
+        if (!Number.isSafeInteger(observedAt) || expiresAt <= observedAt) throw new Error();
         return { id: result.id, url: result.url, expires_at: result.expires_at };
       } catch {
         throw workerError("TAIL_START_UNCONFIRMED");
       }
     },
 
-    async closeTail(id) {
+    async closeTail(id = knownTail?.id) {
       if (tailCloseAttempted) throw workerError("TAIL_CLOSE_ALREADY_ATTEMPTED");
       if (!knownTail || id !== knownTail.id) throw workerError("TAIL_CLOSE_REFUSED");
       tailCloseAttempted = true;

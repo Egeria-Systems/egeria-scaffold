@@ -41,6 +41,7 @@ function harness() {
   const observationSignal = new AbortController().signal;
   let staged = false;
   let seeded = false;
+  let observationDeadline;
   const options = {
     seedOperationId, inspectionOwner: "queue-owner",
     queue: {
@@ -50,10 +51,12 @@ function harness() {
         return { primaryObservedCount: 0, deadLetterObservedCount: seeded ? 1 : 0 };
       },
       async readDeployedTopology() { steps.push("current consumer"); return { primary: { consumer: { id: consumerId } } }; },
-      async sendSeed(id, consumer, signal) {
+      async sendSeed(id, consumer, signal, expiresAt) {
         assert.equal(id, seedOperationId);
         assert.equal(consumer, consumerId);
         assert.ok(signal instanceof AbortSignal);
+        assert.equal(expiresAt, observationDeadline);
+        assert.ok(Number.isSafeInteger(expiresAt) && Date.now() < expiresAt);
         steps.push("one seed");
         seeded = true;
         return { accepted: true };
@@ -91,6 +94,7 @@ function harness() {
     async deployInert() { steps.push("deploy inert"); return parkedVersionId; },
     async observe(input, callback) {
       assert.equal(input.sessionUrl, session.url);
+      observationDeadline = input.window.expiresAt;
       steps.push("observe");
       try {
         return await callback({ readObservations: () => observations, signal: observationSignal });
@@ -241,6 +245,23 @@ test("detaches the confirmed consumer and parks the Worker even when tail closur
   assert.equal(receipts.proof, undefined);
 });
 
+test("attempts guarded provider cleanup when Tail start fails before opening a local socket", async () => {
+  const { options, steps, receipts } = harness();
+  options.worker.startTail = async () => { throw new Error("Tail clock could not be verified"); };
+  options.worker.closeTail = async (id) => {
+    assert.equal(id, undefined);
+    steps.push("close identified tail");
+    return { tailClosed: true };
+  };
+  await assert.rejects(runQueueStaging(options), { code: "QUEUE_STAGING_EXERCISE_UNCONFIRMED" });
+  assert.ok(steps.includes("close identified tail"));
+  assert.equal(steps.includes("observe"), false);
+  assert.equal(steps.includes("one seed"), false);
+  assert.equal(receipts.isolation.tailUnconfirmed, false);
+  assert.deepEqual(receipts.closure.parked, parked);
+  assert.equal(receipts.proof, undefined);
+});
+
 test("a provider Tail DELETE acknowledgement cannot cover an unconfirmed local socket close", async () => {
   const { options, steps, receipts } = harness();
   options.observe = async () => { throw new Error("local closing handshake failed"); };
@@ -250,6 +271,21 @@ test("a provider Tail DELETE acknowledgement cannot cover an unconfirmed local s
   assert.equal(steps.includes("one seed"), false);
   assert.equal(receipts.isolation.tailUnconfirmed, true);
   assert.equal(receipts.closure, undefined);
+});
+
+test("never enters the Queue sender if writing the seed receipt crosses the observation deadline", async (context) => {
+  const { options, steps, receipts } = harness();
+  let wallTime = Date.now();
+  context.mock.method(Date, "now", () => wallTime);
+  const record = options.record;
+  options.record = async (name, value) => {
+    if (name === "seed-attempt") wallTime += 300_000;
+    await record(name, value);
+  };
+  await assert.rejects(runQueueStaging(options), { code: "QUEUE_STAGING_EXERCISE_UNCONFIRMED" });
+  assert.equal(steps.includes("one seed"), false);
+  assert.equal(receipts.isolation.seedDisposition, "not-attempted");
+  assert.equal(receipts.proof, undefined);
 });
 
 test("withholds proof when an otherwise exact observed dead letter arrives at the deadline", async (context) => {

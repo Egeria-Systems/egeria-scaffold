@@ -12,6 +12,7 @@ const deadLetterName = "stateful-validation-jobs-staging-dead";
 const token = "synthetic-queue-token";
 const seedOperationId = "00000000-0000-4000-8000-000000000121";
 const observing = new AbortController().signal;
+const seedDeadline = Date.now() + 60_000;
 const seed = {
   version: 1, environment: "staging", operationId: seedOperationId,
   jobType: "native-queue-staging-parent", jobVersion: 1, payload: { probe: "native-queue-staging" },
@@ -34,16 +35,16 @@ function queues(deployed = false) {
   const result = {
     producers,
     producers_total_count: producers.length,
-    settings: { message_retention_period: 86400, delivery_delay: 0, delivery_paused: false },
   };
+  const settings = { message_retention_period: 86400, delivery_delay: 0, delivery_paused: false };
   const consumers = deployed ? [{
     consumer_id: consumerId, script_name: approvedWorker, type: "worker", queue_name: primaryName,
     dead_letter_queue: deadLetterName,
     settings: { batch_size: 10, max_wait_time_ms: 5000, max_retries: 3, retry_delay: 5 },
   }] : [];
   return [
-    { ...result, queue_id: deadLetterQueueId, queue_name: deadLetterName, consumers: [], consumers_total_count: 0 },
-    { ...result, queue_id: primaryQueueId, queue_name: primaryName, consumers, consumers_total_count: consumers.length },
+    { ...result, settings: { ...settings }, queue_id: deadLetterQueueId, queue_name: deadLetterName, consumers: [], consumers_total_count: 0 },
+    { ...result, settings: { ...settings }, queue_id: primaryQueueId, queue_name: primaryName, consumers, consumers_total_count: consumers.length },
   ];
 }
 
@@ -108,6 +109,7 @@ test("refuses missing pause and delay evidence for either inactive Queue before 
     for (const field of ["delivery_delay", "delivery_paused"]) {
       const pair = queues();
       delete pair[position].settings[field];
+      assert.equal(Object.hasOwn(pair[1 - position].settings, field), true);
       const { provider, calls } = mockProvider(pair.map(ok));
 
       await assert.rejects(provider.readInactiveTopology(), error("TOPOLOGY_UNCONFIRMED"));
@@ -212,8 +214,8 @@ test("refuses an unsupported peek or ambiguous dead-letter candidate instead of 
 
 test("sends one exact JSON seed after a fresh deployed check of the approved primary consumer", async () => {
   const { provider, calls } = mockProvider([...queues(true).map(ok), ok({ metadata: { privateCanary } })]);
-  assert.deepEqual(await provider.sendSeed(seedOperationId, consumerId, observing), { accepted: true });
-  await assert.rejects(provider.sendSeed(seedOperationId, consumerId, observing), error("SEED_ALREADY_ATTEMPTED"));
+  assert.deepEqual(await provider.sendSeed(seedOperationId, consumerId, observing, seedDeadline), { accepted: true });
+  await assert.rejects(provider.sendSeed(seedOperationId, consumerId, observing, seedDeadline), error("SEED_ALREADY_ATTEMPTED"));
   assert.deepEqual(routes(calls), [
     ["GET", deadLetterUrl], ["GET", primaryUrl], ["POST", `${primaryUrl}/messages`],
   ]);
@@ -228,7 +230,22 @@ test("refuses the one seed when the Tail closes during the final topology read",
     () => { tail.abort(); return ok(primary); },
     ok({ metadata: {} }),
   ]);
-  await assert.rejects(provider.sendSeed(seedOperationId, consumerId, tail.signal), error("SEED_REFUSED"));
+  await assert.rejects(provider.sendSeed(seedOperationId, consumerId, tail.signal, seedDeadline), error("SEED_REFUSED"));
+  assert.deepEqual(routes(calls), [["GET", deadLetterUrl], ["GET", primaryUrl]]);
+});
+
+test("refuses a seed when the absolute deadline passes during the topology read before the abort timer fires", async (context) => {
+  const [deadLetter, primary] = queues(true);
+  let wallTime = Date.now();
+  const expiresAt = wallTime + 500;
+  context.mock.method(Date, "now", () => wallTime);
+  const { provider, calls } = mockProvider([
+    ok(deadLetter),
+    () => { wallTime = expiresAt; return ok(primary); },
+    ok({ metadata: {} }),
+  ]);
+  await assert.rejects(provider.sendSeed(seedOperationId, consumerId, observing, expiresAt), error("SEED_REFUSED"));
+  assert.equal(observing.aborted, false);
   assert.deepEqual(routes(calls), [["GET", deadLetterUrl], ["GET", primaryUrl]]);
 });
 
@@ -238,8 +255,8 @@ test("keeps a seed unconfirmed when observation aborts after the POST starts", a
     ...queues(true).map(ok),
     () => { tail.abort(); return ok({ metadata: {} }); },
   ]);
-  await assert.rejects(provider.sendSeed(seedOperationId, consumerId, tail.signal), error("SEED_UNCONFIRMED"));
-  await assert.rejects(provider.sendSeed(seedOperationId, consumerId, observing), error("SEED_ALREADY_ATTEMPTED"));
+  await assert.rejects(provider.sendSeed(seedOperationId, consumerId, tail.signal, seedDeadline), error("SEED_UNCONFIRMED"));
+  await assert.rejects(provider.sendSeed(seedOperationId, consumerId, observing, seedDeadline), error("SEED_ALREADY_ATTEMPTED"));
   assert.deepEqual(routes(calls), [
     ["GET", deadLetterUrl], ["GET", primaryUrl], ["POST", `${primaryUrl}/messages`],
   ]);
@@ -254,14 +271,14 @@ test("burns the seed before network, refuses a concurrent attempt and never retr
     () => pendingPreflight, ok(primary), () => { throw new Error(privateCanary); },
     ok(deadLetter), ok(primary), json({ success: true }),
   ]);
-  const first = provider.sendSeed(seedOperationId, consumerId, observing);
+  const first = provider.sendSeed(seedOperationId, consumerId, observing, seedDeadline);
   await assert.rejects(provider.removePrimaryConsumer(consumerId), error("CONSUMER_REFUSED"));
-  await assert.rejects(provider.sendSeed(seedOperationId, consumerId, observing), error("SEED_ALREADY_ATTEMPTED"));
+  await assert.rejects(provider.sendSeed(seedOperationId, consumerId, observing, seedDeadline), error("SEED_ALREADY_ATTEMPTED"));
   assert.deepEqual(routes(calls), [["GET", deadLetterUrl]]);
   releasePreflight(ok(deadLetter));
   await assert.rejects(first, error("SEED_UNCONFIRMED"));
   assert.deepEqual(await provider.removePrimaryConsumer(consumerId), { removalAccepted: true });
-  await assert.rejects(provider.sendSeed(seedOperationId, consumerId, observing), error("SEED_ALREADY_ATTEMPTED"));
+  await assert.rejects(provider.sendSeed(seedOperationId, consumerId, observing, seedDeadline), error("SEED_ALREADY_ATTEMPTED"));
   assert.deepEqual(routes(calls), [
     ["GET", deadLetterUrl], ["GET", primaryUrl], ["POST", `${primaryUrl}/messages`],
     ["GET", deadLetterUrl], ["GET", primaryUrl], ["DELETE", `${primaryUrl}/consumers/${consumerId}`],
@@ -271,7 +288,7 @@ test("burns the seed before network, refuses a concurrent attempt and never retr
 test("refuses seed or cleanup writes when fresh topology differs from the approved primary consumer", async () => {
   const replacementConsumerId = "5".repeat(32);
   const configured = mockProvider([...queues(true).map(ok), ...queues(true).map(ok)]);
-  await assert.rejects(configured.provider.sendSeed(seedOperationId, replacementConsumerId, observing), error("SEED_REFUSED"));
+  await assert.rejects(configured.provider.sendSeed(seedOperationId, replacementConsumerId, observing, seedDeadline), error("SEED_REFUSED"));
   await assert.rejects(configured.provider.removePrimaryConsumer(replacementConsumerId), error("CONSUMER_REFUSED"));
   assert.deepEqual(routes(configured.calls), [
     ["GET", deadLetterUrl], ["GET", primaryUrl], ["GET", deadLetterUrl], ["GET", primaryUrl],
@@ -282,7 +299,7 @@ test("performs one exact consumer DELETE after fresh topology and reports only p
   const { provider, calls } = mockProvider([...queues(true).map(ok), json({ success: true, messages: [privateCanary] })]);
   assert.deepEqual(await provider.removePrimaryConsumer(consumerId), { removalAccepted: true });
   await assert.rejects(provider.removePrimaryConsumer(consumerId), error("CONSUMER_REMOVAL_ALREADY_ATTEMPTED"));
-  await assert.rejects(provider.sendSeed(seedOperationId, consumerId, observing), error("SEED_REFUSED"));
+  await assert.rejects(provider.sendSeed(seedOperationId, consumerId, observing, seedDeadline), error("SEED_REFUSED"));
   assert.deepEqual(routes(calls), [
     ["GET", deadLetterUrl], ["GET", primaryUrl], ["DELETE", `${primaryUrl}/consumers/${consumerId}`],
   ]);

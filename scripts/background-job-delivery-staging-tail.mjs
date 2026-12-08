@@ -114,7 +114,8 @@ async function closeSocket(socket) {
 export async function withQueueStagingTail({
   sessionUrl, window, onClosed = () => {}, connect = (url, protocol) => new WebSocket(url, protocol),
 }, exercise) {
-  const duration = observationDuration(window);
+  const duration = Math.min(observationDuration(window), window.expiresAt - Date.now());
+  if (duration <= 0) throw invalidTail();
   const protocol = tailProtocol;
   let socket;
   try {
@@ -168,11 +169,13 @@ export async function withQueueStagingTail({
     await Promise.race([failed.promise, opened.promise]);
     clearTimeout(handshakeDeadline);
     controller.signal.throwIfAborted();
+    if (Date.now() >= window.expiresAt) throw invalidTail();
     const result = await exercise({
       readObservations: () => structuredClone(observations),
       signal: controller.signal,
     });
     controller.signal.throwIfAborted();
+    if (Date.now() >= window.expiresAt) throw invalidTail();
     return result;
   } finally {
     controller.abort();

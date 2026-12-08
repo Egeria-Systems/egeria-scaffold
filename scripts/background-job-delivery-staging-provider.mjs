@@ -165,10 +165,11 @@ export function createQueueStagingProvider(input) {
       }
     },
 
-    async sendSeed(seedOperationId, expectedConsumerId, signal) {
+    async sendSeed(seedOperationId, expectedConsumerId, signal, expiresAt) {
       if (seedState !== "unattempted") throw providerError("SEED_ALREADY_ATTEMPTED");
       if (consumerRemovalAttempted || !isResourceId(expectedConsumerId) ||
-          !(signal instanceof AbortSignal) || signal.aborted) throw providerError("SEED_REFUSED");
+          !(signal instanceof AbortSignal) || signal.aborted ||
+          !Number.isSafeInteger(expiresAt) || Date.now() >= expiresAt) throw providerError("SEED_REFUSED");
 
       let seed;
       try {
@@ -180,7 +181,7 @@ export function createQueueStagingProvider(input) {
       seedState = "in-flight";
       try {
         await requireCurrentConsumer(expectedConsumerId, "SEED_REFUSED", signal);
-        if (signal.aborted) throw providerError("SEED_REFUSED");
+        if (signal.aborted || Date.now() >= expiresAt) throw providerError("SEED_REFUSED");
         await request(`${primaryUrl}/messages`, "POST", "SEED_UNCONFIRMED", { body: seed, content_type: "json" }, signal);
         return { accepted: true };
       } finally {

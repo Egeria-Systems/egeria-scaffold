@@ -319,7 +319,6 @@ test("retains an unconfirmed Tail start without retrying or deleting by a guesse
     { ...tail, url: "wss://someone:private@tail.invalid/socket" },
     { ...tail, url: "wss://tail.invalid:8443/socket" },
     { ...tail, url: "wss://tail.invalid/socket#credential" },
-    { ...tail, expires_at: "2026-12-07T19:55:00.000Z" },
     { ...tail, expires_at: "2026-02-30T19:55:00Z" },
     { ...tail, expires_at: "2026-02-30T19:55:00+01:00" },
     { ...tail, expires_at: "2026-12-07T20:05:00+24:00" },
@@ -329,6 +328,7 @@ test("retains an unconfirmed Tail start without retrying or deleting by a guesse
     const { worker, calls } = setup(replies);
     await assert.rejects(worker.startTail(expectedWorker), error("TAIL_START_UNCONFIRMED"));
     await assert.rejects(worker.startTail(expectedWorker), error("TAIL_START_ALREADY_ATTEMPTED"));
+    await assert.rejects(worker.closeTail(), error("TAIL_CLOSE_REFUSED"));
     await assert.rejects(worker.closeTail(tailId), error("TAIL_CLOSE_REFUSED"));
     assert.deepEqual(methods(calls).filter((method) => method !== "GET"), ["POST"]);
   }
@@ -456,13 +456,19 @@ test("refuses Tail deletion if the Worker changed after the known Tail was creat
   assert.deepEqual(methods(calls).filter((method) => method !== "GET"), ["POST"]);
 });
 
-test("redacts a clock failure after a Tail response and preserves uncertainty", async () => {
-  const replies = readbacks();
-  replies.set("tails", [ok(tail)]);
-  const { worker, calls } = setup(replies, { now: () => { throw new Error(privateCanary); } });
-  await assert.rejects(worker.startTail(expectedWorker), error("TAIL_START_UNCONFIRMED"));
-  await assert.rejects(worker.closeTail(tailId), error("TAIL_CLOSE_REFUSED"));
-  assert.deepEqual(methods(calls).filter((method) => method !== "GET"), ["POST"]);
+test("redacts clock failures but permits cleanup of the positively identified Tail session", async () => {
+  for (const readClock of [() => { throw new Error(privateCanary); }, () => NaN, () => Date.parse(tail.expires_at) + 1]) {
+    const replies = readbacks();
+    for (const [key, next] of readbacks()) replies.get(key).push(...next);
+    replies.set("tails", [ok(tail)]);
+    replies.set(`tails/${tailId}`, [ok(undefined)]);
+    const { worker, calls } = setup(replies, { now: readClock });
+    await assert.rejects(worker.startTail(expectedWorker), error("TAIL_START_UNCONFIRMED"));
+    await assert.rejects(worker.closeTail(otherTailId), error("TAIL_CLOSE_REFUSED"));
+    assert.deepEqual(await worker.closeTail(), { tailClosed: true });
+    assert.deepEqual(methods(calls).filter((method) => method !== "GET"), ["POST", "DELETE"]);
+    assert.equal(calls.at(-1).url, `${scriptUrl}/tails/${tailId}`);
+  }
 });
 
 test("refuses immutable Worker mismatches and unexpected incoming reference shapes", async () => {
