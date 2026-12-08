@@ -312,3 +312,144 @@ test("never retries or accepts ambiguous consumer removal", async () => {
   await assert.rejects(provider.removePrimaryConsumer(consumerId), error("CONSUMER_REMOVAL_ALREADY_ATTEMPTED"));
   assert.equal(calls.filter((call) => call.method === "DELETE").length, 1);
 });
+
+test("reports expected and absent inactive Queue fields without provider values", async () => {
+  const inactive = queues();
+  delete inactive[0].producers;
+  const configured = mockProvider(inactive.map(ok));
+  const accepted = await configured.provider.inspectInactiveTopology();
+  const expectedSettings = { shape: "known", retention: "expected", deliveryDelay: "expected", deliveryPaused: "expected" };
+  const expectedFields = {
+    result: "object", id: "expected", name: "expected", producerCount: "expected", consumerCount: "expected",
+    producers: "expected", consumers: "expected", settings: expectedSettings,
+  };
+  assert.deepEqual(accepted, {
+    schemaVersion: 1,
+    matchesInactiveTopology: true,
+    deadLetter: { outcome: "received", status: 200, fields: { ...expectedFields, producers: "absent" } },
+    primary: { outcome: "received", status: 200, fields: expectedFields },
+  });
+  assert.deepEqual(routes(configured.calls), [["GET", deadLetterUrl], ["GET", primaryUrl]]);
+  assert.ok(configured.calls.every(call => call.redirect === "error" && call.body === undefined));
+
+  const different = queues();
+  different[0].settings = { delivery_delay: 7, delivery_paused: null, [privateCanary]: privateCanary };
+  different[0].queue_id = privateCanary;
+  different[0].producers = [{ script: privateCanary }];
+  delete different[0].consumers_total_count;
+  different[1].queue_name = privateCanary;
+  different[1].consumers = privateCanary;
+  const refused = mockProvider(different.map(ok));
+  const observed = await refused.provider.inspectInactiveTopology();
+  assert.equal(observed.matchesInactiveTopology, false);
+  assert.deepEqual(observed.deadLetter.fields, {
+    ...expectedFields, id: "different", producers: "different", consumerCount: "absent",
+    settings: { shape: "extra-fields", retention: "absent", deliveryDelay: "different", deliveryPaused: "different" },
+  });
+  assert.deepEqual(observed.primary.fields, { ...expectedFields, name: "different", consumers: "different" });
+  assert.ok(!JSON.stringify(observed).includes(privateCanary));
+  assert.deepEqual(routes(refused.calls), [["GET", deadLetterUrl], ["GET", primaryUrl]]);
+  await assert.rejects(mockProvider(different.map(ok)).provider.readInactiveTopology(), error("TOPOLOGY_UNCONFIRMED"));
+});
+
+test("distinguishes blocked Queue reads and never attempts the second lane after a failed first request", async () => {
+  const cases = [
+    [() => { throw new Error(privateCanary); }, { outcome: "transport-unconfirmed" }],
+    [() => json({ errors: [privateCanary] }, 403), { outcome: "response-refused", status: 403 }],
+    [() => new Response(privateCanary, { headers: { "Content-Type": "application/json" } }),
+      { outcome: "response-refused", status: 200 }],
+    [() => new Response(JSON.stringify({ token: privateCanary }), { headers: {
+      "Content-Type": "application/json", "Content-Length": "65537",
+    } }), { outcome: "response-refused", status: 200 }],
+    [() => json({ success: true, errors: [privateCanary], result: queues()[0] }), { outcome: "envelope-refused", status: 200 }],
+  ];
+  for (const [reply, deadLetter] of cases) {
+    const configured = mockProvider([reply]);
+    assert.deepEqual(await configured.provider.inspectInactiveTopology(), {
+      schemaVersion: 1, matchesInactiveTopology: false, deadLetter, primary: { outcome: "not-attempted" },
+    });
+    assert.deepEqual(routes(configured.calls), [["GET", deadLetterUrl]]);
+  }
+  const partial = mockProvider([ok(queues()[0]), json({ success: true })]);
+  const report = await partial.provider.inspectInactiveTopology();
+  assert.equal(report.matchesInactiveTopology, false);
+  assert.equal(report.deadLetter.outcome, "received");
+  assert.deepEqual(report.primary, { outcome: "received", status: 200, fields: { result: "absent" } });
+  assert.deepEqual(routes(partial.calls), [["GET", deadLetterUrl], ["GET", primaryUrl]]);
+});
+
+test("runs the protected Queue diagnostics shell without forwarding credentials or provider response data", async () => {
+  const { execFileSync, spawnSync } = await import("node:child_process");
+  const { readFileSync } = await import("node:fs");
+  const { createRequire } = await import("node:module");
+  const root = new URL("../../", import.meta.url);
+  const { parse } = createRequire(new URL("packages/builder-core/package.json", root))("yaml");
+  const workflow = parse(readFileSync(new URL(".github/workflows/background-job-delivery-topology.yml", root), "utf8"));
+  const onlyDispatch = { workflow_dispatch: { inputs: {
+    expected_revision: { description: "Exact reviewed main revision approved for Queue topology diagnosis", required: true, type: "string" },
+  } } };
+  assert.deepEqual(workflow.on, onlyDispatch);
+  assert.deepEqual(workflow.permissions, { contents: "read" });
+  assert.deepEqual(workflow.concurrency, { group: "stateful-validation", "cancel-in-progress": false, queue: "max" });
+  assert.deepEqual(Object.keys(workflow.jobs), ["inspect-topology"]);
+  const job = workflow.jobs["inspect-topology"];
+  assert.equal(job.if, "github.repository == 'Egeria-Systems/egeria-scaffold' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == '1'");
+  assert.deepEqual(job.environment, { name: "stateful-validation" });
+  const freshMain = job.steps.at(-2);
+  const diagnostic = job.steps.at(-1);
+  assert.equal(job.steps[0].with["persist-credentials"], false);
+  assert.equal(job.steps[1].with.install, false);
+  assert.equal(freshMain.env, undefined);
+  assert.doesNotMatch(JSON.stringify({ ...workflow, jobs: { "inspect-topology": { ...job, steps: job.steps.slice(0, -1) } } }), /secrets\./u);
+  assert.deepEqual(Object.keys(diagnostic.env).sort(), ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN",
+    "QUEUE_STAGING_DEAD_LETTER_ID", "QUEUE_STAGING_PRIMARY_ID"]);
+  assert.match(diagnostic.env.CLOUDFLARE_API_TOKEN, /secrets\.CLOUDFLARE_QUEUE_STAGING_API_TOKEN/u);
+  assert.equal(diagnostic.if, undefined);
+  assert.equal(job["continue-on-error"], undefined);
+  assert.equal(diagnostic["continue-on-error"], undefined);
+
+  const revision = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+  const env = { PATH: process.env.PATH, GITHUB_REF: "refs/heads/main", GITHUB_SHA: revision,
+    EXPECTED_REVISION: "0".repeat(40) };
+  const stale = spawnSync("bash", ["-e", "-o", "pipefail", "-c", freshMain.run], { cwd: root, env, encoding: "utf8" });
+  assert.equal(stale.error, undefined);
+  assert.equal(stale.status, 1);
+  assert.match(stale.stderr, /Approved revision admission failed/u);
+
+  const runWithRemoteMain = remoteRevision => spawnSync("bash", ["-e", "-o", "pipefail", "-c", `
+    git() {
+      [[ "$*" = "ls-remote --exit-code origin refs/heads/main" ]] || return 41
+      printf '%s\\trefs/heads/main\\n' "$QUEUE_DIAGNOSTIC_TEST_REMOTE_MAIN"
+    }
+    ${freshMain.run}
+  `], { cwd: root, encoding: "utf8", env: {
+    ...env, EXPECTED_REVISION: revision, QUEUE_DIAGNOSTIC_TEST_REMOTE_MAIN: remoteRevision,
+  } });
+  const matchingMain = runWithRemoteMain(revision);
+  assert.equal(matchingMain.error, undefined);
+  assert.equal(matchingMain.status, 0, matchingMain.stderr);
+  const changedMain = runWithRemoteMain("0".repeat(40));
+  assert.equal(changedMain.error, undefined);
+  assert.equal(changedMain.status, 1, "the workflow must refuse main changing after checkout admission");
+
+  const read = `globalThis.fetch = async (url, options) => {
+    if (url !== ${JSON.stringify(deadLetterUrl)} || options.method !== "GET" || options.redirect !== "error") {
+      throw new Error("unexpected transport");
+    }
+    return Response.json({ secret: ${JSON.stringify(privateCanary)} }, { status: 403 });
+  };`;
+  const observed = spawnSync("bash", ["-e", "-o", "pipefail", "-c", diagnostic.run], {
+    cwd: root, encoding: "utf8", env: {
+      PATH: process.env.PATH, CLOUDFLARE_ACCOUNT_ID: accountId, CLOUDFLARE_API_TOKEN: token,
+      QUEUE_STAGING_PRIMARY_ID: primaryQueueId, QUEUE_STAGING_DEAD_LETTER_ID: deadLetterQueueId,
+      NODE_OPTIONS: "--import=data:text/javascript," + encodeURIComponent(read),
+    },
+  });
+  assert.equal(observed.error, undefined);
+  assert.equal(observed.status, 0, observed.stderr);
+  assert.equal(observed.stderr, "");
+  assert.deepEqual(JSON.parse(observed.stdout), {
+    schemaVersion: 1, matchesInactiveTopology: false,
+    deadLetter: { outcome: "response-refused", status: 403 }, primary: { outcome: "not-attempted" },
+  });
+});
