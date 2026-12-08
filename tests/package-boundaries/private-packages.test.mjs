@@ -745,6 +745,8 @@ process.exitCode = await runCli(process.argv.slice(2), {
       "transactional-email-resend/application-environments/apps/web/tests/unit/server-transactional-email.test.ts",
       "transactional-email-resend/application-environments/apps/web/tests/unit/transactional-email-events.test.ts",
       "transactional-email-resend/application-environments/docs/transactional-email.md",
+      "transactional-email-resend/application-environments/resend-transport/apps/web/src/infrastructure/resend/transactional-email-sender.ts",
+      "transactional-email-resend/application-environments/resend-transport/apps/web/tests/unit/resend-transactional-email-sender.test.ts",
       "transactional-email-resend/apps/web/src/application/transactional-email-sender.ts",
       "transactional-email-resend/apps/web/src/composition/server-transactional-email.ts",
       "transactional-email-resend/apps/web/src/infrastructure/cloudflare/transactional-email-configuration.ts",

@@ -7162,6 +7162,43 @@ test("environment observability preserves shared bytes across finite installed c
   }
 });
 
+test("fresh transactional email uses no-follow Workers transport and preserves complete installed versions", async () => {
+  const core = await import("../dist/index.js");
+  const { createCapabilityChangeRenderingContext, createVerifiedProjectSnapshot } =
+    await import("../dist/catalog/verified-package-versions.js");
+  const adapter = "apps/web/src/infrastructure/resend/transactional-email-sender.ts";
+  const unit = "apps/web/tests/unit/resend-transactional-email-sender.test.ts";
+  const paths = [adapter, unit];
+  const priorBytes = await Promise.all(paths.map((path) => readFile(
+    new URL(`../templates/transactional-email-resend/application-environments/${path}`, import.meta.url), "utf8",
+  )));
+  for (const profile of ["portfolio", "site", "app"]) {
+    const request = {
+      profile, projectName: "resend-contract", displayName: "Resend Contract",
+      packageVersions: core.verifiedCapabilityPackageVersions, transactionalEmailResend: true,
+    };
+    const fresh = assertSuccess(await core.renderSkeleton(request));
+    assert.match(indexFiles(fresh.files).get(adapter), /redirect: "manual"/u);
+    const freshState = renderingState(core, fresh);
+    const freshContext = assertSuccess(createVerifiedProjectSnapshot(fresh.project, freshState)).renderingContext;
+    assert.equal(freshContext.retainResendTransport, undefined);
+
+    const retained = assertSuccess(await core.renderSkeleton(request, { ...freshContext, retainResendTransport: true }));
+    const retainedState = renderingState(core, retained);
+    const installed = assertSuccess(createVerifiedProjectSnapshot(retained.project, retainedState)).renderingContext;
+    assert.equal(installed.retainResendTransport, true);
+    const resumed = createCapabilityChangeRenderingContext(installed, {
+      applicationPersistence: false, retainAppFoundation: profile === "app", preserveInstalledAnalyticsConsent: false,
+    });
+    const resumedFiles = indexFiles(assertSuccess(await core.renderSkeleton(request, resumed)).files);
+    assert.deepEqual(paths.map((path) => resumedFiles.get(path)), priorBytes);
+
+    const freshUnit = freshState.managedSurfaces.find(({ path }) => path === unit);
+    const changed = retainedState.managedSurfaces.map((surface) => surface.path === unit ? freshUnit : surface);
+    assert.equal(createVerifiedProjectSnapshot(retained.project, { ...retainedState, managedSurfaces: changed }).ok, false);
+  }
+});
+
 test("environment observability rejects partial runtime provider input before dispatch", async (testContext) => {
   const rendered = assertSuccess(await renderApplicationEnvironment("portfolio"));
   setEnvironmentInput(testContext, "NEXT_PUBLIC_APPLICATION_ENVIRONMENT", "staging");
