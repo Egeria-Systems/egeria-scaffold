@@ -8,8 +8,20 @@ on:
         required: true
         type: string
       authority_sha256:
-        description: Digest of the approved isolated Worker baseline authority
+        description: Digest of the approved bootstrap or published readback authority
         required: true
+        type: string
+      retained_authority_sha256:
+        description: Authority of the retained published baseline for readback
+        required: false
+        type: string
+      retained_worker_sha256:
+        description: Worker fingerprint from the retained baseline receipt
+        required: false
+        type: string
+      retained_version_sha256:
+        description: Version fingerprint from the retained baseline receipt
+        required: false
         type: string
 
 permissions:
@@ -47,9 +59,12 @@ jobs:
       - name: Verify the checked out revision
         run: node scripts/verify-approved-revision.mjs
 
-      - name: Create the closed Worker and activate its inert version
+      - name: Establish or inspect the inert Worker baseline
         env:
           D1_BASELINE_AUTHORITY_SHA256: ${{ inputs.authority_sha256 }}
+          D1_RETAINED_AUTHORITY_SHA256: ${{ inputs.retained_authority_sha256 }}
+          D1_RETAINED_WORKER_SHA256: ${{ inputs.retained_worker_sha256 }}
+          D1_RETAINED_VERSION_SHA256: ${{ inputs.retained_version_sha256 }}
           D1_STAGING_ACCOUNT_ID: ${{ secrets.D1_STAGING_ACCOUNT_ID }}
           D1_STAGING_ORIGIN: ${{ secrets.D1_STAGING_ORIGIN }}
           D1_WORKER_TOKEN: ${{ secrets.D1_WORKER_TOKEN }}

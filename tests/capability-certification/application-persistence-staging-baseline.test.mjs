@@ -57,8 +57,10 @@ test("the baseline workflow binds only the named D1 job and runs the scoped CLI 
   const parsed = parse(workflowSource);
   assert.deepEqual(Object.keys(parsed.on), ["workflow_dispatch"]);
   const inputs = parsed.on.workflow_dispatch.inputs;
-  assert.deepEqual(Object.keys(inputs), ["expected_revision", "authority_sha256"]);
-  assert(Object.values(inputs).every(value => value.required === true && value.type === "string"));
+  assert.deepEqual(Object.keys(inputs), ["expected_revision", "authority_sha256", "retained_authority_sha256",
+    "retained_worker_sha256", "retained_version_sha256"]);
+  assert(Object.entries(inputs).every(([name, value]) => value.type === "string" &&
+    value.required === !name.startsWith("retained_")));
   assert.deepEqual(parsed.permissions, { contents: "read" });
   assert.deepEqual(parsed.concurrency, { group: workerName, "cancel-in-progress": false, queue: "max" });
   assert.deepEqual(Object.keys(parsed.jobs), ["bootstrap"]);
@@ -71,7 +73,8 @@ test("the baseline workflow binds only the named D1 job and runs the scoped CLI 
   const effect = job.steps.findIndex(step => step.run === command);
   assert(admission >= 0 && effect > admission);
   assert.deepEqual(Object.keys(job.steps[effect].env).sort(), [
-    "D1_BASELINE_AUTHORITY_SHA256", "D1_STAGING_ACCOUNT_ID", "D1_STAGING_ORIGIN", "D1_WORKER_TOKEN",
+    "D1_BASELINE_AUTHORITY_SHA256", "D1_RETAINED_AUTHORITY_SHA256", "D1_RETAINED_VERSION_SHA256",
+    "D1_RETAINED_WORKER_SHA256", "D1_STAGING_ACCOUNT_ID", "D1_STAGING_ORIGIN", "D1_WORKER_TOKEN",
   ]);
   assert.deepEqual([...workflowSource.matchAll(/\$\{\{\s*secrets\.(\w+)/gu)].map(match => match[1]), [
     "D1_STAGING_ACCOUNT_ID", "D1_STAGING_ORIGIN", "D1_WORKER_TOKEN",
@@ -86,8 +89,9 @@ function simulatedProvider(options = {}) {
   const posts = [];
   const receipts = [];
   let mainChecks = 0;
-  let metadataCreated = false;
-  let activated = false;
+  let deploymentReads = 0;
+  let metadataCreated = options.parked === true;
+  let activated = options.parked === true;
   const metadataBody = (result, info) => body(result, info, options.metadataErrors);
   const metadataPagination = count => {
     const info = pagination(count);
@@ -141,7 +145,7 @@ function simulatedProvider(options = {}) {
       assert.equal(method, "GET");
       if (path === "/workers/subdomain") return body({ subdomain: options.accountSubdomain ?? "isolated-test" }, undefined, options.accountErrors);
       if (path === inventory + listPage) {
-        const workers = options.inventory ?? (options.collision ? [{ id: workerId, name: workerName }] : []);
+        const workers = options.inventory ?? ((options.collision || options.parked) ? [{ id: workerId, name: workerName }] : []);
         const pageInfo = options.inventoryPageInfo ??
           (options.partialInventory ? { ...pagination(0), total_pages: 2 } : metadataPagination(workers.length));
         return metadataBody(workers, pageInfo);
@@ -156,11 +160,12 @@ function simulatedProvider(options = {}) {
         return metadataBody({ ...metadata(activated), ...(activated ? options.activeMetadata : options.preActivateMetadata) });
       }
       if (path === immutable + "/versions/" + versionId + "?include=modules") {
+        if (options.versionResponse) return options.versionResponse();
         return metadataBody({ ...version, ...(options.versionEvidence ?? {}) });
       }
       if (path === script + "/deployments" + listPage) {
-        return body({ deployments: [{ ...deployment, ...(options.deploymentEvidence ?? {}) }] }, pagination(1),
-          options.legacyDeploymentErrors);
+        const evidence = options.deploymentReadEvidence?.[deploymentReads++] ?? options.deploymentEvidence;
+        return body({ deployments: [{ ...deployment, ...(evidence ?? {}) }] }, pagination(1), options.legacyDeploymentErrors);
       }
       if (path === script + "/subdomain") return body({ ...closedFlags, ...(options.routeEvidence ?? {}) });
       if (path === script + "/secrets") return body(options.secrets ?? [], options.secretInfo);
@@ -449,18 +454,20 @@ test("the workflow command records intent and performs credential-free fresh-mai
     ].join("\n"));
     const parsed = parse(await readFile(workflow, "utf8"));
     const step = parsed.jobs.bootstrap.steps.find(candidate => candidate.env?.D1_WORKER_TOKEN);
-    assert.throws(() => execFileSync("/bin/bash", ["-ec", step.run], {
+    const runWorkflow = (runner, readback = {}) => execFileSync("/bin/bash", ["-ec", step.run], {
       cwd: fileURLToPath(new URL("../..", import.meta.url)),
       env: {
         PATH: [dir, dirname(process.execPath), process.env.PATH].join(":"),
-        NODE_OPTIONS: "--import=" + pathToFileURL(hook).href, RUNNER_TEMP: scratch,
+        NODE_OPTIONS: "--import=" + pathToFileURL(hook).href, RUNNER_TEMP: runner,
         GITHUB_REPOSITORY: "Egeria-Systems/egeria-scaffold", GITHUB_RUN_ATTEMPT: "1",
         GITHUB_REF: "refs/heads/main", GITHUB_SHA: revision, EXPECTED_REVISION: revision, GITHUB_RUN_ID: runId,
         D1_BASELINE_AUTHORITY_SHA256: authoritySha256, D1_STAGING_ACCOUNT_ID: accountId,
-        D1_STAGING_ORIGIN: origin, D1_WORKER_TOKEN: token,
+        D1_STAGING_ORIGIN: origin, D1_WORKER_TOKEN: token, ...readback,
       },
       encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
-    }), error => error.status === 1 && error.stderr.includes("D1_BASELINE_MAIN_REVISION_INVALID"));
+    });
+    assert.throws(() => runWorkflow(scratch),
+      error => error.status === 1 && error.stderr.includes("D1_BASELINE_MAIN_REVISION_INVALID"));
     assert.equal(await readFile(gitProbe, "utf8"), "checked\n");
     await assert.rejects(readFile(providerProbe), { code: "ENOENT" });
     const receipts = join(scratch, "d1-staging-baseline", "receipts");
@@ -468,7 +475,183 @@ test("the workflow command records intent and performs credential-free fresh-mai
     const refused = JSON.parse(await readFile(join(receipts, "metadata-refused.json"), "utf8"));
     assert.equal(intent.authoritySha256, authoritySha256);
     assert.equal(refused.providerWriteAttempted, false);
+
+    const retainedEnvironment = {
+      D1_RETAINED_AUTHORITY_SHA256: retained.retainedAuthority,
+      D1_RETAINED_WORKER_SHA256: retained.retainedWorker,
+      D1_RETAINED_VERSION_SHA256: retained.retainedVersion,
+    };
+    for (const [name, value] of Object.entries(retainedEnvironment)) {
+      const runner = join(scratch, "partial-" + name);
+      await mkdir(runner);
+      assert.throws(() => runWorkflow(runner, { [name]: value }), error =>
+        error.status === 1 && error.stdout === "" && error.stderr.includes("D1_BASELINE_PUBLISHED_AUTHORITY_INVALID"));
+      await assert.rejects(readFile(join(runner, "d1-staging-baseline", "receipts", "metadata-intent.json")), { code: "ENOENT" });
+    }
+
+    const completeRunner = join(scratch, "complete-readback");
+    await mkdir(completeRunner);
+    assert.throws(() => runWorkflow(completeRunner, {
+      ...retainedEnvironment, D1_BASELINE_AUTHORITY_SHA256: readbackInput().authoritySha256,
+    }), error => error.status === 1 && error.stderr.includes("D1_BASELINE_MAIN_REVISION_INVALID"));
+    await assert.rejects(readFile(join(completeRunner, "d1-staging-baseline", "receipts", "metadata-intent.json")), {
+      code: "ENOENT",
+    });
+    await assert.rejects(readFile(providerProbe), { code: "ENOENT" });
+
+    const omittedRunner = join(scratch, "omitted-readback");
+    await mkdir(omittedRunner);
+    assert.throws(() => runWorkflow(omittedRunner, { D1_BASELINE_AUTHORITY_SHA256: readbackInput().authoritySha256 }),
+      error => error.status === 1 && error.stdout === "" && error.stderr.includes("D1_BASELINE_AUTHORITY_INVALID"));
+    await assert.rejects(readFile(join(omittedRunner, "d1-staging-baseline", "receipts", "metadata-intent.json")), {
+      code: "ENOENT",
+    });
+    await assert.rejects(readFile(providerProbe), { code: "ENOENT" });
   } finally {
     await rm(scratch, { recursive: true });
   }
+});
+
+
+const retainedAuthority = "d".repeat(64);
+const retained = {
+  retainedAuthority, retainedWorker: hash(workerId), retainedVersion: hash(versionId),
+};
+const retainedTag = { annotations: { "workers/tag": "d1-baseline-" + retainedAuthority } };
+
+function readbackInput(overrides = {}) {
+  const evidence = { ...retained, ...overrides };
+  const authority = hash(JSON.stringify([2, "published-baseline-readback", revision, workerName,
+    accountId, workerName, origin, date, moduleSha256,
+    evidence.retainedAuthority, evidence.retainedWorker, evidence.retainedVersion]));
+  return { ...input, ...evidence, authoritySha256: authority };
+}
+
+
+test("published D1 readback verifies the previously authorized tag and exact inert Worker without writes", async () => {
+  const { inspectPublishedD1Baseline } = await import(owner);
+  const { adapters, trace, posts, receipts } = simulatedProvider({
+    parked: true, metadataErrors: null, versionEvidence: retainedTag,
+  });
+  const result = await inspectPublishedD1Baseline(readbackInput(), adapters);
+  assert.equal(result.controlPlaneVerified, true);
+  assert.equal(result.independentIngressCheckRequired, true);
+  assert.equal(result.versionReadback.moduleBytes, "expected");
+  assert.equal(result.versionReadback.tag, "expected");
+  assert.deepEqual(posts, []);
+  assert.equal(trace.at(-1), "published-baseline-readback");
+  assert.equal(receipts.at(-1).evidence.versionFingerprint, hash(versionId));
+  assert.equal(receipts.at(-1).evidence.deploymentFingerprint, hash(deploymentId));
+  assert(!JSON.stringify(result).includes(token));
+});
+
+test("missing published authority or a stale retained identity stops before immutable version reads", async () => {
+  const { inspectPublishedD1Baseline } = await import(owner);
+  const incomplete = simulatedProvider({ parked: true });
+  await assert.rejects(inspectPublishedD1Baseline({ ...input, retainedWorker: hash(workerId) }, incomplete.adapters), {
+    code: "D1_BASELINE_PUBLISHED_AUTHORITY_INVALID",
+  });
+  assert.deepEqual(incomplete.trace, []);
+
+  for (const drift of [{ retainedWorker: "e".repeat(64) }, { retainedVersion: "e".repeat(64) }]) {
+    const { adapters, trace, posts } = simulatedProvider({ parked: true });
+    await assert.rejects(inspectPublishedD1Baseline(readbackInput(drift), adapters), {
+      code: "D1_BASELINE_PUBLISHED_IDENTITY_UNCONFIRMED",
+    });
+    assert.deepEqual(posts, []);
+    assert(!trace.some(call => call.includes("?include=modules")));
+  }
+});
+
+test("a refused immutable-version envelope emits safe categories without baseline readiness", async () => {
+  const { inspectPublishedD1Baseline } = await import(owner);
+  const data = "private response body witness " + token;
+  const { adapters, posts, receipts } = simulatedProvider({
+    parked: true, versionResponse: () => Response.json({ errors: [{ message: data }] }, { status: 403 }),
+  });
+  const result = await inspectPublishedD1Baseline(readbackInput(), adapters);
+  assert.equal(result.controlPlaneVerified, false);
+  assert.deepEqual(result.versionReadback, { outcome: "response-refused", status: 403 });
+  assert.equal(result.failure, "D1_BASELINE_VERSION_UNCONFIRMED");
+  assert.deepEqual(posts, []);
+  assert.equal(receipts.at(-1).name, "published-baseline-readback");
+  assert(!JSON.stringify(receipts).includes(data));
+});
+
+test("D1 version readback distinguishes exact bytes from unrelated extra module metadata", async () => {
+  const { inspectPublishedD1Baseline } = await import(owner);
+  const data = "private extra module field";
+  const { adapters, posts } = simulatedProvider({ parked: true, versionEvidence: {
+    ...retainedTag, modules: [{ ...versionModule, [data]: data }],
+  } });
+  const result = await inspectPublishedD1Baseline(readbackInput(), adapters);
+  assert.equal(result.controlPlaneVerified, false);
+  assert.equal(result.versionReadback.moduleBytes, "expected");
+  assert.equal(result.versionReadback.moduleRecord, "different");
+  assert.equal(result.versionReadback.moduleExtraFieldCount, 1);
+  assert(!JSON.stringify(result).includes(data));
+  assert.deepEqual(posts, []);
+});
+
+test("a readback can neither use bootstrap authority nor supply authority for a bootstrap write", async () => {
+  const { inspectPublishedD1Baseline, bootstrapD1Baseline } = await import(owner);
+  const bootstrap = simulatedProvider();
+  await assert.rejects(bootstrapD1Baseline(readbackInput(), bootstrap.adapters), {
+    code: "D1_BASELINE_AUTHORITY_INVALID",
+  });
+  assert.deepEqual(bootstrap.trace, []);
+  assert.deepEqual(bootstrap.posts, []);
+
+  const readback = simulatedProvider({ parked: true });
+  await assert.rejects(inspectPublishedD1Baseline({ ...input, ...retained }, readback.adapters), {
+    code: "D1_BASELINE_AUTHORITY_INVALID",
+  });
+  assert.deepEqual(readback.trace, []);
+});
+
+test("published readback requires an actual scalar account subdomain", async () => {
+  const { inspectPublishedD1Baseline } = await import(owner);
+  const { adapters, trace, posts } = simulatedProvider({ parked: true, accountSubdomain: ["isolated-test"] });
+  await assert.rejects(inspectPublishedD1Baseline(readbackInput(), adapters), {
+    code: "D1_BASELINE_PUBLISHED_IDENTITY_UNCONFIRMED",
+  });
+  assert(!trace.some(call => call.includes(inventory + "?")));
+  assert.deepEqual(posts, []);
+});
+
+test("published readback cannot verify closure on contradictory custom-domain totals", async () => {
+  const { inspectPublishedD1Baseline } = await import(owner);
+  const { adapters, posts } = simulatedProvider({
+    parked: true, versionEvidence: retainedTag, domainInfo: { ...pagination(0), total_count: 1 },
+  });
+  const result = await inspectPublishedD1Baseline(readbackInput(), adapters);
+  assert.equal(result.controlPlaneVerified, false);
+  assert.equal(result.independentIngressCheckRequired, true);
+  assert.equal(result.failure, "D1_BASELINE_INGRESS_UNCONFIRMED");
+  assert.deepEqual(posts, []);
+});
+
+test("published readback rejects a bootstrap tag on an otherwise exact parked version", async () => {
+  const { inspectPublishedD1Baseline } = await import(owner);
+  const { adapters, trace, posts } = simulatedProvider({ parked: true });
+  const result = await inspectPublishedD1Baseline(readbackInput(), adapters);
+  assert.equal(result.controlPlaneVerified, false);
+  assert.equal(result.versionReadback.tag, "different");
+  assert.equal(result.failure, "D1_BASELINE_VERSION_UNCONFIRMED");
+  assert(!trace.some(call => call.startsWith("anonymous:")));
+  assert.deepEqual(posts, []);
+});
+
+test("published readback refuses replacement of the active deployment even with the same retained version", async () => {
+  const { inspectPublishedD1Baseline } = await import(owner);
+  const replacement = "00000000-0000-4000-8000-000000000003";
+  const { adapters, posts } = simulatedProvider({
+    parked: true, versionEvidence: retainedTag, deploymentReadEvidence: [{}, { id: replacement }, { id: replacement }],
+  });
+  const result = await inspectPublishedD1Baseline(readbackInput(), adapters);
+  assert.equal(result.controlPlaneVerified, false);
+  assert.equal(result.independentIngressCheckRequired, true);
+  assert.equal(result.failure, "D1_BASELINE_PUBLISHED_IDENTITY_UNCONFIRMED");
+  assert.equal(result.deploymentFingerprint, hash(deploymentId));
+  assert.deepEqual(posts, []);
 });
