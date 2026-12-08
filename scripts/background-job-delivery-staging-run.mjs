@@ -92,19 +92,27 @@ async function closeExercise({ queue, worker, active, seedOperationId, deployIne
   const publicationRecorded = await recordPublication(record, "parked-publication", parkedVersionId);
   const parked = await worker.readInertWorker(parkedVersionId, active);
   await queue.readInactiveTopology();
-  const remaining = await queue.peekQueueActivity();
-  const remainingCount = remaining.deadLetterObservedCount;
-  if (remaining.primaryObservedCount !== 0 || ![0, 1].includes(remainingCount) || (proof && remainingCount !== 1)) {
-    throw refusal("RECOVERY_REQUIRED");
+  const isolation = { active, parked, seedDisposition, tailUnconfirmed, retainedMessageDisposition: "operator-pending" };
+  try {
+    const remaining = await queue.peekQueueActivity();
+    const remainingCount = remaining.deadLetterObservedCount;
+    Object.assign(isolation, {
+      primaryObservedCount: remaining.primaryObservedCount,
+      deadLetterObservedCount: remainingCount,
+      queueObservationCompletedAt: new Date().toISOString(),
+    });
+    if (remaining.primaryObservedCount !== 0 || ![0, 1].includes(remainingCount) || (proof && remainingCount !== 1)) {
+      throw refusal("RECOVERY_REQUIRED");
+    }
+    if (remainingCount === 1 && (await queue.peekDeadLetterProof(seedOperationId)).observedCount !== 1) {
+      throw refusal("RECOVERY_REQUIRED");
+    }
+    if (remainingCount === 0 && seedDisposition !== "accepted" && seedDisposition !== "unconfirmed") {
+      isolation.retainedMessageDisposition = "none-observed";
+    }
+  } finally {
+    await record("isolation", isolation);
   }
-  if (remainingCount === 1 && (await queue.peekDeadLetterProof(seedOperationId)).observedCount !== 1) {
-    throw refusal("RECOVERY_REQUIRED");
-  }
-  const isolation = {
-    active, parked, primaryObservedCount: 0, syntheticDeadLetterObservedCount: remainingCount,
-    seedDisposition, tailUnconfirmed,
-  };
-  await record("isolation", isolation);
   if (!publicationRecorded) throw refusal("RECOVERY_REQUIRED");
   return isolation;
 }
@@ -201,11 +209,11 @@ export async function runQueueStaging({
     closure = await closeExercise({ queue, worker, active, seedOperationId, deployInert, record, proof, seedDisposition, tailUnconfirmed });
     if (!publicationRecorded || tailUnconfirmed || seedDisposition === "unconfirmed" ||
         (seedDisposition === "accepted" && !proof)) throw refusal("RECOVERY_REQUIRED");
+    if (proof) await record("proof", proof);
     await record("closure", closure);
   } catch {
     throw refusal("RECOVERY_REQUIRED");
   }
   if (!proof) throw refusal("EXERCISE_UNCONFIRMED");
-  await record("proof", proof);
   return { proof, closure };
 }

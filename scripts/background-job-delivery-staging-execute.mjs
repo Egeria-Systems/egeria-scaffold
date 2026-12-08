@@ -100,34 +100,45 @@ async function execute(files, environment, credentialFree) {
     confirmCurrentMain();
   }
 
+  const privateDeployOutputs = [];
+
   function deploy(kind) {
     if (kind === "inert") verifyInert(files);
     const output = join(files.directory, `wrangler-${kind}-output.jsonl`);
     writeFileSync(output, "", { mode: 0o600, flag: "wx" });
-    try {
-      const args = ["--dir", files.app, "exec", "wrangler", "deploy", "--env", "staging",
-        "--x-provision=false", "--x-auto-create=false", "--config",
-        kind === "inert" ? files.inertConfigPath : join(files.app, "wrangler.jsonc")];
-      if (kind === "inert") args.push("--no-bundle");
-      executeFile("pnpm", args, {
-        ...credentialFree, CLOUDFLARE_ACCOUNT_ID: accountId, CLOUDFLARE_API_TOKEN: token,
-        WRANGLER_OUTPUT_FILE_PATH: output, WRANGLER_SEND_METRICS: "false",
-      }, 360_000);
-      return readQueueStagingDeployVersion(readRegularFile(output, 16_384).toString(), kind);
-    } finally {
-      unlinkSync(output);
-    }
+    privateDeployOutputs.push(output);
+    const args = ["--dir", files.app, "exec", "wrangler", "deploy", "--env", "staging",
+      "--x-provision=false", "--x-auto-create=false", "--config",
+      kind === "inert" ? files.inertConfigPath : join(files.app, "wrangler.jsonc")];
+    if (kind === "inert") args.push("--no-bundle");
+    executeFile("pnpm", args, {
+      ...credentialFree, CLOUDFLARE_ACCOUNT_ID: accountId, CLOUDFLARE_API_TOKEN: token,
+      WRANGLER_OUTPUT_FILE_PATH: output, WRANGLER_SEND_METRICS: "false",
+    }, 360_000);
+    return readQueueStagingDeployVersion(readRegularFile(output, 16_384).toString(), kind);
   }
 
   const record = (name, value) => {
     const receipt = { schemaVersion: 1, runId, revision, generatedRevision, preparedArtifactSha256, value };
     writeFileSync(join(files.directory, `provider-${name}.json`), JSON.stringify(receipt) + "\n", { mode: 0o600, flag: "wx" });
   };
-  await runQueueStaging({
-    queue, worker, verifyBeforeDeploy, confirmCurrentMain, record, inspectionOwner,
-    seedOperationId: randomUUID(), observe: withQueueStagingTail,
-    deployCandidate: () => deploy("candidate"), deployInert: () => deploy("inert"),
-  });
+  try {
+    await runQueueStaging({
+      queue, worker, verifyBeforeDeploy, confirmCurrentMain, record, inspectionOwner,
+      seedOperationId: randomUUID(), observe: withQueueStagingTail,
+      deployCandidate: () => deploy("candidate"), deployInert: () => deploy("inert"),
+    });
+  } finally {
+    // Keep provider identity and closure evidence available even if a local unlink fails.
+    for (const output of privateDeployOutputs) {
+      try {
+        unlinkSync(output);
+      } catch {
+        process.stderr.write("QUEUE_STAGING_PRIVATE_DEPLOY_OUTPUT_CLEANUP_UNCONFIRMED\n");
+        process.exitCode = 1;
+      }
+    }
+  }
 }
 
 try {

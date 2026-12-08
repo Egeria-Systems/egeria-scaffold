@@ -123,8 +123,6 @@ test("requires two distinct exact queue identifiers before selecting topology", 
 test("attests inactive topology with explicit zeros and optional empty detail", () => {
   const topology = inactiveTopology();
   delete topology.deadLetter.errors;
-  delete topology.deadLetter.result.settings.delivery_delay;
-  delete topology.deadLetter.result.settings.delivery_paused;
   assert.deepEqual(requireInactiveQueueTopology(topology), {
     primary: inactivePrimary,
     deadLetter: inactiveDeadLetter,

@@ -103,6 +103,19 @@ test("reads only the named Queue pair with a bearer token, redirect refusal and 
   }
 });
 
+test("refuses missing pause and delay evidence for either inactive Queue before staging", async () => {
+  for (const position of [0, 1]) {
+    for (const field of ["delivery_delay", "delivery_paused"]) {
+      const pair = queues();
+      delete pair[position].settings[field];
+      const { provider, calls } = mockProvider(pair.map(ok));
+
+      await assert.rejects(provider.readInactiveTopology(), error("TOPOLOGY_UNCONFIRMED"));
+      assert.deepEqual(routes(calls), [["GET", deadLetterUrl], ["GET", primaryUrl]]);
+    }
+  }
+});
+
 test("redacts transport and response failures and caps streamed JSON without trusting Content-Length", async () => {
   let wasCancelled = false;
   const oversize = new Response(new ReadableStream({

@@ -144,12 +144,15 @@ export async function withQueueStagingTail({
     }
   };
   const onMessage = ({ data }) => {
+    if (controller.signal.aborted) return;
+
     try {
       const frame = data instanceof ArrayBuffer && data.byteLength <= maximumFrameBytes
         ? new TextDecoder("utf-8", { fatal: true }).decode(data)
         : data;
-      observations.push(...readQueueStagingTailEvent(frame, window));
-      if (observations.length > maximumObservations) throw invalidTail();
+      const received = readQueueStagingTailEvent(frame, window);
+      if (observations.length + received.length > maximumObservations) throw invalidTail();
+      observations.push(...received);
     } catch {
       fail();
     }

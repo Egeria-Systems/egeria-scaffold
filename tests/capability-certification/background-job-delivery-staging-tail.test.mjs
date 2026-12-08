@@ -129,6 +129,22 @@ test("aborts the caller on an invalid provider frame even after a successful han
   assert.equal(socket.closed, true);
 });
 
+test("keeps exactly 64 observations and never appends frames after overflow", async () => {
+  const socket = new FixtureTail();
+  await assert.rejects(withQueueStagingTail({
+    sessionUrl: "wss://tail.example.invalid/session", window,
+    connect() { queueMicrotask(() => socket.open()); return socket; },
+  }, ({ signal, readObservations }) => {
+    for (let index = 0; index < 32; index++) socket.receive(frame(parent, 1));
+    assert.equal(signal.aborted, false);
+    assert.equal(readObservations().length, 64);
+    socket.receive(frame(parent, 1));
+    assert.equal(signal.aborted, true);
+    socket.receive(frame(parent, 1));
+    assert.equal(readObservations().length, 64);
+  }), refusal);
+});
+
 test("waits for an in-flight caller to settle after an invalid frame before ending the Tail", async () => {
   const socket = new FixtureTail();
   const entered = Promise.withResolvers();

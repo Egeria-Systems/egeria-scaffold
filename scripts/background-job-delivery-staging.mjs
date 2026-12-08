@@ -68,15 +68,13 @@ function requireQueue(response, { id, name, producerCount, consumerCount }) {
   const settings = queue.settings;
   if (!hasOnlyFields(settings, ["message_retention_period", "delivery_delay", "delivery_paused"]) ||
       settings.message_retention_period !== retentionSeconds ||
-      (settings.delivery_delay !== undefined && settings.delivery_delay !== 0) ||
-      (settings.delivery_paused !== undefined && settings.delivery_paused !== false)) {
+      settings.delivery_delay !== 0 || settings.delivery_paused !== false) {
     throw stagingError("TOPOLOGY_INVALID");
   }
 
   if (producerCount === 1) {
     const [producer] = queue.producers;
-    if (!hasOnlyFields(producer, ["type", "script"]) || producer.type !== "worker" || producer.script !== workerName ||
-        settings.delivery_delay !== 0 || settings.delivery_paused !== false) {
+    if (!hasOnlyFields(producer, ["type", "script"]) || producer.type !== "worker" || producer.script !== workerName) {
       throw stagingError("TOPOLOGY_INVALID");
     }
   }

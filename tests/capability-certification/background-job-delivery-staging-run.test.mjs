@@ -117,7 +117,10 @@ test("binds one native seed to the deployed candidate and corroborates delivery,
   assert.equal(peekSignals[0], observationSignal);
   assert.equal(peekSignals[1], undefined);
   assert.deepEqual(receipts.closure.parked, parked);
-  assert.equal(receipts.closure.syntheticDeadLetterObservedCount, 1);
+  assert.equal(receipts.closure.deadLetterObservedCount, 1);
+  assert.equal(receipts.closure.queueObservationCompletedAt, receipts.isolation.queueObservationCompletedAt);
+  assert.equal(new Date(receipts.closure.queueObservationCompletedAt).toISOString(), receipts.closure.queueObservationCompletedAt);
+  assert.equal(receipts.closure.retainedMessageDisposition, "operator-pending");
   assert.equal(receipts["seed-attempt"].inspectionOwner, "queue-owner");
   const serialized = JSON.stringify(receipts);
   for (const forbidden of [seedOperationId, session.id, session.url]) assert.equal(serialized.includes(forbidden), false);
@@ -181,6 +184,41 @@ test("verifies and parks the actual published Worker when its sidecar could not 
   assert.equal(steps.includes("one seed"), false);
   assert.deepEqual(receipts.isolation.parked, parked);
   assert.equal(receipts.closure, undefined);
+});
+
+test("withholds complete closure if the matched proof could not be preserved", async () => {
+  const { options, steps, receipts } = harness();
+  const record = options.record;
+  options.record = async (name, value) => {
+    if (name === "proof") throw new Error("proof could not be written");
+    await record(name, value);
+  };
+
+  await assert.rejects(runQueueStaging(options));
+  assert.ok(steps.includes("detach known consumer"));
+  assert.deepEqual(receipts.isolation.parked, parked);
+  assert.equal(receipts.proof, undefined);
+  assert.equal(receipts.closure, undefined);
+});
+
+test("preserves verified isolation when the final message observation is unavailable or shows duplicates", async () => {
+  for (const finalState of ["unavailable", "duplicates"]) {
+    const { options, receipts } = harness();
+    let peeks = 0;
+    options.queue.peekQueueActivity = async () => {
+      if (++peeks === 1) return { primaryObservedCount: 0, deadLetterObservedCount: 0 };
+      if (finalState === "unavailable") throw new Error("final queue observation unreadable");
+      return { primaryObservedCount: 0, deadLetterObservedCount: 2 };
+    };
+
+    await assert.rejects(runQueueStaging(options), { code: "QUEUE_STAGING_RECOVERY_REQUIRED" });
+    assert.deepEqual(receipts.isolation.parked, parked);
+    assert.equal(receipts.isolation.retainedMessageDisposition, "operator-pending");
+    assert.equal(receipts.isolation.deadLetterObservedCount, finalState === "duplicates" ? 2 : undefined);
+    assert.equal(typeof receipts.isolation.queueObservationCompletedAt, finalState === "duplicates" ? "string" : "undefined");
+    assert.equal(receipts.proof, undefined);
+    assert.equal(receipts.closure, undefined);
+  }
 });
 
 test("records the known published version but does not act on a mismatched deployment identity", async () => {

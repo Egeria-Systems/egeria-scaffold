@@ -5,7 +5,7 @@ const workerName = "stateful-validation-staging";
 const resourceIdPattern = /^[a-f0-9]{32}$/u;
 const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
 const tokenPattern = /^[a-zA-Z0-9_-]{10,4096}$/u;
-const utcTimestampPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;
+const tailTimestampPattern = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u;
 const requestTimeoutMs = 10_000;
 const collectionLimit = 100;
 const primaryQueue = "stateful-validation-jobs-staging";
@@ -61,13 +61,15 @@ function hasExactBindings(bindings, expected) {
 function tailExpiration(record) {
   if (!isRecord(record) || Object.keys(record).length !== 3 || typeof record.id !== "string" ||
       !resourceIdPattern.test(record.id) || typeof record.url !== "string" || record.url.length > 4096 ||
-      typeof record.expires_at !== "string" || !utcTimestampPattern.test(record.expires_at)) return NaN;
+      typeof record.expires_at !== "string") return NaN;
 
   const url = URL.parse(record.url);
   if (url?.protocol !== "wss:" || url.username || url.password || url.port || url.hash || url.href !== record.url) return NaN;
-  const expiration = Date.parse(record.expires_at);
-  return Number.isFinite(expiration) &&
-    new Date(expiration).toISOString().slice(0, 19) === record.expires_at.slice(0, 19) ? expiration : NaN;
+  const localClock = tailTimestampPattern.exec(record.expires_at)?.[1];
+  if (localClock === undefined) return NaN;
+  const utcClock = new Date(localClock + "Z");
+  if (!Number.isFinite(utcClock.getTime()) || utcClock.toISOString().slice(0, 19) !== localClock) return NaN;
+  return Date.parse(record.expires_at);
 }
 
 function hasClosedWorkerMetadata(result, expectedWorkerId) {
@@ -156,13 +158,26 @@ export function createQueueStagingWorker(input) {
 
     const tailConsumers = settings.result?.tail_consumers;
     if (!isDeepStrictEqual(subdomain.result, { enabled: false, previews_enabled: false }) ||
-        !hasExactBindings(settings.result?.bindings, bindings) ||
+        !isRecord(settings.result) ||
         (tailConsumers !== undefined && !isDeepStrictEqual(tailConsumers, [])) ||
         !isDeepStrictEqual(secrets.result, []) || !isCompleteCollection(secrets.result, secrets.result_info) ||
         !isDeepStrictEqual(schedules.result, { schedules: [] }) ||
         !isCompleteCollection(schedules.result.schedules, schedules.result_info)) throw workerError("WORKER_UNCONFIRMED");
 
-    await currentDeployment(versionId, deploymentId);
+    if (phase === "inert" && settings.result.bindings === undefined) {
+      const { result: version } = await request(`${workersUrl}/${workerId}/versions/${versionId}`, "WORKER_UNCONFIRMED");
+      const versionBindings = version?.bindings;
+      const versionEnvironment = version?.env;
+      const emptyBindings = isDeepStrictEqual(versionBindings, []);
+      const emptyEnvironment = isDeepStrictEqual(versionEnvironment, {});
+      // The version endpoint documents env as a mirror of the full bindings list.
+      if (version?.id !== versionId || (!emptyBindings && !emptyEnvironment) ||
+          (versionBindings !== undefined && !emptyBindings) ||
+          (versionEnvironment !== undefined && !emptyEnvironment)) throw workerError("WORKER_UNCONFIRMED");
+    } else if (!hasExactBindings(settings.result.bindings, bindings)) {
+      throw workerError("WORKER_UNCONFIRMED");
+    }
+
     const { result: metadata } = await request(`${workersUrl}/${workerId}`, "WORKER_UNCONFIRMED");
     if (!hasClosedWorkerMetadata(metadata, workerId) ||
         typeof metadata.deployed_on !== "string" || !Number.isFinite(Date.parse(metadata.deployed_on))) {
@@ -170,22 +185,20 @@ export function createQueueStagingWorker(input) {
     }
 
     const incomingQueues = metadata.references.queues;
-    const closedWorker = {
+    const consumerId = phase === "active" ? incomingQueues[0]?.queue_consumer_id : undefined;
+    if (phase === "active" && !isResourceId(consumerId)) throw workerError("WORKER_UNCONFIRMED");
+    const expectedIncoming = consumerId === undefined ? [] : [{
+      queue_consumer_id: consumerId, queue_id: primaryQueueId, queue_name: primaryQueue,
+    }];
+    if (!isDeepStrictEqual(incomingQueues, expectedIncoming)) throw workerError("WORKER_UNCONFIRMED");
+
+    await currentDeployment(versionId, deploymentId);
+    return {
       workerName, workerId, versionId, deploymentId, workersDevEnabled: false, previewsEnabled: false,
       secretCount: 0, scheduleCount: 0, tailConsumerCount: 0, bindingCount: bindings.length,
       incomingReferenceCount: incomingQueues.length,
+      ...(consumerId === undefined ? {} : { consumerId }),
     };
-    if (phase !== "active") {
-      if (incomingQueues.length !== 0) throw workerError("WORKER_UNCONFIRMED");
-      return closedWorker;
-    }
-
-    const [queue] = incomingQueues;
-    const consumerId = queue?.queue_consumer_id;
-    if (incomingQueues.length !== 1 || !isResourceId(consumerId) || !isDeepStrictEqual(queue, {
-      queue_consumer_id: consumerId, queue_id: primaryQueueId, queue_name: primaryQueue,
-    })) throw workerError("WORKER_UNCONFIRMED");
-    return { ...closedWorker, consumerId };
   }
 
   const readActiveWorker = (workerId, versionId, expectedDeploymentId) =>

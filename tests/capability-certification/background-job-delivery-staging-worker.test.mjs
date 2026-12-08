@@ -154,7 +154,7 @@ test("attests the exact native bindings and closed controls on one unchanged act
   assert.deepEqual(await worker.readActiveWorker(metadataWorkerId, versionId, deploymentId), expectedWorker);
   assert.deepEqual(calls.map(({ url }) => url), [
     `${scriptUrl}/deployments`, `${scriptUrl}/subdomain`, `${scriptUrl}/settings`, `${scriptUrl}/secrets`,
-    `${scriptUrl}/schedules`, `${scriptUrl}/deployments`, `${workersUrl}/${metadataWorkerId}`,
+    `${scriptUrl}/schedules`, `${workersUrl}/${metadataWorkerId}`, `${scriptUrl}/deployments`,
   ]);
   assert.deepEqual(methods(calls), ["GET", "GET", "GET", "GET", "GET", "GET", "GET"]);
 });
@@ -222,6 +222,32 @@ test("requires inert readback on a new version and deployment with zero explicit
   assert.deepEqual(sameVersion.calls, []);
 });
 
+test("attests zero inert bindings from one exact version read when script settings omit bindings", async () => {
+  const versionPath = `${metadataPath}/versions/${inertVersionId}`;
+  const inert = { version: inertVersionId, id: inertDeploymentId, phase: "inert" };
+  const responses = [
+    { version: { id: inertVersionId, bindings: [] }, accepted: true },
+    { version: { id: inertVersionId, env: {} }, accepted: true },
+    { version: { id: inertVersionId }, accepted: false },
+    { version: { id: versionId, bindings: [] }, accepted: false },
+    { version: { id: inertVersionId, bindings, env: {} }, accepted: false },
+    { version: { id: inertVersionId, bindings: [], env: { APP_DB: { type: "d1" } } }, accepted: false },
+  ];
+  for (const { version, accepted } of responses) {
+    const replies = readbacks(inert);
+    replies.set("settings", [ok({ tail_consumers: [] })]);
+    replies.set(versionPath, [ok(version)]);
+    const { worker, calls } = setup(replies);
+    const closure = worker.readInertWorker(inertVersionId, expectedWorker);
+    if (accepted) assert.equal((await closure).bindingCount, 0);
+    else await assert.rejects(closure, error("WORKER_UNCONFIRMED"));
+
+    assert.equal(calls.filter(({ url }) => url.endsWith(versionPath)).length, 1);
+    if (accepted) assert.equal(calls.at(-1).url, `${scriptUrl}/deployments`);
+    assert.ok(calls.every(({ method }) => method === "GET"));
+  }
+});
+
 test("starts one private Tail after the fresh active identity and closes only that session", async () => {
   const replies = readbacks();
   for (const [key, next] of readbacks()) replies.get(key).push(...next);
@@ -239,8 +265,8 @@ test("starts one private Tail after the fresh active identity and closes only th
   ]);
   for (const [index, call] of calls.entries()) {
     if (call.method !== "GET") {
-      assert.equal(calls[index - 1].url, `${workersUrl}/${metadataWorkerId}`);
-      assert.equal(calls[index - 2].url, `${scriptUrl}/deployments`);
+      assert.equal(calls[index - 2].url, `${workersUrl}/${metadataWorkerId}`);
+      assert.equal(calls[index - 1].url, `${scriptUrl}/deployments`);
     }
   }
   assert.equal(calls.at(-1).url, `${scriptUrl}/tails/${tailId}`);
@@ -254,6 +280,38 @@ test("refuses a Tail write when current deployment changed during readback", asy
   assert.ok(calls.every(({ method }) => method === "GET"));
 });
 
+test("refuses to open a Tail when the deployment changes while metadata is being read", async () => {
+  const replies = readbacks();
+  let metadataRead = false;
+  replies.set(metadataPath, [() => {
+    metadataRead = true;
+    return ok(deployedWorkerMetadata());
+  }]);
+  replies.get("deployments")[1] = () => metadataRead ? current(inertVersionId, inertDeploymentId) : current();
+  replies.set("tails", [ok(tail)]);
+  const { worker, calls } = setup(replies);
+
+  await assert.rejects(worker.startTail(expectedWorker), error("TAIL_START_REFUSED"));
+  assert.equal(metadataRead, true);
+  assert.ok(calls.every(({ method }) => method === "GET"));
+});
+
+test("retains the Tail identity for equivalent RFC 3339 offset expiry values", async () => {
+  for (const expires_at of [
+    "2026-12-07T20:05:00.000+00:00", "2026-12-08T01:35:00+05:30", "2026-12-07T17:05:00-03:00",
+  ]) {
+    const replies = readbacks();
+    for (const [key, next] of readbacks()) replies.get(key).push(...next);
+    replies.set("tails", [ok({ ...tail, expires_at })]);
+    replies.set(`tails/${tailId}`, [ok(undefined)]);
+    const { worker, calls } = setup(replies);
+
+    assert.equal(Date.parse((await worker.startTail(expectedWorker)).expires_at), Date.parse(tail.expires_at));
+    assert.deepEqual(await worker.closeTail(tailId), { tailClosed: true });
+    assert.equal(calls.at(-1).url, `${scriptUrl}/tails/${tailId}`);
+  }
+});
+
 test("retains an unconfirmed Tail start without retrying or deleting by a guessed ID", async () => {
   for (const result of [
     null, { ...tail, extra: privateCanary }, { ...tail, id: `${tailId}/other` },
@@ -263,6 +321,8 @@ test("retains an unconfirmed Tail start without retrying or deleting by a guesse
     { ...tail, url: "wss://tail.invalid/socket#credential" },
     { ...tail, expires_at: "2026-12-07T19:55:00.000Z" },
     { ...tail, expires_at: "2026-02-30T19:55:00Z" },
+    { ...tail, expires_at: "2026-02-30T19:55:00+01:00" },
+    { ...tail, expires_at: "2026-12-07T20:05:00+24:00" },
   ]) {
     const replies = readbacks();
     replies.set("tails", [ok(result)]);
