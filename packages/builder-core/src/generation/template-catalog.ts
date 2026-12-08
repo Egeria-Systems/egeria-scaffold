@@ -89,6 +89,21 @@ export const observabilityTransportTemplates = [
   },
 ] as const;
 
+export const resendTransportTemplates = [
+  {
+    identifier: "transactional-email-resend-adapter",
+    path: "apps/web/src/infrastructure/resend/transactional-email-sender.ts",
+    retained: "sha256:c1a64fedd6ccb4b560560610bb1b67df68a8a6c48f8d893d44f53c3103fb1357",
+    current: "sha256:1288bc3cb93af861f11b399429987d542615eb3b03a958f2769e42f405c22d54",
+  },
+  {
+    identifier: "transactional-email-provider-contract-tests",
+    path: "apps/web/tests/unit/resend-transactional-email-sender.test.ts",
+    retained: "sha256:735af44aaaa5705cdc0b637a2e87f4e512535b6a19cfc699da9665ff6b0c24c4",
+    current: "sha256:f45f1f8124f1d0e1eba73d3a20dc387b98fdb9139aa91ac9b1734c11433fef0d",
+  },
+] as const;
+
 export const healthDeliveryTemplates = [
   {
     identifier: "app-foundation-health-route-entry",
@@ -504,6 +519,7 @@ export function createTemplateCatalog(
   retainHealthDelivery?: true,
   retainDuplicateLocalizedNavigation?: true,
   retainObservabilityTransport?: true,
+  retainResendTransport?: true,
 ): ValidationResult<readonly TemplateCatalogEntry[]> {
   if (recipeVersion !== applicationEnvironmentRecipeVersions[profile]) {
     return { ok: false, issues: [{ code: "TEMPLATE_CATALOG_INVALID", path: ["recipeVersion"], context: { reason: "unsupported-recipe" } }] };
@@ -713,7 +729,13 @@ export function createTemplateCatalog(
       "transactional-email-resend/apps/web/tests/unit/transactional-email-events.test.ts",
       "transactional-email-resend/docs/transactional-email.md",
     ].includes(entry.source)) {
-      return { ...entry, source: entry.source.replace("transactional-email-resend/", "transactional-email-resend/application-environments/"), destinationSource: entry.destinationSource ?? entry.source };
+      const transport = resendTransportTemplates.some(({ path }) => entry.source === `transactional-email-resend/${path}`);
+      const directory = transport && !retainResendTransport ? "application-environments/resend-transport/" : "application-environments/";
+      return {
+        ...entry,
+        source: entry.source.replace("transactional-email-resend/", `transactional-email-resend/${directory}`),
+        destinationSource: entry.destinationSource ?? entry.source,
+      };
     }
     if (includeApplicationPersistence) {
       if ([
