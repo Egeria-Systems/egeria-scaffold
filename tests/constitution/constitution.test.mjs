@@ -2998,11 +2998,14 @@ test("the Clarity workflow cannot deploy without its compiled checks, exact pred
   assert.equal(steps["Test controlled preview"].env.CLARITY_STAGING_MODE, "controlled");
   assert.equal(steps["Test controlled preview"].env.DEPLOY_URL, undefined);
   assert.equal(steps["Test protected Clarity journey"].env.CLARITY_STAGING_MODE, "live");
+  assert.equal(steps["Test protected Clarity journey"].env.FORCE_COLOR, "0");
   for (const step of [steps["Test controlled preview"], steps["Test protected Clarity journey"]]) {
     assert.match(step.run, /clarity-provider\.spec\.ts --project=chromium --workers=1 --retries=0/u);
   }
   assert.match(steps["Deploy closed Worker"].run,
     /clarity-staging\.mjs verify-closed[\s\S]+unset CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_DEPLOY_API_TOKEN[\s\S]+check:prepared-artifact verify staging[\s\S]+remote_main="\$\(git ls-remote --exit-code origin refs\/heads\/main\)"\s+test "\$remote_main" = "\$EXPECTED_REVISION"\$'\\t'refs\/heads\/main[\s\S]+opennextjs-cloudflare deploy --env staging --name integration-test-deploy[\s\S]+--x-provision=false --x-auto-create=false[\s\S]+clarity-staging\.mjs record/u);
+  assert.match(steps["Deploy closed Worker"].run,
+    /WRANGLER_DEPLOY_LOG="\$EVIDENCE_DIRECTORY\/wrangler-deploy\.log"\s+trap 'rm -f "\$DEPLOY_LOG" "\$WRANGLER_DEPLOY_LOG"' EXIT\s+if ! WRANGLER_LOG_PATH="\$WRANGLER_DEPLOY_LOG"/u);
   assert.equal(steps["Close protected Worker route"].if,
     "always() && (steps.open.outcome == 'success' || steps.open.outcome == 'failure' || steps.open.outcome == 'cancelled')");
   assert.equal(steps["Close protected Worker route"].env.CLARITY_ROUTE_OPEN_OUTCOME, "${{ steps.open.outcome }}");
@@ -3060,6 +3063,45 @@ test("Clarity keeps sanitized provider evidence through protected receipt public
     assert.equal(stdout, outcome === "success" ? "" : "Clarity traffic checkpoint " + JSON.stringify(checkpoint) + "\n", outcome);
     await assert.rejects(access(checkpointFile), { code: "ENOENT" });
   }
+});
+
+test("Clarity streams only the exact pending markers and propagates browser failure", async (context) => {
+  const workflow = parse(await readRepositoryFile(".github/workflows/clarity-certification.yml"));
+  const browser = workflow.jobs["verify-and-deploy"].steps.find(step => step.name === "Test protected Clarity journey");
+  const directory = await mkdtemp(join(tmpdir(), "egeria-clarity-browser-log-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const pnpm = join(directory, "pnpm");
+  const resultPath = join(directory, "browser-result.json");
+  const privateLog = join(directory, "browser.log");
+  const markers = ["Clarity provider tag request unconfirmed", "Clarity provider collection request unconfirmed"];
+  const expectedOutput = markers.join("\n") + "\n";
+  await writeFile(pnpm, String.raw`#!/bin/bash
+    printf '%s\n' 'private-runner-value' 'Clarity provider tag request unconfirmed' \
+      'Clarity provider tag request unconfirmed private-runner-value' 'Clarity provider collection request unconfirmed'
+    printf '%s\n' 'private-browser-stderr' >&2
+    exit "$BROWSER_TEST_EXIT"
+  `, { mode: 0o700 });
+  const runBrowser = exit => execFileAsync("/bin/bash", ["-e", "-o", "pipefail", "-c", browser.run], {
+    env: {
+      PATH: directory + ":/usr/bin:/bin", CERTIFICATION_ROOT: directory, EVIDENCE_DIRECTORY: directory,
+      CLARITY_BROWSER_RESULT_PATH: resultPath, BROWSER_TEST_EXIT: String(exit),
+    },
+    timeout: 5000,
+  });
+  const { stdout, stderr } = await runBrowser(0);
+  assert.equal(stdout, expectedOutput);
+  assert.equal(stderr, "");
+  await assert.rejects(access(privateLog), { code: "ENOENT" });
+
+  await writeFile(resultPath, "synthetic stale receipt");
+  await assert.rejects(runBrowser(17), error => {
+    assert.equal(error.code, 1);
+    assert.equal(error.stdout, expectedOutput);
+    assert.equal(error.stderr, "Clarity protected browser verification failed.\n");
+    return true;
+  });
+  await assert.rejects(access(privateLog), { code: "ENOENT" });
+  await assert.rejects(access(resultPath), { code: "ENOENT" });
 });
 
 test("the Web3Forms deploy shell stops on tampered artifacts or stale main before any Worker write", async (context) => {

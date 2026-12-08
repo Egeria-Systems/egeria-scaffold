@@ -254,8 +254,10 @@ jobs:
             test "$remote_main" = "$EXPECTED_REVISION"$'\t'refs/heads/main
           )
           DEPLOY_LOG="$EVIDENCE_DIRECTORY/deploy.log"
-          trap 'rm -f "$DEPLOY_LOG"' EXIT
-          if ! CLOUDFLARE_API_TOKEN="$CLOUDFLARE_DEPLOY_API_TOKEN" WRANGLER_SEND_METRICS=false NO_COLOR=1 FORCE_COLOR=0 \
+          WRANGLER_DEPLOY_LOG="$EVIDENCE_DIRECTORY/wrangler-deploy.log"
+          trap 'rm -f "$DEPLOY_LOG" "$WRANGLER_DEPLOY_LOG"' EXIT
+          if ! WRANGLER_LOG_PATH="$WRANGLER_DEPLOY_LOG" \
+            CLOUDFLARE_API_TOKEN="$CLOUDFLARE_DEPLOY_API_TOKEN" WRANGLER_SEND_METRICS=false NO_COLOR=1 FORCE_COLOR=0 \
             pnpm --dir "$CERTIFICATION_ROOT/apps/web" exec opennextjs-cloudflare deploy --env staging --name integration-test-deploy \
               -- --x-provision=false --x-auto-create=false > "$DEPLOY_LOG" 2>&1; then
             printf '%s\n' 'Closed Worker deployment failed. Verify the live Worker identity and URL controls before proceeding.' >&2
@@ -296,11 +298,14 @@ jobs:
           CLARITY_STAGING_MODE: live
           CLARITY_BROWSER_RESULT_PATH: ${{ runner.temp }}/clarity-staging/browser-result.json
           MICROSOFT_CLARITY_PROJECT_ID: ${{ vars.MICROSOFT_CLARITY_PROJECT_ID }}
+          FORCE_COLOR: "0"
         run: |
           umask 077
           BROWSER_LOG="$EVIDENCE_DIRECTORY/browser.log"
           trap 'rm -f "$BROWSER_LOG"' EXIT
-          if ! pnpm --dir "$CERTIFICATION_ROOT/apps/web" run test:e2e:deployed clarity-provider.spec.ts --project=chromium --workers=1 --retries=0 > "$BROWSER_LOG" 2>&1; then
+          if ! pnpm --dir "$CERTIFICATION_ROOT/apps/web" run test:e2e:deployed clarity-provider.spec.ts --project=chromium --workers=1 --retries=0 2>&1 |
+            tee "$BROWSER_LOG" |
+            awk '$0 == "Clarity provider tag request unconfirmed" || $0 == "Clarity provider collection request unconfirmed" { print; fflush() }'; then
             rm -f "$CLARITY_BROWSER_RESULT_PATH"
             printf '%s\n' 'Clarity protected browser verification failed.' >&2
             exit 1

@@ -6,6 +6,7 @@ import { expect, test } from "./application-test";
 const provider = "microsoft-clarity";
 const purpose = "consented-experience-analysis";
 const storageKey = "egeria.analytics.consent.v3";
+const advertisingViolationKey = "egeria.clarity-test.advertising-consent-violation";
 const collectionUrl = "https://www.clarity.ms/collect";
 const gzipMarker = "application/x-clarity-gzip";
 const previewListener = "http://127.0.0.1:3101";
@@ -76,13 +77,13 @@ async function adStorageDenied(page: Page) {
 }
 
 async function observeAdvertisingConsent(page: Page, origin: URL) {
-  await page.addInitScript((expectedOrigin) => {
+  await page.addInitScript(({ expectedOrigin, violationKey }) => {
     if (window.location.origin !== expectedOrigin || window !== window.top) return;
     let command: unknown;
-    let stayedDenied = true;
+    const recordViolation = () => window.sessionStorage.setItem(violationKey, "1");
     const getCommand = () => command;
     Object.defineProperty(window, "__egeriaClarityAdvertisingDenied", {
-      value: () => stayedDenied && typeof command === "function" &&
+      value: () => window.sessionStorage.getItem(violationKey) === null && typeof command === "function" &&
         Object.getOwnPropertyDescriptor(window, "clarity")?.get === getCommand,
     });
     Object.defineProperty(window, "clarity", {
@@ -91,18 +92,18 @@ async function observeAdvertisingConsent(page: Page, origin: URL) {
       set(value: unknown) {
         if (typeof value !== "function") {
           command = value;
-          stayedDenied = false;
+          recordViolation();
           return;
         }
         command = new Proxy(value, {
           apply(target, receiver, parameters) {
-            if (parameters[0] === "consentv2" && parameters[1]?.ad_Storage !== "denied") stayedDenied = false;
+            if (parameters[0] === "consentv2" && parameters[1]?.ad_Storage !== "denied") recordViolation();
             return Reflect.apply(target, receiver, parameters);
           },
         });
       },
     });
-  }, origin.origin);
+  }, { expectedOrigin: origin.origin, violationKey: advertisingViolationKey });
 }
 
 async function advertisingConsentStayedDenied(page: Page) {
@@ -213,6 +214,8 @@ if (process.env.CLARITY_STAGING_MODE === "controlled") {
     expect(observed).toEqual({
       firstResult: "initial", queuePreserved: true, beforeReplacement: true, secondResult: "replacement", stayedDenied: false,
     });
+    await page.reload();
+    expect(await page.evaluate(key => window.sessionStorage.getItem(key), advertisingViolationKey)).toBe("1");
   });
 
   test("collection envelope preserves only the verified SDK gzip marker and exact CORS metadata", () => {
@@ -367,6 +370,7 @@ async function fulfillProvider(route: Route, lane: Lane, mode: Mode, origin: URL
   const remaining = deadline - Date.now();
   if (remaining <= 0) throw new Error("CLARITY_OBSERVATION_EXPIRED");
   record("unconfirmed");
+  console.log(lane === "tag" ? "Clarity provider tag request unconfirmed" : "Clarity provider collection request unconfirmed");
   const response = await fetch(request.url(), {
     method: lane === "tag" ? "GET" : "POST",
     // Send no browser credentials or cookie jar. Preserve only the verified upload metadata.
@@ -468,8 +472,11 @@ test("Clarity transport and cookies follow the staged app's saved preference", a
   async function verifyDenial(expected: "absent" | "denied", period: Exclude<Phase, "granted" | "withdrawing">) {
     await page.waitForLoadState("networkidle");
     const currentPreference = await preference(page, site, project);
-    const cookieCount = (await cookies(context, origin)).length;
     await expect(page.locator("#analytics-microsoft-clarity")).toHaveCount(0);
+    if (period === "withdrawn") {
+      expect(await page.evaluate(key => window.sessionStorage.getItem(key), advertisingViolationKey)).toBeNull();
+    }
+    const cookieCount = (await cookies(context, origin)).length;
     const receipt = { preference: currentPreference, attempts: attempts[period], cookieCount };
     expect(receipt).toEqual({ preference: expected, attempts: 0, cookieCount: 0 });
     return receipt;
