@@ -569,6 +569,8 @@ test("runs the protected Queue diagnostics shell without forwarding credentials 
   const workflow = parse(readFileSync(new URL(".github/workflows/background-job-delivery-topology.yml", root), "utf8"));
   const onlyDispatch = { workflow_dispatch: { inputs: {
     expected_revision: { description: "Exact reviewed main revision approved for Queue topology diagnosis", required: true, type: "string" },
+    published_worker_sha256: { description: "Fingerprint of the Worker in the retained publication record", required: false, type: "string" },
+    published_version_sha256: { description: "Fingerprint of the version in the retained publication record", required: false, type: "string" },
   } } };
   assert.deepEqual(workflow.on, onlyDispatch);
   assert.deepEqual(workflow.permissions, { contents: "read" });
@@ -595,6 +597,8 @@ test("runs the protected Queue diagnostics shell without forwarding credentials 
     CLOUDFLARE_API_TOKEN: "${{ secrets.CLOUDFLARE_QUEUE_STAGING_API_TOKEN }}",
     QUEUE_STAGING_PRIMARY_ID: "${{ vars.QUEUE_STAGING_PRIMARY_ID }}",
     QUEUE_STAGING_DEAD_LETTER_ID: "${{ vars.QUEUE_STAGING_DEAD_LETTER_ID }}",
+    QUEUE_PUBLISHED_WORKER_SHA256: "${{ inputs.published_worker_sha256 }}",
+    QUEUE_PUBLISHED_VERSION_SHA256: "${{ inputs.published_version_sha256 }}",
   });
   assert.equal(diagnostic.if, undefined);
   assert.equal(job["continue-on-error"], undefined);
@@ -638,7 +642,7 @@ test("runs the protected Queue diagnostics shell without forwarding credentials 
   const primaryPeek = ["POST", `${primaryUrl}/messages/peek`, { batch_size: 4 }, 200, envelope({ messages: [] })];
   const deadLetterPeek = ["POST", `${deadLetterUrl}/messages/peek`, { batch_size: 4 }, 200, envelope({ messages: [message()] })];
 
-  function runDiagnostic(expectedCalls) {
+  function runDiagnostic(expectedCalls, publishedInputs = {}, expectedExit = 0) {
     const read = `
       const expected = ${JSON.stringify(expectedCalls)};
       let unexpected = false;
@@ -664,11 +668,16 @@ test("runs the protected Queue diagnostics shell without forwarding credentials 
       cwd: root, encoding: "utf8", env: {
         PATH: process.env.PATH, CLOUDFLARE_ACCOUNT_ID: accountId, CLOUDFLARE_API_TOKEN: token,
         QUEUE_STAGING_PRIMARY_ID: primaryQueueId, QUEUE_STAGING_DEAD_LETTER_ID: deadLetterQueueId,
-        NODE_OPTIONS: "--import=data:text/javascript," + encodeURIComponent(read),
+        NODE_OPTIONS: "--import=data:text/javascript," + encodeURIComponent(read), ...publishedInputs,
       },
     });
     assert.equal(observed.error, undefined);
-    assert.equal(observed.status, 0, observed.stderr);
+    assert.equal(observed.status, expectedExit, observed.stderr);
+    if (expectedExit !== 0) {
+      assert.equal(observed.stderr, "Queue topology diagnostic setup or execution failed.\n");
+      assert.equal(observed.stdout, "");
+      return undefined;
+    }
     assert.equal(observed.stderr, "");
     for (const secret of [token, accountId, primaryQueueId, deadLetterQueueId, privateCanary, "opaque-id", "opaque-ref"]) {
       assert.equal(observed.stdout.includes(secret), false);
@@ -709,4 +718,20 @@ test("runs the protected Queue diagnostics shell without forwarding credentials 
   assert.deepEqual(runDiagnostic([workerResponse, ...queueReads, ...queueReads, refusedPeek]).queueResumeBaseline, {
     outcome: "peek-unconfirmed",
   });
+
+  const { createHash } = await import("node:crypto");
+  const publishedWorkerId = "6".repeat(32);
+  const pinnedWorker = createHash("sha256").update(publishedWorkerId).digest("hex");
+  const deploymentUrl = workersListUrl.replace("/workers/workers?page=1&per_page=100", "/workers/scripts/stateful-validation-staging/deployments");
+  const observedPublication = runDiagnostic([
+    ["GET", workersListUrl, null, 200, envelope([{ id: publishedWorkerId, name: "stateful-validation-staging" }])],
+    ["GET", deploymentUrl, null, 200, envelope({ deployments: [] })],
+  ], {
+    QUEUE_PUBLISHED_WORKER_SHA256: pinnedWorker,
+    QUEUE_PUBLISHED_VERSION_SHA256: "b".repeat(64),
+  });
+  assert.deepEqual(observedPublication.identity, { worker: "matched", version: "refused" });
+  assert.doesNotMatch(JSON.stringify(observedPublication), new RegExp(publishedWorkerId, "u"));
+  runDiagnostic([], { QUEUE_PUBLISHED_WORKER_SHA256: pinnedWorker }, 1);
+  runDiagnostic([], { QUEUE_PUBLISHED_VERSION_SHA256: "b".repeat(64) }, 1);
 });
