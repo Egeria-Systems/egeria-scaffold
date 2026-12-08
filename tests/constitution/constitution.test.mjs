@@ -2983,6 +2983,7 @@ test("the Clarity workflow cannot deploy without its compiled checks, exact pred
     "Prepare exact generated app", "Prepare staging artifact", "Test controlled preview", "Deploy closed Worker",
     "Upload parked Worker identity", "Open protected Worker route", "Verify protected readiness", "Test protected Clarity journey",
     "Record protected browser outcomes", "Close protected Worker route", "Verify closed anonymous access", "Upload staging closure evidence",
+    "Upload protected staging receipt", "Report protected traffic checkpoint",
   ];
   assert.deepEqual(protectedJob.steps.map(step => step.name).filter(name => order.includes(name)), order);
   for (const step of protectedJob.steps) {
@@ -2993,6 +2994,7 @@ test("the Clarity workflow cannot deploy without its compiled checks, exact pred
     assert.equal(step["continue-on-error"], undefined, step.name);
     if (secrets.has(step.name) && step.name !== "Close protected Worker route") assert.equal(step.if, undefined, step.name);
   }
+  assert.equal(steps["Test controlled preview"].if, undefined);
   assert.equal(steps["Test controlled preview"].env.CLARITY_STAGING_MODE, "controlled");
   assert.equal(steps["Test controlled preview"].env.DEPLOY_URL, undefined);
   assert.equal(steps["Test protected Clarity journey"].env.CLARITY_STAGING_MODE, "live");
@@ -3000,15 +3002,64 @@ test("the Clarity workflow cannot deploy without its compiled checks, exact pred
     assert.match(step.run, /clarity-provider\.spec\.ts --project=chromium --workers=1 --retries=0/u);
   }
   assert.match(steps["Deploy closed Worker"].run,
-    /clarity-staging\.mjs verify-closed[\s\S]+unset CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_DEPLOY_API_TOKEN[\s\S]+check:prepared-artifact verify staging[\s\S]+git ls-remote --exit-code origin refs\/heads\/main[\s\S]+opennextjs-cloudflare deploy --env staging --name integration-test-deploy[\s\S]+--x-provision=false --x-auto-create=false[\s\S]+clarity-staging\.mjs record/u);
+    /clarity-staging\.mjs verify-closed[\s\S]+unset CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_DEPLOY_API_TOKEN[\s\S]+check:prepared-artifact verify staging[\s\S]+remote_main="\$\(git ls-remote --exit-code origin refs\/heads\/main\)"\s+test "\$remote_main" = "\$EXPECTED_REVISION"\$'\\t'refs\/heads\/main[\s\S]+opennextjs-cloudflare deploy --env staging --name integration-test-deploy[\s\S]+--x-provision=false --x-auto-create=false[\s\S]+clarity-staging\.mjs record/u);
   assert.equal(steps["Close protected Worker route"].if,
     "always() && (steps.open.outcome == 'success' || steps.open.outcome == 'failure' || steps.open.outcome == 'cancelled')");
   assert.equal(steps["Close protected Worker route"].env.CLARITY_ROUTE_OPEN_OUTCOME, "${{ steps.open.outcome }}");
   assert.equal(steps["Verify closed anonymous access"].if, "always() && steps.close.outcome == 'success'");
   assert.equal(steps["Upload staging closure evidence"].if, "always() && steps.closed_access.outcome == 'success'");
   assert.equal(steps["Upload protected staging receipt"].if, "success() && steps.browser_receipt.outcome == 'success' && steps.closed_access.outcome == 'success'");
+  assert.equal(steps["Upload protected staging receipt"].id, "protected_receipt");
+  const checkpoint = steps["Report protected traffic checkpoint"];
+  assert.equal(checkpoint.if, "always() && (steps.protected_browser.outcome == 'success' || steps.protected_browser.outcome == 'failure' || steps.protected_browser.outcome == 'cancelled')");
+  assert.equal(checkpoint.env.CLARITY_PROTECTED_RECEIPT_OUTCOME, "${{ steps.protected_receipt.outcome }}");
   assert.doesNotMatch(JSON.stringify(protectedJob.steps.filter(step => step.uses?.startsWith("actions/upload-artifact"))),
     /deploy\.log|browser\.log|browser-result\.json|test-results|playwright-report/u);
+});
+
+test("Clarity keeps sanitized provider evidence through protected receipt publication", async (context) => {
+  const workflow = parse(await readRepositoryFile(".github/workflows/clarity-certification.yml"));
+  const steps = Object.fromEntries(workflow.jobs["verify-and-deploy"].steps.map(step => [step.name, step]));
+  const denial = { preference: "denied", attempts: 0, cookieCount: 0 };
+  const browser = {
+    mode: "live", freshDenial: { ...denial, preference: "absent" }, persistedDenial: denial,
+    grant: {
+      preference: "granted", adStorageDenied: true, tagStatus: 200, collectionStatus: 204,
+      cookies: [{ name: "_clck", scope: "exact-host", path: "/" }],
+    },
+    withdrawal: { ...denial, blockedBeforeReload: 0 },
+  };
+  const checkpoint = {
+    mode: "live", lanes: { tag: 200, collection: 204 },
+    refusals: { applicationMethod: 0, applicationDiagnostic: 0, unsupportedRoute: 0, consentOrWindow: 0, budget: 0, providerTransport: 0 },
+  };
+  const revision = "5".repeat(40);
+  for (const outcome of ["skipped", "failure", "success"]) {
+    const runner = await mkdtemp(join(tmpdir(), "egeria-clarity-checkpoint-"));
+    context.after(() => rm(runner, { recursive: true, force: true }));
+    const directory = join(runner, "clarity-staging");
+    await mkdir(directory);
+    const browserResult = join(directory, "browser-result.json");
+    const checkpointFile = browserResult + ".checkpoint";
+    await writeFile(browserResult, JSON.stringify(browser));
+    await writeFile(checkpointFile, JSON.stringify(checkpoint));
+    const env = {
+      PATH: dirname(process.execPath) + ":/usr/bin:/bin",
+      DEPLOY_URL: "https://integration-test-deploy.sample-stage.workers.dev",
+      GITHUB_REPOSITORY: "Egeria-Systems/egeria-scaffold",
+      GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_RUN_ATTEMPT: "1",
+      GITHUB_SHA: revision, EXPECTED_REVISION: revision, RUNNER_TEMP: runner, EVIDENCE_DIRECTORY: directory,
+      CLARITY_PROTECTED_RECEIPT_OUTCOME: outcome,
+    };
+    const runStep = name => execFileAsync("/bin/bash", ["-e", "-c", steps[name].run], { cwd: repositoryRoot, env, timeout: 5000 });
+    await runStep("Record protected browser outcomes");
+    assert.deepEqual(JSON.parse(await readFile(join(directory, "browser-journey.json"), "utf8")), browser);
+    await assert.rejects(access(browserResult), { code: "ENOENT" });
+    assert.deepEqual(JSON.parse(await readFile(checkpointFile, "utf8")), checkpoint, outcome);
+    const { stdout } = await runStep("Report protected traffic checkpoint");
+    assert.equal(stdout, outcome === "success" ? "" : "Clarity traffic checkpoint " + JSON.stringify(checkpoint) + "\n", outcome);
+    await assert.rejects(access(checkpointFile), { code: "ENOENT" });
+  }
 });
 
 test("the Web3Forms deploy shell stops on tampered artifacts or stale main before any Worker write", async (context) => {

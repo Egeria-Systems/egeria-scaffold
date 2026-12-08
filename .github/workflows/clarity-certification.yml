@@ -313,7 +313,6 @@ jobs:
         run: |
           trap 'rm -f "$EVIDENCE_DIRECTORY/browser-result.json"' EXIT
           node scripts/clarity-staging.mjs browser-receipt
-          rm -f "$EVIDENCE_DIRECTORY/browser-result.json.checkpoint" "$EVIDENCE_DIRECTORY/browser-result.json.checkpoint.pending"
 
       - name: Close protected Worker route
         id: close
@@ -341,15 +340,8 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      - name: Report protected traffic checkpoint
-        if: always() && (steps.protected_browser.outcome == 'failure' || steps.protected_browser.outcome == 'cancelled' || steps.browser_receipt.outcome == 'failure' || steps.browser_receipt.outcome == 'cancelled')
-        env:
-          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
-        run: |
-          trap 'rm -f "$EVIDENCE_DIRECTORY/browser-result.json.checkpoint" "$EVIDENCE_DIRECTORY/browser-result.json.checkpoint.pending"' EXIT
-          node scripts/clarity-staging.mjs browser-checkpoint
-
       - name: Upload protected staging receipt
+        id: protected_receipt
         if: success() && steps.browser_receipt.outcome == 'success' && steps.closed_access.outcome == 'success'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
@@ -362,3 +354,14 @@ jobs:
             ${{ runner.temp }}/clarity-staging/closure-receipt.json
           if-no-files-found: error
           retention-days: 7
+
+      - name: Report protected traffic checkpoint
+        if: always() && (steps.protected_browser.outcome == 'success' || steps.protected_browser.outcome == 'failure' || steps.protected_browser.outcome == 'cancelled')
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          CLARITY_PROTECTED_RECEIPT_OUTCOME: ${{ steps.protected_receipt.outcome }}
+        run: |
+          trap 'rm -f "$EVIDENCE_DIRECTORY/browser-result.json.checkpoint" "$EVIDENCE_DIRECTORY/browser-result.json.checkpoint.pending"' EXIT
+          if [ "$CLARITY_PROTECTED_RECEIPT_OUTCOME" != success ]; then
+            node scripts/clarity-staging.mjs browser-checkpoint
+          fi

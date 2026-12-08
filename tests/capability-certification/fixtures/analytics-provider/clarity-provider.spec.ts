@@ -75,6 +75,42 @@ async function adStorageDenied(page: Page) {
   });
 }
 
+async function observeAdvertisingConsent(page: Page, origin: URL) {
+  await page.addInitScript((expectedOrigin) => {
+    if (window.location.origin !== expectedOrigin || window !== window.top) return;
+    let command: unknown;
+    let stayedDenied = true;
+    const getCommand = () => command;
+    Object.defineProperty(window, "__egeriaClarityAdvertisingDenied", {
+      value: () => stayedDenied && typeof command === "function" &&
+        Object.getOwnPropertyDescriptor(window, "clarity")?.get === getCommand,
+    });
+    Object.defineProperty(window, "clarity", {
+      configurable: true,
+      get: getCommand,
+      set(value: unknown) {
+        if (typeof value !== "function") {
+          command = value;
+          stayedDenied = false;
+          return;
+        }
+        command = new Proxy(value, {
+          apply(target, receiver, parameters) {
+            if (parameters[0] === "consentv2" && parameters[1]?.ad_Storage !== "denied") stayedDenied = false;
+            return Reflect.apply(target, receiver, parameters);
+          },
+        });
+      },
+    });
+  }, origin.origin);
+}
+
+async function advertisingConsentStayedDenied(page: Page) {
+  return page.evaluate(() => (window as Window & {
+    __egeriaClarityAdvertisingDenied?: () => boolean;
+  }).__egeriaClarityAdvertisingDenied?.() === true);
+}
+
 async function cookies(context: BrowserContext, origin: URL) {
   const accountSite = origin.hostname.split(".").slice(1).join(".");
   return (await context.cookies()).filter(({ name }) => name === "_clck" || name === "_clsk")
@@ -151,6 +187,34 @@ function installClarityRouting(context: BrowserContext, origin: URL, mode: Mode,
 
 if (process.env.CLARITY_STAGING_MODE === "controlled") {
   test.use({ launchOptions: { args: ["--host-resolver-rules=MAP * ~NOTFOUND"] } });
+  test("advertising consent observation follows command replacement and preserves calls", async ({ page, baseURL }) => {
+    const { origin } = requireInputs(baseURL);
+    await observeAdvertisingConsent(page, origin);
+    await page.route(new URL("/observation", origin).href, route => route.fulfill({
+      status: 200, contentType: "text/html", body: '<link rel="icon" href="data:,"><title>Consent observation</title>',
+    }));
+    await page.goto(new URL("/observation", origin).href);
+    const observed = await page.evaluate(() => {
+      type Command = ((this: { kind: string }, ...parameters: unknown[]) => string) & { q?: unknown[][] };
+      const browser = window as Window & { clarity?: Command; __egeriaClarityAdvertisingDenied?: () => boolean };
+      const stub: Command = function (...parameters) {
+        (stub.q ??= []).push(parameters);
+        return this.kind;
+      };
+      browser.clarity = stub;
+      const firstResult = browser.clarity.call({ kind: "initial" }, "consentv2", { ad_Storage: "denied" });
+      const queuePreserved = browser.clarity.q === stub.q && stub.q?.length === 1;
+      const beforeReplacement = browser.__egeriaClarityAdvertisingDenied?.();
+      browser.clarity = function () { return this.kind; };
+      const secondResult = browser.clarity.call({ kind: "replacement" }, "consentv2", { ad_Storage: "granted" });
+      browser.clarity.call({ kind: "replacement" }, "consentv2", { ad_Storage: "denied" });
+      return { firstResult, queuePreserved, beforeReplacement, secondResult, stayedDenied: browser.__egeriaClarityAdvertisingDenied?.() };
+    });
+    expect(observed).toEqual({
+      firstResult: "initial", queuePreserved: true, beforeReplacement: true, secondResult: "replacement", stayedDenied: false,
+    });
+  });
+
   test("collection envelope preserves only the verified SDK gzip marker and exact CORS metadata", () => {
     const origin = "https://integration-test-deploy.synthetic-cluster.workers.dev";
     const zipped = gzipSync("synthetic");
@@ -361,6 +425,7 @@ test("Clarity transport and cookies follow the staged app's saved preference", a
   }
 
   checkpoint();
+  await observeAdvertisingConsent(page, origin);
   page.on("framenavigated", frame => {
     if (frame === page.mainFrame() && phase === "withdrawing") phase = "withdrawn";
   });
@@ -378,6 +443,7 @@ test("Clarity transport and cookies follow the staged app's saved preference", a
       if (requested[lane]) return refuse(route, "budget");
       requested[lane] = true;
       if (await preference(page, site, project) !== "granted" ||
+          !await advertisingConsentStayedDenied(page) ||
           (lane === "tag" && !(adsDenied = await adStorageDenied(page))) ||
           (lane === "collection" && (status.tag !== 200 || !adsDenied)) ||
           phase !== "granted") {
@@ -401,10 +467,11 @@ test("Clarity transport and cookies follow the staged app's saved preference", a
   await expect(action(page, "decline")).toBeVisible();
   async function verifyDenial(expected: "absent" | "denied", period: Exclude<Phase, "granted" | "withdrawing">) {
     await page.waitForLoadState("networkidle");
-    const receipt = { preference: await preference(page, site, project), attempts: attempts[period],
-      cookieCount: (await cookies(context, origin)).length };
-    expect(receipt).toEqual({ preference: expected, attempts: 0, cookieCount: 0 });
+    const currentPreference = await preference(page, site, project);
+    const cookieCount = (await cookies(context, origin)).length;
     await expect(page.locator("#analytics-microsoft-clarity")).toHaveCount(0);
+    const receipt = { preference: currentPreference, attempts: attempts[period], cookieCount };
+    expect(receipt).toEqual({ preference: expected, attempts: 0, cookieCount: 0 });
     return receipt;
   }
   const freshDenial = await verifyDenial("absent", "fresh");
@@ -433,12 +500,14 @@ test("Clarity transport and cookies follow the staged app's saved preference", a
   expect(grantedPreference).toBe("granted");
 
   await action(page, "manage").click();
+  expect(await advertisingConsentStayedDenied(page)).toBe(true);
   const reloaded = page.waitForEvent("framenavigated", { predicate: frame => frame === page.mainFrame() });
   phase = "withdrawing";
   await action(page, "decline").click();
   await reloaded;
   await expect(action(page, "manage")).toBeVisible();
   const withdrawal = await verifyDenial("denied", "withdrawn");
+  expect(attempts.withdrawn).toBe(0);
   expect(refusedGrant).toBe(0);
   expect(attempts.granted).toBeLessThanOrEqual(refusalLimit);
   expect(attempts.withdrawing).toBeLessThanOrEqual(refusalLimit);
