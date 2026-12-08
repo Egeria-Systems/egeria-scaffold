@@ -218,6 +218,11 @@ test("holds unsafe automation for a changed version, extra schedule, or unconfir
     await assert.rejects(closeD1Worker(authority, candidate, true, adapters), /D1_STAGING_CLEANUP_IDENTITY/u);
     assert.deepEqual(actions, []);
   }
+  const unownedSchedule = workerAdapters({ schedules: [authority.cron] });
+  await assert.rejects(closeD1Worker(authority, candidate, undefined, unownedSchedule.adapters),
+    /D1_STAGING_CLEANUP_IDENTITY_INVALID/u);
+  assert.deepEqual(unownedSchedule.actions, []);
+
   const { actions, adapters } = workerAdapters({ schedules: [authority.cron] });
   await assert.rejects(closeD1Worker(authority, candidate, false, adapters), /D1_STAGING_ARM_UNCONFIRMED/u);
   assert.deepEqual(actions, ["inert-baseline", [], "park", "propagate", "check-ingress"]);
@@ -228,7 +233,17 @@ test("independent observation requires exact native slot, exact deployed version
   const authority = bindD1Authority(approvedInput);
   const witness = { versionId: candidate.versionId, event: "D1_SCHEDULED_WITNESS_PASSED", scheduledTime: epoch };
   const observation = { events: [witness, witness], database: migratedData };
-  assert.deepEqual(validateD1Observation(authority, candidate, observation), { matchingEvents: 2, duplicateInvocations: 1 });
+  assert.deepEqual(validateD1Observation(authority, candidate, observation), { matchingEvents: 2 });
+  const first = { ...witness, requestId: "observed-request-one" };
+  const second = { ...witness, requestId: "observed-request-two" };
+  for (const unidentified of [witness, { ...witness, requestId: "" }, { ...witness, requestId: " " }]) {
+    assert.deepEqual(validateD1Observation(authority, candidate, { ...observation, events: [first, unidentified] }),
+      { matchingEvents: 2 });
+  }
+  assert.deepEqual(validateD1Observation(authority, candidate, { ...observation, events: [first, first] }),
+    { matchingEvents: 2, distinctInvocations: 1, duplicateInvocations: 0 });
+  assert.deepEqual(validateD1Observation(authority, candidate, { ...observation, events: [first, first, second] }),
+    { matchingEvents: 3, distinctInvocations: 2, duplicateInvocations: 1 });
   for (const invalid of [
     { ...observation, events: [] },
     { ...observation, events: [{ ...witness, versionId }] },
@@ -409,6 +424,119 @@ test("always-run cleanup distinguishes refused deployment intent from an unconfi
   }
 });
 
+
+test("always-run cleanup parks the journaled version after failed qualification", async () => {
+  const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const scratch = await mkdtemp(join(tmpdir(), "d1-qualification-cleanup-"));
+  try {
+    const directory = join(scratch, "application-persistence-certification");
+    await mkdir(join(directory, "receipts"), { recursive: true });
+    const write = (name, value) => writeFile(join(directory, name + ".json"), JSON.stringify(value));
+    await write("authority", approvedInput);
+    await write("start", { startedAt });
+    await write("deploy-intent", { authoritySha256: approvedInput.authoritySha256 });
+    await write("deployed-version", { authoritySha256: approvedInput.authoritySha256, versionId: candidate.versionId });
+    const trace = join(scratch, "provider-trace.jsonl");
+    const preload = join(scratch, "closed-worker-provider.mjs");
+    const parked = { ...activeBaseline, deploymentId: "00000000-0000-4000-8000-000000000006" };
+    await writeFile(preload, `
+      import assert from "node:assert/strict";
+      import { appendFileSync } from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import timers from "node:timers/promises";
+
+      const { candidate, parked, input, trace } = ${JSON.stringify({ candidate, parked, input, trace })};
+      const worker = "/stateful-d1-validation-staging";
+      const scripts = "/workers/scripts" + worker;
+      const versions = "/workers/workers" + worker + "/versions/";
+      let active = { ...candidate, versionId: process.env.D1_TEST_ACTIVE_VERSION };
+      const schedule = process.env.D1_TEST_SCHEDULE;
+      const observe = (method, path) => appendFileSync(trace, JSON.stringify([method, path]) + "\\n");
+
+      timers.setTimeout = async delay => assert.equal(delay, 15 * 60_000);
+      syncBuiltinESMExports();
+      globalThis.fetch = async (url, options) => {
+        if (url.startsWith(input.origin + "/")) {
+          const path = url.slice(input.origin.length);
+          assert.equal(options.redirect, "manual");
+          assert(["/api/health", "/"].includes(path));
+          observe("anonymous", path);
+          return new Response(null, { status: 403 });
+        }
+        const api = "https://api.cloudflare.com/client/v4/accounts/" + input.accountId;
+        assert(url.startsWith(api + "/"));
+        const path = url.slice(api.length);
+        observe(options.method, path);
+        let result;
+        if (path === scripts + "/deployments" && options.method === "POST") {
+          const target = { strategy: "percentage", versions: [{ version_id: parked.versionId, percentage: 100 }] };
+          assert.deepEqual(JSON.parse(options.body), target);
+          active = parked;
+          result = { id: parked.deploymentId, ...target };
+        } else {
+          assert.equal(options.method, "GET");
+          result = {
+            "/workers/subdomain": { subdomain: "isolated-test" },
+            [scripts + "/deployments"]: { deployments: [{
+              id: active.deploymentId, created_on: "2026-12-08T03:09:00Z",
+              versions: [{ version_id: active.versionId, percentage: 100 }],
+            }] },
+            [scripts + "/subdomain"]: { enabled: false, previews_enabled: false },
+            [scripts + "/secrets"]: [],
+            "/workers/domains?service=stateful-d1-validation-staging": [],
+            [scripts + "/schedules"]: { schedules: schedule ? [{ cron: schedule }] : [] },
+            [versions + candidate.versionId]: {
+              id: candidate.versionId, bindings: [], assets: { config: { run_worker_first: false } },
+            },
+            [versions + parked.versionId]: { id: parked.versionId, bindings: [] },
+          }[path];
+        }
+        assert.notEqual(result, undefined, path);
+        return Response.json({ success: true, result });
+      };
+    `);
+    const close = (activeVersion = candidate.versionId, schedule = "") => execFileSync(process.execPath,
+      ["--import", preload, fileURLToPath(owner), "close"], {
+        env: {
+          PATH: process.env.PATH, RUNNER_TEMP: scratch, GITHUB_SHA: input.revision, EXPECTED_REVISION: input.revision,
+          GITHUB_REF: "refs/heads/main", GITHUB_RUN_ATTEMPT: "1", GITHUB_REPOSITORY: "Egeria-Systems/egeria-scaffold",
+          D1_WORKER_TOKEN: "synthetic-unused-token", D1_TEST_ACTIVE_VERSION: activeVersion, D1_TEST_SCHEDULE: schedule,
+        },
+        encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+      });
+    const calls = async () => (await readFile(trace, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+    const result = JSON.parse(close());
+    assert.equal(result.ok, true);
+    assert.equal(result.closedVersionFingerprint, hash(parked.versionId));
+    const recovery = await calls();
+    const mutations = recovery.filter(([method]) => method === "PUT" || method === "POST");
+    assert.deepEqual(mutations, [["POST", "/workers/scripts/stateful-d1-validation-staging/deployments"]]);
+    const baselineDetail = "/workers/workers/stateful-d1-validation-staging/versions/" + parked.versionId;
+    assert.equal(recovery.filter(([method, path]) => method === "GET" && path === baselineDetail).length, 2);
+    assert(!recovery.some(([, path]) => path.endsWith("/versions/" + candidate.versionId)));
+    assert.deepEqual(recovery.slice(-2), [["anonymous", "/api/health"], ["anonymous", "/"]]);
+    const receipt = JSON.parse(await readFile(join(directory, "receipts", "closure.json"), "utf8"));
+    assert.equal(receipt.closedVersionFingerprint, hash(parked.versionId));
+
+    const refused = error => error.status === 1 && error.stderr.includes("D1_STAGING_CLEANUP_IDENTITY_INVALID");
+    assert.throws(() => close(versionId), refused);
+    assert.throws(() => close(candidate.versionId, "0 0 1 1 *"), refused);
+    assert.throws(() => close(candidate.versionId, "35 3 8 12 *"), refused);
+    const refusals = (await calls()).slice(recovery.length);
+    assert(refusals.every(([method]) => method === "GET"));
+
+    await write("arm-intent", { authoritySha256: approvedInput.authoritySha256, cron: "0 0 1 1 *" });
+    assert.throws(close, refused);
+    await write("arm-intent", { authoritySha256: approvedInput.authoritySha256, cron: "35 3 8 12 *" });
+    await write("deployed", { ...candidate, authoritySha256: approvedInput.authoritySha256, versionId });
+    assert.throws(close, refused);
+    assert.equal((await calls()).length, recovery.length + refusals.length);
+  } finally {
+    await rm(scratch, { recursive: true });
+  }
+});
 
 test("arming refuses late Cron, deployment and time changes before the list write", async context => {
   const { armD1Schedule, bindD1Authority } = await import(owner);

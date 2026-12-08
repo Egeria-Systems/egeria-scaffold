@@ -240,21 +240,30 @@ export async function armD1Schedule(authority, candidate, startedAt, worker) {
 }
 
 export async function closeD1Worker(authority, candidate, armConfirmed, worker) {
-  requireWorkerIdentity(candidate);
-  const current = await worker.inspect();
-  requireD1(sameWorker(current, candidate) && Array.isArray(current.schedules) &&
-    (current.schedules.length === 0 || hasSingleton(current.schedules, authority.cron)), "CLEANUP_IDENTITY_INVALID");
+  const expectedDeploymentId = candidate?.deploymentId;
+  requireD1(uuidPattern.test(candidate?.versionId) && candidate.versionId !== authority.baseline.versionId &&
+    (expectedDeploymentId === undefined || uuidPattern.test(expectedDeploymentId)), "CLEANUP_IDENTITY_INVALID");
+
+  const current = await worker.inspect("cleanup");
+  const ownsSchedule = expectedDeploymentId !== undefined && typeof armConfirmed === "boolean";
+  requireD1(current?.versionId === candidate.versionId && uuidPattern.test(current.deploymentId) &&
+    current.deploymentId !== authority.baseline.deploymentId &&
+    (expectedDeploymentId === undefined || current.deploymentId === expectedDeploymentId) &&
+    Array.isArray(current.schedules) &&
+    (current.schedules.length === 0 || (ownsSchedule && hasSingleton(current.schedules, authority.cron))),
+  "CLEANUP_IDENTITY_INVALID");
+
   await worker.verifyBaseline(authority.baseline.versionId);
   const latest = await worker.readScheduleState();
-  requireD1(sameWorker(latest, candidate) && Array.isArray(latest.schedules) &&
+  requireD1(sameWorker(latest, current) && Array.isArray(latest.schedules) &&
     latest.schedules.length === current.schedules.length &&
     latest.schedules.every((cron, index) => cron === current.schedules[index]), "CLEANUP_IDENTITY_INVALID");
   if (latest.schedules.length !== 0) await worker.setSchedules([]);
-  const unarmed = await worker.inspect();
-  requireD1(sameWorker(unarmed, candidate) && unarmed.schedules?.length === 0, "CLEANUP_IDENTITY_INVALID");
+  const unarmed = await worker.inspect("cleanup");
+  requireD1(sameWorker(unarmed, current) && unarmed.schedules?.length === 0, "CLEANUP_IDENTITY_INVALID");
   const parked = await worker.activateBaseline();
   requireWorkerIdentity(parked);
-  requireD1(parked.versionId === authority.baseline.versionId && parked.deploymentId !== candidate.deploymentId, "CLEANUP_IDENTITY_INVALID");
+  requireD1(parked.versionId === authority.baseline.versionId && parked.deploymentId !== current.deploymentId, "CLEANUP_IDENTITY_INVALID");
   await worker.propagate(propagationTime);
   const closed = await worker.inspect("baseline");
   requireD1(sameWorker(parked, closed) && closed.schedules?.length === 0, "CLEANUP_IDENTITY_INVALID");
@@ -269,7 +278,11 @@ export function validateD1Observation(authority, candidate, observation) {
   requireD1(Array.isArray(events) && events.length > 0 && events.length <= 100 && events.every(event =>
     event?.versionId === candidate.versionId && event.event === witnessEvent && event.scheduledTime === authority.epoch) &&
     exactMigrationWitness(observation.database), "OBSERVATION_INVALID");
-  return { matchingEvents: events.length, duplicateInvocations: events.length - 1 };
+  const counts = { matchingEvents: events.length };
+  const requestIds = events.map(event => event.requestId);
+  if (!requestIds.every(id => typeof id === "string" && /^\S+$/u.test(id))) return counts;
+  const distinctInvocations = new Set(requestIds).size;
+  return { ...counts, distinctInvocations, duplicateInvocations: distinctInvocations - 1 };
 }
 
 
@@ -372,7 +385,7 @@ export function createD1WorkerControl(authority, token, request = fetch, anonymo
     requireD1(Array.isArray(domains) && domains.length === 0, "WORKER_INGRESS_INVALID");
     if (mode === "baseline") {
       await verifyBaseline(identity.versionId);
-    } else {
+    } else if (mode !== "cleanup") {
       const detail = await api(versionPath + identity.versionId);
       requireD1(detail?.id === identity.versionId, "WORKER_IDENTITY_INVALID");
       requireWorkerBindings(detail.bindings, authority, false);
@@ -380,7 +393,7 @@ export function createD1WorkerControl(authority, token, request = fetch, anonymo
       requireD1(assetsRouting === true || (Array.isArray(assetsRouting) && assetsRouting.length === 1 &&
         assetsRouting[0] === "/*"), "WORKER_INGRESS_INVALID");
     }
-    // Recheck the active version after reading its bindings and the script-level control plane.
+    // Recheck active identity and schedules after the script-level and version checks.
     const current = await readScheduleState();
     requireD1(sameWorker(identity, current), "WORKER_IDENTITY_INVALID");
     return current;
@@ -875,17 +888,17 @@ async function executeStagingCommand(name, environment) {
     requireD1(false, "DEPLOY_UNCONFIRMED");
   }
   requireD1(version.authoritySha256 === authority.authoritySha256, "CLEANUP_IDENTITY_INVALID");
-  let deployed = await optional("deployed");
-  if (!deployed) {
-    const actual = await worker.inspect();
-    requireD1(actual.versionId === version.versionId && actual.deploymentId !== authority.baseline.deploymentId &&
-      actual.schedules.length === 0, "CLEANUP_IDENTITY_INVALID");
-    deployed = { ...context, versionId: actual.versionId, deploymentId: actual.deploymentId };
-  }
-  requireD1(deployed.authoritySha256 === authority.authoritySha256, "CLEANUP_IDENTITY_INVALID");
-  const armPending = await optional("arm-intent") && !wasD1WriteRefused(await optional("arm-refused"), authority);
-  const armConfirmed = armPending ? Boolean(await optional("arm-confirmed")) : undefined;
-  const closed = await closeD1Worker(authority, deployed, armConfirmed, { ...worker, propagate: sleep });
+  const deployed = await optional("deployed");
+  requireD1(deployed === undefined || (deployed?.authoritySha256 === authority.authoritySha256 &&
+    deployed.versionId === version.versionId && uuidPattern.test(deployed.deploymentId)), "CLEANUP_IDENTITY_INVALID");
+  const armIntent = await optional("arm-intent");
+  requireD1(armIntent === undefined || (armIntent?.authoritySha256 === authority.authoritySha256 &&
+    armIntent.cron === authority.cron), "CLEANUP_IDENTITY_INVALID");
+  const armAttempted = armIntent && !wasD1WriteRefused(await optional("arm-refused"), authority);
+  const armConfirmed = armAttempted
+    ? (await optional("arm-confirmed"))?.authoritySha256 === authority.authoritySha256 : undefined;
+  const closed = await closeD1Worker(authority, deployed ?? { versionId: version.versionId }, armConfirmed,
+    { ...worker, propagate: sleep });
   const result = { ...context, workerFingerprint: workerFingerprint(closed), closedVersionFingerprint: sha256(closed.versionId),
     runtimeSecrets: 0, schedules: 0, workersDev: false, previewUrls: false, databaseBinding: false,
     propagationMinutes: 15, independentClosureReadbackRequired: true };
