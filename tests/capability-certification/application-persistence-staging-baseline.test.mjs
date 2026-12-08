@@ -1,0 +1,345 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+
+const owner = new URL("../../scripts/application-persistence-staging-baseline.mjs", import.meta.url);
+const workflow = new URL("../../.github/workflows/application-persistence-baseline.yml", import.meta.url);
+const { parse } = createRequire(new URL("../../packages/builder-core/package.json", import.meta.url))("yaml");
+const hash = value => createHash("sha256").update(value).digest("hex");
+const workerName = "stateful-d1-validation-staging";
+const accountId = "a".repeat(32);
+const workerId = "b".repeat(32);
+const versionId = "00000000-0000-4000-8000-000000000001";
+const deploymentId = "00000000-0000-4000-8000-000000000002";
+const revision = "c".repeat(40);
+const runId = "12345";
+const origin = "https://stateful-d1-validation-staging.isolated-test.workers.dev";
+const token = "synthetic-workers-token";
+const moduleBytes = Buffer.from("export default { fetch() { return new Response(null, { status: 404 }); } };\n");
+const moduleSha256 = "5258a0191e02e59aa3ddc118490ae01b3d6533e4ddeb1ce94ddbfd5ace235443";
+const date = "2026-08-04";
+const authoritySha256 = hash(JSON.stringify([1, revision, workerName, accountId, workerName, origin, date, moduleSha256]));
+const input = { accountId, origin, revision, runId, token, authoritySha256 };
+const api = "https://api.cloudflare.com/client/v4/accounts/" + accountId;
+const inventory = "/workers/workers";
+const immutable = inventory + "/" + workerId;
+const script = "/workers/scripts/" + workerName;
+const listPage = "?page=1&per_page=100";
+const github = "https://api.github.com/repos/Egeria-Systems/egeria-scaffold/actions/workflows/application-persistence-baseline.yml/runs" +
+  "?event=workflow_dispatch&head_sha=" + revision + "&per_page=2";
+const versionTag = "d1-baseline-" + authoritySha256;
+const workerReference = { dispatch_namespace_outbounds: [], domains: [], durable_objects: [], queues: [], workers: [] };
+const closedFlags = { enabled: false, previews_enabled: false };
+const versionModule = { name: "worker.mjs", content_type: "application/javascript+module", content_base64: moduleBytes.toString("base64") };
+const createdOn = "2026-12-08T03:05:00.000Z";
+const body = (result, info) => Response.json({
+  success: true, errors: [], result, ...(info === undefined ? {} : { result_info: info }),
+});
+const pagination = count => ({ page: 1, per_page: 100, count, total_count: count, total_pages: count === 0 ? 0 : 1 });
+const metadata = deployed => ({
+  id: workerId, name: workerName, logpush: false, tail_consumers: [], subdomain: { ...closedFlags, url: origin },
+  deployed_on: deployed ? createdOn : null, references: workerReference,
+});
+const version = {
+  id: versionId, main_module: "worker.mjs", compatibility_date: date,
+  annotations: { "workers/tag": versionTag }, modules: [versionModule], bindings: [], env: {},
+};
+const deployment = { id: deploymentId, created_on: createdOn, strategy: "percentage",
+  versions: [{ version_id: versionId, percentage: 100 }] };
+
+test("the baseline workflow binds only the named D1 job and runs the scoped CLI after revision admission", async () => {
+  const workflowSource = await readFile(workflow, "utf8");
+  const parsed = parse(workflowSource);
+  assert.deepEqual(Object.keys(parsed.on), ["workflow_dispatch"]);
+  const inputs = parsed.on.workflow_dispatch.inputs;
+  assert.deepEqual(Object.keys(inputs), ["expected_revision", "authority_sha256"]);
+  assert(Object.values(inputs).every(value => value.required === true && value.type === "string"));
+  assert.deepEqual(parsed.permissions, { contents: "read" });
+  assert.deepEqual(parsed.concurrency, { group: workerName, "cancel-in-progress": false, queue: "max" });
+  assert.deepEqual(Object.keys(parsed.jobs), ["bootstrap"]);
+  const job = parsed.jobs.bootstrap;
+  assert.deepEqual(job.environment, { name: workerName });
+  assert.match(job.if, /github\.repository == 'Egeria-Systems\/egeria-scaffold' && github\.ref == 'refs\/heads\/main' && github\.run_attempt == '1'/u);
+  assert(!JSON.stringify(job.env).includes("secrets."));
+  const command = "node scripts/application-persistence-staging-baseline.mjs bootstrap";
+  const admission = job.steps.findIndex(step => step.run === "node scripts/verify-approved-revision.mjs");
+  const effect = job.steps.findIndex(step => step.run === command);
+  assert(admission >= 0 && effect > admission);
+  assert.deepEqual(Object.keys(job.steps[effect].env).sort(), [
+    "D1_BASELINE_AUTHORITY_SHA256", "D1_STAGING_ACCOUNT_ID", "D1_STAGING_ORIGIN", "D1_WORKER_TOKEN",
+  ]);
+  assert.deepEqual([...workflowSource.matchAll(/\$\{\{\s*secrets\.(\w+)/gu)].map(match => match[1]), [
+    "D1_STAGING_ACCOUNT_ID", "D1_STAGING_ORIGIN", "D1_WORKER_TOKEN",
+  ]);
+  const artifact = job.steps.find(step => step.uses?.startsWith("actions/upload-artifact@"));
+  assert.equal(artifact.if, "always()");
+  assert.match(artifact.with.path, /d1-staging-baseline\/receipts\/\*\.json$/u);
+});
+
+function simulatedProvider(options = {}) {
+  const trace = [];
+  const posts = [];
+  const receipts = [];
+  let mainChecks = 0;
+  let metadataCreated = false;
+  let activated = false;
+  const adapters = {
+    async verifyMain() {
+      mainChecks++;
+      trace.push("exact-main");
+      if (options.staleAt === mainChecks) throw Error("main advanced");
+    },
+    async record(name, evidence) {
+      trace.push(name);
+      receipts.push({ name, evidence });
+    },
+    async request(url, request) {
+      const { method, headers, redirect, signal } = request;
+      assert(signal instanceof AbortSignal);
+      if (url === github) {
+        trace.push("public-run-metadata");
+        assert.equal(headers?.Authorization, undefined);
+        assert.equal(redirect, "error");
+        const run = { id: Number(runId), run_attempt: 1, head_sha: revision, head_branch: "main",
+          event: "workflow_dispatch", path: ".github/workflows/application-persistence-baseline.yml" };
+        return Response.json({ total_count: options.duplicate ? 2 : 1, workflow_runs: [run] });
+      }
+      if (url === origin + "/" || url === origin + "/api/health") {
+        trace.push("anonymous:" + url.slice(origin.length));
+        assert.equal(headers?.Authorization, undefined);
+        assert.equal(redirect, "manual");
+        return new Response(null, { status: options.publicStatus ?? 404 });
+      }
+      assert(url.startsWith(api + "/workers/"));
+      assert.equal(headers.Authorization, "Bearer " + token);
+      assert.equal(redirect, "error");
+      const path = url.slice(api.length);
+      trace.push(method + " " + path);
+      if (method === "POST") {
+        posts.push({ path, payload: JSON.parse(request.body) });
+        if (options.loseResponse === posts.length) throw Error("unconfirmed response " + token);
+        if (path === inventory) {
+          metadataCreated = true;
+          return body({ ...metadata(false), ...(options.createEvidence ?? {}) });
+        }
+        assert(metadataCreated);
+        assert.equal(path, immutable + "/versions?deploy=true");
+        activated = true;
+        return body({ id: versionId });
+      }
+      assert.equal(method, "GET");
+      if (path === "/workers/subdomain") return body({ subdomain: options.accountSubdomain ?? "isolated-test" });
+      if (path === inventory + listPage) {
+        const workers = options.collision ? [{ id: workerId, name: workerName }] : [];
+        return body(workers, options.partialInventory ? { ...pagination(0), total_pages: 2 } : pagination(workers.length));
+      }
+      if (path === immutable + "/versions" + listPage) {
+        const existing = options.existingVersion ? [{ id: versionId }] : [];
+        return body(existing, pagination(existing.length));
+      }
+      if (path === immutable) {
+        assert(metadataCreated);
+        return body({ ...metadata(activated), ...(activated ? options.activeMetadata : options.preActivateMetadata) });
+      }
+      if (path === immutable + "/versions/" + versionId + "?include=modules") return body({ ...version, ...(options.versionEvidence ?? {}) });
+      if (path === script + "/deployments" + listPage) return body({ deployments: [{ ...deployment, ...(options.deploymentEvidence ?? {}) }] }, pagination(1));
+      if (path === script + "/subdomain") return body({ ...closedFlags, ...(options.routeEvidence ?? {}) });
+      if (path === script + "/secrets") return body(options.secrets ?? [], options.secretInfo);
+      if (path === script + "/schedules") return body({ schedules: options.schedules ?? [] }, options.scheduleInfo);
+      if (path === "/workers/domains?service=" + workerName) return body(options.domains ?? [], options.domainInfo);
+      assert.fail(path);
+    },
+  };
+  return { adapters, trace, posts, receipts };
+}
+
+test("creates closed metadata then activates and verifies the exact inert version at 100 percent", async () => {
+  const { bootstrapD1Baseline } = await import(owner);
+  const { adapters, trace, posts, receipts } = simulatedProvider();
+  const result = await bootstrapD1Baseline(input, adapters);
+  assert.equal(hash(moduleBytes), moduleSha256);
+  assert.deepEqual(posts, [
+    { path: inventory, payload: { name: workerName, subdomain: closedFlags } },
+    { path: immutable + "/versions?deploy=true", payload: {
+      annotations: { "workers/tag": versionTag }, main_module: "worker.mjs", compatibility_date: date,
+      modules: [versionModule], bindings: [], cache_options: { enabled: false },
+    } },
+  ]);
+  assert.deepEqual(trace.slice(0, 12), [
+    "public-run-metadata", "metadata-intent", "exact-main", "GET /workers/subdomain", "GET " + inventory + listPage,
+    "POST " + inventory, "metadata-created", "version-intent", "exact-main",
+    "GET " + immutable + "/versions" + listPage, "GET " + immutable, "POST " + immutable + "/versions?deploy=true",
+  ]);
+  const uploaded = (await import("data:application/javascript;base64," + posts[1].payload.modules[0].content_base64)).default;
+  assert.deepEqual(Object.keys(uploaded), ["fetch"]);
+  const unresolved = await uploaded.fetch(new Request(origin + "/anything"));
+  assert.equal(unresolved.status, 404);
+  assert.equal(await unresolved.text(), "");
+  assert.equal(trace.at(-2), "GET " + script + "/deployments" + listPage);
+  assert.equal(receipts.at(-1).name, "baseline-ready");
+  assert.equal(result.workerFingerprint, hash(workerId));
+  assert.equal(result.versionFingerprint, hash(versionId));
+  assert.equal(result.deploymentFingerprint, hash(deploymentId));
+  assert.equal(result.bindingCount, 0);
+  assert.equal(result.workersDevEnabled, false);
+  assert.equal(result.previewsEnabled, false);
+  assert.equal(result.independentIngressCheckRequired, true);
+  for (const privateValue of [token, accountId, workerId, versionId, deploymentId, origin, versionTag]) {
+    assert(!JSON.stringify(receipts).includes(privateValue));
+    assert(!JSON.stringify(result).includes(privateValue));
+  }
+});
+
+test("refuses stale authority, duplicate dispatch or unproved absence before creating metadata", async context => {
+  const { bootstrapD1Baseline } = await import(owner);
+  for (const [name, overrides, config, reason] of [
+    ["changed authority", { authoritySha256: "d".repeat(64) }, {}, /AUTHORITY_INVALID/u],
+    ["wrong origin", { origin: origin + "/wrong" }, {}, /AUTHORITY_INVALID/u],
+    ["duplicate dispatch", {}, { duplicate: true }, /DISPATCH_UNCONFIRMED/u],
+    ["wrong account host", {}, { accountSubdomain: "unrelated" }, /WORKER_ABSENCE_UNCONFIRMED/u],
+    ["stale main", {}, { staleAt: 1 }, /main advanced/u],
+    ["same-name collision", {}, { collision: true }, /WORKER_ABSENCE_UNCONFIRMED/u],
+    ["truncated inventory", {}, { partialInventory: true }, /WORKER_ABSENCE_UNCONFIRMED/u],
+  ]) {
+    await context.test(name, async () => {
+      const { adapters, posts, receipts } = simulatedProvider(config);
+      await assert.rejects(bootstrapD1Baseline({ ...input, ...overrides }, adapters), reason);
+      assert.deepEqual(posts, []);
+      if (["wrong account host", "stale main", "same-name collision", "truncated inventory"].includes(name)) {
+        assert.deepEqual(receipts.map(value => value.name), ["metadata-intent", "metadata-refused"]);
+        assert.equal(receipts.at(-1).evidence.providerWriteAttempted, false);
+      }
+    });
+  }
+});
+
+test("leaves confirmed metadata untouched if pre-activation authority or exact empty state drifts", async context => {
+  const { bootstrapD1Baseline } = await import(owner);
+  for (const [name, options, reason] of [
+    ["stale main", { staleAt: 2 }, /main advanced/u],
+    ["other metadata identity", { preActivateMetadata: { id: "d".repeat(32) } }, /WORKER_METADATA_UNCONFIRMED/u],
+    ["an existing uploaded version", { existingVersion: true }, /WORKER_METADATA_UNCONFIRMED/u],
+    ["a deployment appeared", { preActivateMetadata: { deployed_on: createdOn } }, /WORKER_METADATA_UNCONFIRMED/u],
+    ["the preview switch changed", { preActivateMetadata: { subdomain: { enabled: false, previews_enabled: true } } }, /WORKER_METADATA_UNCONFIRMED/u],
+  ]) {
+    await context.test(name, async () => {
+      const { adapters, posts, receipts } = simulatedProvider(options);
+      await assert.rejects(bootstrapD1Baseline(input, adapters), reason);
+      assert.deepEqual(posts.map(post => post.path), [inventory]);
+      assert.deepEqual(receipts.map(value => value.name), ["metadata-intent", "metadata-created", "version-intent", "version-refused"]);
+      assert.equal(receipts.at(-1).evidence.providerWriteAttempted, false);
+    });
+  }
+});
+
+test("keeps a lost response unresolved and never retries either write", async () => {
+  const { bootstrapD1Baseline } = await import(owner);
+  for (const stage of [1, 2]) {
+    const { adapters, posts, receipts } = simulatedProvider({ loseResponse: stage });
+    await assert.rejects(bootstrapD1Baseline(input, adapters), error =>
+      (stage === 1 ? /METADATA_CREATE_UNCONFIRMED/u : /VERSION_CREATE_UNCONFIRMED/u).test(error.message) &&
+      !error.message.includes(token));
+    assert.equal(posts.length, stage);
+    const expected = stage === 1 ? ["metadata-intent"] : ["metadata-intent", "metadata-created", "version-intent"];
+    assert.deepEqual(receipts.map(value => value.name), expected);
+  }
+});
+
+test("emits no ready receipt for unsafe or ambiguous create, deployment, module or ingress evidence", async context => {
+  const { bootstrapD1Baseline } = await import(owner);
+  for (const [name, options, writes] of [
+    ["enabled URL in create output", { createEvidence: { subdomain: { enabled: true, previews_enabled: false } } }, 1],
+    ["predeployed create output", { createEvidence: { deployed_on: createdOn } }, 1],
+    ["URL controls after activation", { routeEvidence: { enabled: true } }, 2],
+    ["only an empty env mirror", { versionEvidence: { bindings: undefined } }, 2],
+    ["new binding", { versionEvidence: { bindings: [{ name: "APP_DB", type: "d1" }] } }, 2],
+    ["extra or wrong module bytes", { versionEvidence: { modules: [{ ...versionModule, content_base64: "Zm9yZWlnbg==" }] } }, 2],
+    ["split traffic", { deploymentEvidence: { versions: [{ version_id: versionId, percentage: 50 }] } }, 2],
+    ["active references", { activeMetadata: { references: { ...workerReference, workers: [{ id: "d".repeat(32), name: "other-worker" }] } } }, 2],
+    ["active schedule", { schedules: [{ cron: "* * * * *" }] }, 2],
+    ["incomplete secrets", { secretInfo: { ...pagination(0), total_count: 1, total_pages: 2 } }, 2],
+    ["incomplete schedules", { scheduleInfo: { ...pagination(0), total_count: 1, total_pages: 2 } }, 2],
+    ["inconsistent domain count", { domainInfo: { ...pagination(0), count: 1 } }, 2],
+    ["public redirect", { publicStatus: 302 }, 2],
+  ]) {
+    await context.test(name, async () => {
+      const { adapters, posts, receipts } = simulatedProvider(options);
+      await assert.rejects(bootstrapD1Baseline(input, adapters), /D1_BASELINE_/u);
+      assert.equal(posts.length, writes);
+      assert(!receipts.some(receipt => receipt.name === "baseline-ready" || receipt.name.endsWith("-refused")));
+    });
+  }
+});
+
+test("the actual command rejects a GitHub rerun before credentials or provider access", () => {
+  assert.throws(() => execFileSync(process.execPath, [fileURLToPath(owner), "bootstrap"], {
+    env: { PATH: process.env.PATH, GITHUB_REPOSITORY: "Egeria-Systems/egeria-scaffold", GITHUB_RUN_ATTEMPT: "2",
+      GITHUB_REF: "refs/heads/main", GITHUB_SHA: revision, EXPECTED_REVISION: revision, GITHUB_RUN_ID: runId },
+    encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+  }), error => error.status === 1 && error.stderr.includes("D1_BASELINE_EXECUTION_INVALID"));
+});
+
+
+test("the workflow command records intent and performs credential-free fresh-main admission before touching Cloudflare", async () => {
+  const { mkdtemp, mkdir, rm, writeFile } = await import("node:fs/promises");
+  const { dirname, join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { pathToFileURL } = await import("node:url");
+  const scratch = await mkdtemp(join(tmpdir(), "d1-baseline-workflow-"));
+  try {
+    const dir = join(scratch, "bin");
+    await mkdir(dir);
+    const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+    const gitProbe = join(scratch, "git-probe");
+    const providerProbe = join(scratch, "provider-probe");
+    const git = [
+      "#!/bin/sh",
+      'test "$*" = "ls-remote --exit-code origin refs/heads/main" || exit 2',
+      'test -z "$D1_WORKER_TOKEN" || exit 3',
+      "printf 'checked\\n' > " + shellQuote(gitProbe),
+      "printf '%s\\trefs/heads/main\\n' '" + "d".repeat(40) + "'",
+      "",
+    ].join("\n");
+    await writeFile(join(dir, "git"), git, { mode: 0o700 });
+    const hook = join(scratch, "request-stub.mjs");
+    const run = { id: Number(runId), run_attempt: 1, head_sha: revision, head_branch: "main",
+      event: "workflow_dispatch", path: ".github/workflows/application-persistence-baseline.yml" };
+    await writeFile(hook, [
+      'import { writeFileSync } from "node:fs";',
+      'globalThis.fetch = async (url, request) => {',
+      "  if (url === " + JSON.stringify(github) + " && !request.headers?.Authorization) {",
+      "    return Response.json(" + JSON.stringify({ total_count: 1, workflow_runs: [run] }) + ");",
+      "  }",
+      "  writeFileSync(" + JSON.stringify(providerProbe) + ', "unexpected network request");',
+      '  throw Error("network disabled in test");',
+      "};",
+    ].join("\n"));
+    const parsed = parse(await readFile(workflow, "utf8"));
+    const step = parsed.jobs.bootstrap.steps.find(candidate => candidate.env?.D1_WORKER_TOKEN);
+    assert.throws(() => execFileSync("/bin/bash", ["-ec", step.run], {
+      cwd: fileURLToPath(new URL("../..", import.meta.url)),
+      env: {
+        PATH: [dir, dirname(process.execPath), process.env.PATH].join(":"),
+        NODE_OPTIONS: "--import=" + pathToFileURL(hook).href, RUNNER_TEMP: scratch,
+        GITHUB_REPOSITORY: "Egeria-Systems/egeria-scaffold", GITHUB_RUN_ATTEMPT: "1",
+        GITHUB_REF: "refs/heads/main", GITHUB_SHA: revision, EXPECTED_REVISION: revision, GITHUB_RUN_ID: runId,
+        D1_BASELINE_AUTHORITY_SHA256: authoritySha256, D1_STAGING_ACCOUNT_ID: accountId,
+        D1_STAGING_ORIGIN: origin, D1_WORKER_TOKEN: token,
+      },
+      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+    }), error => error.status === 1 && error.stderr.includes("D1_BASELINE_MAIN_REVISION_INVALID"));
+    assert.equal(await readFile(gitProbe, "utf8"), "checked\n");
+    await assert.rejects(readFile(providerProbe), { code: "ENOENT" });
+    const receipts = join(scratch, "d1-staging-baseline", "receipts");
+    const intent = JSON.parse(await readFile(join(receipts, "metadata-intent.json"), "utf8"));
+    const refused = JSON.parse(await readFile(join(receipts, "metadata-refused.json"), "utf8"));
+    assert.equal(intent.authoritySha256, authoritySha256);
+    assert.equal(refused.providerWriteAttempted, false);
+  } finally {
+    await rm(scratch, { recursive: true });
+  }
+});
