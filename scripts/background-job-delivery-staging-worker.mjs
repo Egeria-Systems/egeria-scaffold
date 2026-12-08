@@ -45,12 +45,13 @@ function isActiveWorkerIdentity(identity) {
     isWorkerUuid(identity.versionId) && isWorkerUuid(identity.deploymentId);
 }
 
-function isCompleteCollection(items, info) {
+function isCompleteCollection(items, info, { allowOmittedTotalPages = false } = {}) {
   if (!Array.isArray(items) || items.length >= collectionLimit) return false;
   if (info === undefined) return true;
   return isRecord(info) && Object.keys(info).every((field) => collectionInfoFields.includes(field)) &&
     info.page === 1 && info.count === items.length && info.total_count === items.length &&
-    (info.total_pages === 1 || (items.length === 0 && info.total_pages === 0)) &&
+    (info.total_pages === 1 || (items.length === 0 && info.total_pages === 0) ||
+      (allowOmittedTotalPages && info.total_pages === undefined)) &&
     (info.per_page === undefined || (Number.isSafeInteger(info.per_page) && info.per_page > 0 && info.per_page >= items.length));
 }
 
@@ -113,8 +114,9 @@ function describeWorkerInventory(result, info) {
 
 function describeEnvelopeErrors(errors) {
   if (errors === undefined) return "absent";
-  if (!Array.isArray(errors)) return "invalid";
-  return errors.length === 0 ? "empty" : "nonempty";
+  if (errors === null) return "null";
+  if (Array.isArray(errors)) return errors.length === 0 ? "empty" : "nonempty";
+  return typeof errors;
 }
 
 function describeRefusedWorkerEnvelope(envelope) {
@@ -194,7 +196,7 @@ export function createQueueStagingWorker(input) {
   let tailCloseAttempted = false;
   let knownTail;
 
-  async function request(url, reason, { method = "GET", body, completeList = false, observation } = {}) {
+  async function request(url, reason, { method = "GET", body, completeList = false, observation, allowNullErrors = false } = {}) {
     try {
       const signal = AbortSignal.timeout(requestTimeoutMs);
       const headers = { Authorization: `Bearer ${token}`, Accept: "application/json" };
@@ -213,7 +215,8 @@ export function createQueueStagingWorker(input) {
       }
       const envelope = await readBoundedJson(response, url, signal);
       if (!isRecord(envelope) || envelope.success !== true ||
-          (envelope.errors !== undefined && (!Array.isArray(envelope.errors) || envelope.errors.length !== 0))) {
+          (envelope.errors !== undefined && !(allowNullErrors && envelope.errors === null) &&
+            (!Array.isArray(envelope.errors) || envelope.errors.length !== 0))) {
         if (observation) {
           observation.outcome = "envelope-refused";
           observation.envelope = describeRefusedWorkerEnvelope(envelope);
@@ -224,6 +227,10 @@ export function createQueueStagingWorker(input) {
     } catch {
       throw workerError(reason);
     }
+  }
+
+  function requestWorkerMetadata(relativePath, reason, options) {
+    return request(`${workersUrl}${relativePath}`, reason, { ...options, allowNullErrors: true });
   }
 
   async function currentDeployment(versionId, expectedDeploymentId) {
@@ -265,7 +272,7 @@ export function createQueueStagingWorker(input) {
         !isCompleteCollection(schedules.result.schedules, schedules.result_info)) throw workerError("WORKER_UNCONFIRMED");
 
     if (phase === "inert" && settings.result.bindings === undefined) {
-      const { result: version } = await request(`${workersUrl}/${workerId}/versions/${versionId}`, "WORKER_UNCONFIRMED");
+      const { result: version } = await requestWorkerMetadata(`/${workerId}/versions/${versionId}`, "WORKER_UNCONFIRMED");
       const versionBindings = version?.bindings;
       const versionEnvironment = version?.env;
       const emptyBindings = isDeepStrictEqual(versionBindings, []);
@@ -278,7 +285,7 @@ export function createQueueStagingWorker(input) {
       throw workerError("WORKER_UNCONFIRMED");
     }
 
-    const { result: metadata } = await request(`${workersUrl}/${workerId}`, "WORKER_UNCONFIRMED");
+    const { result: metadata } = await requestWorkerMetadata(`/${workerId}`, "WORKER_UNCONFIRMED");
     if (!hasClosedWorkerMetadata(metadata, workerId) ||
         typeof metadata.deployed_on !== "string" || !Number.isFinite(Date.parse(metadata.deployed_on))) {
       throw workerError("WORKER_UNCONFIRMED");
@@ -316,14 +323,14 @@ export function createQueueStagingWorker(input) {
 
   async function requireAbsentWorker(observation) {
     // The Workers inventory includes metadata-only Workers, which need not have an uploaded script.
-    const { result, result_info: info } = await request(`${workersUrl}?page=1&per_page=${collectionLimit}`, "ABSENCE_UNCONFIRMED", {
-      completeList: true, observation,
-    });
+    const { result, result_info: info, errors } = await requestWorkerMetadata(
+      `?page=1&per_page=${collectionLimit}`, "ABSENCE_UNCONFIRMED", { completeList: true, observation },
+    );
     if (observation) {
       observation.outcome = "collection-refused";
       observation.fields = describeWorkerInventory(result, info);
     }
-    if (info === undefined || !isCompleteCollection(result, info) || !Number.isSafeInteger(info.per_page) ||
+    if (info === undefined || !isCompleteCollection(result, info, { allowOmittedTotalPages: true }) || !Number.isSafeInteger(info.per_page) ||
         info.per_page > collectionLimit || result.length >= info.per_page) throw workerError("ABSENCE_UNCONFIRMED");
 
     const names = new Set();
@@ -335,6 +342,7 @@ export function createQueueStagingWorker(input) {
       names.add(name);
       ids.add(id);
     }
+    if (observation && errors === null) observation.envelope = { errors: "null" };
     return { workerName, absent: true };
   }
 
@@ -358,7 +366,7 @@ export function createQueueStagingWorker(input) {
       bootstrapAttempted = true;
       await requireAbsentWorker();
 
-      const { result } = await request(workersUrl, "BOOTSTRAP_UNCONFIRMED", {
+      const { result } = await requestWorkerMetadata("", "BOOTSTRAP_UNCONFIRMED", {
         method: "POST",
         body: { name: workerName, subdomain: { enabled: false, previews_enabled: false } },
       });
@@ -369,7 +377,7 @@ export function createQueueStagingWorker(input) {
     async requireClosedEmptyWorker(workerId) {
       if (!isResourceId(workerId)) throw workerError("BOOTSTRAP_UNCONFIRMED");
 
-      const { result } = await request(`${workersUrl}/${workerId}`, "BOOTSTRAP_UNCONFIRMED");
+      const { result } = await requestWorkerMetadata(`/${workerId}`, "BOOTSTRAP_UNCONFIRMED");
       if (!isClosedEmptyMetadata(result, workerId)) throw workerError("BOOTSTRAP_UNCONFIRMED");
       return {
         workerName, workerId, deployed: false, workersDevEnabled: false, previewsEnabled: false,

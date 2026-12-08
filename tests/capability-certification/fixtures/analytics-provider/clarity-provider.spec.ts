@@ -462,7 +462,14 @@ async function fulfillProvider(route: Route, lane: Lane, mode: Mode, origin: URL
       }
       await route.fulfill({ status, contentType: type, body: await readTagBody(response) });
     } else {
-      await route.fulfill({ status, headers: collectionResponseHeaders(response.headers, origin.origin) });
+      const responseHeaders = collectionResponseHeaders(response.headers, origin.origin);
+      let bytes = 0;
+      for await (const chunk of response) {
+        bytes += chunk.byteLength;
+        if (bytes > bodyLimit) throw new Error("CLARITY_PROVIDER_RESPONSE_REFUSED");
+      }
+      if (!response.complete) throw new Error("CLARITY_PROVIDER_RESPONSE_REFUSED");
+      await route.fulfill({ status, headers: responseHeaders });
     }
     return status;
   } finally {
