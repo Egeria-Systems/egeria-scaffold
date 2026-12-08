@@ -28,6 +28,7 @@ const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}
 const runIdPattern = /^[1-9]\d{0,15}$/u;
 const originPattern = /^https:\/\/stateful-d1-validation-staging\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$/u;
 const tokenPattern = /^[a-zA-Z0-9_-]{10,4096}$/u;
+const githubTokenPattern = /^[A-Za-z0-9_.-]{1,4096}$/u;
 const closedFlags = { enabled: false, previews_enabled: false };
 const emptyReferences = { dispatch_namespace_outbounds: [], domains: [], durable_objects: [], queues: [], workers: [] };
 const emptyArray = value => Array.isArray(value) && value.length === 0;
@@ -79,15 +80,31 @@ async function requestJson(request, url, init, reason, collection = false, obser
   }
 }
 
-async function requireUniqueDispatch({ request }, { revision, runId }) {
+async function requireUniqueDispatch({ request, record }, { revision, runId, githubToken }) {
+  const reason = "DISPATCH_UNCONFIRMED";
   const query = new URLSearchParams({ event: "workflow_dispatch", head_sha: revision, per_page: "2" });
   const url = "https://api.github.com/repos/" + repository + "/actions/workflows/application-persistence-baseline.yml/runs?" + query;
-  const payload = await requestJson(request, url, { method: "GET", headers: { Accept: "application/vnd.github+json" } },
-    "DISPATCH_UNCONFIRMED", true);
-  const [run] = Array.isArray(payload?.workflow_runs) ? payload.workflow_runs : [];
-  requireBaseline(payload?.total_count === 1 && payload.workflow_runs?.length === 1 &&
-    String(run?.id) === runId && run.run_attempt === 1 && run.head_sha === revision && run.head_branch === "main" &&
-    run.event === "workflow_dispatch" && run.path === workflowPath, "DISPATCH_UNCONFIRMED");
+  const observation = { outcome: "credential-invalid" };
+  try {
+    requireBaseline(typeof githubToken === "string" && githubTokenPattern.test(githubToken), reason);
+    const payload = await requestJson(request, url, {
+      method: "GET", headers: { Accept: "application/vnd.github+json", Authorization: "Bearer " + githubToken },
+    }, reason, true, observation);
+    const totalCount = payload?.total_count;
+    const runs = Array.isArray(payload?.workflow_runs) ? payload.workflow_runs : undefined;
+    const run = runs?.[0];
+    Object.assign(observation, {
+      outcome: "inventory-refused",
+      totalCount: Number.isSafeInteger(totalCount) && totalCount >= 0 ? totalCount : "invalid",
+      returnedCount: runs?.length ?? "invalid",
+    });
+    requireBaseline(totalCount === 1 && runs?.length === 1 && String(run?.id) === runId &&
+      run.run_attempt === 1 && run.head_sha === revision && run.head_branch === "main" &&
+      run.event === "workflow_dispatch" && run.path === workflowPath, reason);
+  } catch (error) {
+    await record("dispatch-readback", observation);
+    throw error;
+  }
 }
 
 function createWorkerControl({ request }, { accountId, token }) {
@@ -381,7 +398,7 @@ export async function inspectPublishedD1Baseline(input, adapters) {
     requireBaseline(options.method === "GET", "PUBLISHED_READ_REQUIRED");
     return adapters.request(url, options);
   };
-  await requireUniqueDispatch({ request }, input);
+  await requireUniqueDispatch({ request, record: adapters.record }, input);
   await adapters.verifyMain();
 
   const api = createWorkerControl({ request }, input);
@@ -438,7 +455,8 @@ async function bootstrapFromEnvironment(environment) {
     runIdPattern.test(runId) && typeof runner === "string" && isAbsolute(runner) && resolve(runner) === runner,
   "EXECUTION_INVALID");
   const input = { accountId: environment.D1_STAGING_ACCOUNT_ID, origin: environment.D1_STAGING_ORIGIN,
-    token: environment.D1_WORKER_TOKEN, authoritySha256: environment.D1_BASELINE_AUTHORITY_SHA256, revision, runId };
+    token: environment.D1_WORKER_TOKEN, githubToken: environment.GITHUB_TOKEN,
+    authoritySha256: environment.D1_BASELINE_AUTHORITY_SHA256, revision, runId };
   const retained = {
     retainedAuthority: environment.D1_RETAINED_AUTHORITY_SHA256 ?? "",
     retainedWorker: environment.D1_RETAINED_WORKER_SHA256 ?? "",

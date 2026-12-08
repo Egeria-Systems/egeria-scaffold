@@ -19,11 +19,13 @@ const revision = "c".repeat(40);
 const runId = "12345";
 const origin = "https://stateful-d1-validation-staging.isolated-test.workers.dev";
 const token = "synthetic-workers-token";
+const githubToken = "ghs_123_test-header.test-payload.test-signature";
+const opaqueGitHubToken = "synthetic-actions-token";
 const moduleBytes = Buffer.from("export default { fetch() { return new Response(null, { status: 404 }); } };\n");
 const moduleSha256 = "5258a0191e02e59aa3ddc118490ae01b3d6533e4ddeb1ce94ddbfd5ace235443";
 const date = "2026-08-04";
 const authoritySha256 = hash(JSON.stringify([1, revision, workerName, accountId, workerName, origin, date, moduleSha256]));
-const input = { accountId, origin, revision, runId, token, authoritySha256 };
+const input = { accountId, origin, revision, runId, token, githubToken, authoritySha256 };
 const api = "https://api.cloudflare.com/client/v4/accounts/" + accountId;
 const inventory = "/workers/workers";
 const immutable = inventory + "/" + workerId;
@@ -62,7 +64,7 @@ test("the baseline workflow binds only the named D1 job and runs the scoped CLI 
     "retained_worker_sha256", "retained_version_sha256"]);
   assert(Object.entries(inputs).every(([name, value]) => value.type === "string" &&
     value.required === !name.startsWith("retained_")));
-  assert.deepEqual(parsed.permissions, { contents: "read" });
+  assert.deepEqual(parsed.permissions, { actions: "read", contents: "read" });
   assert.deepEqual(parsed.concurrency, { group: workerName, "cancel-in-progress": false, queue: "max" });
   assert.deepEqual(Object.keys(parsed.jobs), ["bootstrap"]);
   const job = parsed.jobs.bootstrap;
@@ -75,8 +77,10 @@ test("the baseline workflow binds only the named D1 job and runs the scoped CLI 
   assert(admission >= 0 && effect > admission);
   assert.deepEqual(Object.keys(job.steps[effect].env).sort(), [
     "D1_BASELINE_AUTHORITY_SHA256", "D1_RETAINED_AUTHORITY_SHA256", "D1_RETAINED_VERSION_SHA256",
-    "D1_RETAINED_WORKER_SHA256", "D1_STAGING_ACCOUNT_ID", "D1_STAGING_ORIGIN", "D1_WORKER_TOKEN",
+    "D1_RETAINED_WORKER_SHA256", "D1_STAGING_ACCOUNT_ID", "D1_STAGING_ORIGIN", "D1_WORKER_TOKEN", "GITHUB_TOKEN",
   ]);
+  assert.equal(job.steps[effect].env.GITHUB_TOKEN, "$" + "{{ github.token }}");
+  assert.deepEqual(job.steps.filter(step => step.env?.GITHUB_TOKEN).map(step => step.run), [command]);
   assert.deepEqual([...workflowSource.matchAll(/\$\{\{\s*secrets\.(\w+)/gu)].map(match => match[1]), [
     "D1_STAGING_ACCOUNT_ID", "D1_STAGING_ORIGIN", "D1_WORKER_TOKEN",
   ]);
@@ -114,8 +118,10 @@ function simulatedProvider(options = {}) {
       assert(signal instanceof AbortSignal);
       if (url === github) {
         trace.push("public-run-metadata");
-        assert.equal(headers?.Authorization, undefined);
+        assert.equal(method, "GET");
+        assert.equal(headers?.Authorization, "Bearer " + (options.githubToken ?? githubToken));
         assert.equal(redirect, "error");
+        if (options.dispatchResponse) return options.dispatchResponse();
         const run = { id: Number(runId), run_attempt: 1, head_sha: revision, head_branch: "main",
           event: "workflow_dispatch", path: ".github/workflows/application-persistence-baseline.yml" };
         return Response.json({ total_count: options.duplicate ? 2 : 1, workflow_runs: [run] });
@@ -189,8 +195,8 @@ function simulatedProvider(options = {}) {
 
 test("creates closed metadata then activates and verifies the exact inert version at 100 percent", async () => {
   const { bootstrapD1Baseline } = await import(owner);
-  const { adapters, trace, posts, receipts } = simulatedProvider();
-  const result = await bootstrapD1Baseline(input, adapters);
+  const { adapters, trace, posts, receipts } = simulatedProvider({ githubToken: opaqueGitHubToken });
+  const result = await bootstrapD1Baseline({ ...input, githubToken: opaqueGitHubToken }, adapters);
   assert.equal(hash(moduleBytes), moduleSha256);
   assert.deepEqual(posts, [
     { path: inventory, payload: { name: workerName, subdomain: closedFlags } },
@@ -218,7 +224,7 @@ test("creates closed metadata then activates and verifies the exact inert versio
   assert.equal(result.workersDevEnabled, false);
   assert.equal(result.previewsEnabled, false);
   assert.equal(result.independentIngressCheckRequired, true);
-  for (const privateValue of [token, accountId, workerId, versionId, deploymentId, origin, versionTag]) {
+  for (const privateValue of [token, opaqueGitHubToken, accountId, workerId, versionId, deploymentId, origin, versionTag]) {
     assert(!JSON.stringify(receipts).includes(privateValue));
     assert(!JSON.stringify(result).includes(privateValue));
   }
@@ -444,6 +450,7 @@ test("the workflow command records intent and performs credential-free fresh-mai
       "#!/bin/sh",
       'test "$*" = "ls-remote --exit-code origin refs/heads/main" || exit 2',
       'test -z "$D1_WORKER_TOKEN" || exit 3',
+      'test -z "$GITHUB_TOKEN" || exit 4',
       "printf 'checked\\n' > " + shellQuote(gitProbe),
       "printf '%s\\trefs/heads/main\\n' '" + "d".repeat(40) + "'",
       "",
@@ -455,7 +462,8 @@ test("the workflow command records intent and performs credential-free fresh-mai
     await writeFile(hook, [
       'import { writeFileSync } from "node:fs";',
       'globalThis.fetch = async (url, request) => {',
-      "  if (url === " + JSON.stringify(github) + " && !request.headers?.Authorization) {",
+      "  if (url === " + JSON.stringify(github) + ' && request.method === "GET" && request.headers?.Authorization === ' +
+        JSON.stringify("Bearer " + githubToken) + ") {",
       "    return Response.json(" + JSON.stringify({ total_count: 1, workflow_runs: [run] }) + ");",
       "  }",
       "  writeFileSync(" + JSON.stringify(providerProbe) + ', "unexpected network request");',
@@ -472,7 +480,7 @@ test("the workflow command records intent and performs credential-free fresh-mai
         GITHUB_REPOSITORY: "Egeria-Systems/egeria-scaffold", GITHUB_RUN_ATTEMPT: "1",
         GITHUB_REF: "refs/heads/main", GITHUB_SHA: revision, EXPECTED_REVISION: revision, GITHUB_RUN_ID: runId,
         D1_BASELINE_AUTHORITY_SHA256: authoritySha256, D1_STAGING_ACCOUNT_ID: accountId,
-        D1_STAGING_ORIGIN: origin, D1_WORKER_TOKEN: token, ...readback,
+        D1_STAGING_ORIGIN: origin, D1_WORKER_TOKEN: token, GITHUB_TOKEN: githubToken, ...readback,
       },
       encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
     });
@@ -537,6 +545,35 @@ function readbackInput(overrides = {}) {
   return { ...input, ...evidence, authoritySha256: authority };
 }
 
+test("both D1 modes retain bounded GitHub refusal evidence before Cloudflare access", async context => {
+  const { bootstrapD1Baseline, inspectPublishedD1Baseline } = await import(owner);
+  const concealed = "private-run-response";
+  const cases = [
+    ["missing job token", undefined, { outcome: "credential-invalid" }],
+    ["transport failure", () => { throw Error(concealed); }, { outcome: "transport-unconfirmed" }],
+    ["HTTP 403", () => Response.json({ message: concealed }, { status: 403 }),
+      { outcome: "response-refused", status: 403, linkPresent: false }],
+    ["link present", () => Response.json({}, { headers: { Link: "<https://example.invalid/private>" } }),
+      { outcome: "response-refused", status: 200, linkPresent: true }],
+    ["mismatched inventory", () => Response.json({ total_count: 1, workflow_runs: [{ path: concealed }] }),
+      { outcome: "inventory-refused", status: 200, linkPresent: false, totalCount: 1, returnedCount: 1 }],
+  ];
+  for (const [mode, invoke, invocationInput] of [
+    ["bootstrap", bootstrapD1Baseline, input],
+    ["readback", inspectPublishedD1Baseline, readbackInput()],
+  ]) {
+    for (const [name, dispatchResponse, expected] of cases) {
+      await context.test(mode + " " + name, async () => {
+        const { adapters, trace, posts, receipts } = simulatedProvider({ dispatchResponse });
+        const runInput = dispatchResponse ? invocationInput : { ...invocationInput, githubToken: undefined };
+        await assert.rejects(invoke(runInput, adapters), { code: "D1_BASELINE_DISPATCH_UNCONFIRMED" });
+        assert.deepEqual(trace, dispatchResponse ? ["public-run-metadata", "dispatch-readback"] : ["dispatch-readback"]);
+        assert.deepEqual(posts, []);
+        assert.deepEqual(receipts, [{ name: "dispatch-readback", evidence: expected }]);
+      });
+    }
+  }
+});
 
 test("published D1 readback verifies the previously authorized tag and exact inert Worker without writes", async () => {
   const { inspectPublishedD1Baseline } = await import(owner);
@@ -553,6 +590,7 @@ test("published D1 readback verifies the previously authorized tag and exact ine
   assert.equal(receipts.at(-1).evidence.versionFingerprint, hash(versionId));
   assert.equal(receipts.at(-1).evidence.deploymentFingerprint, hash(deploymentId));
   assert(!JSON.stringify(result).includes(token));
+  assert(!JSON.stringify(result).includes(githubToken));
 });
 
 test("the protected D1 readback command fails a refused baseline and retains the sanitized receipt", async (context) => {
@@ -565,6 +603,7 @@ test("the protected D1 readback command fails a refused baseline and retains the
     "#!/bin/sh",
     'test "$*" = "ls-remote --exit-code origin refs/heads/main" || exit 2',
     'test -z "$D1_WORKER_TOKEN" || exit 3',
+    'test -z "$GITHUB_TOKEN" || exit 4',
     "printf '%s\\trefs/heads/main\\n' '" + revision + "'",
     "",
   ].join("\n"), { mode: 0o700 });
@@ -584,7 +623,9 @@ test("the protected D1 readback command fails a refused baseline and retains the
         async request(url, request) {
           assert.equal(request.method, "GET");
           const response = await adapters.request(url, request);
-          replies.push({ url, status: response.status, headers: [...response.headers], body: await response.clone().text() });
+          const authorization = url === github ? "Bearer " + githubToken :
+            url.startsWith(api + "/") ? "Bearer " + token : undefined;
+          replies.push({ url, authorization, status: response.status, headers: [...response.headers], body: await response.clone().text() });
           return response;
         },
       });
@@ -592,7 +633,9 @@ test("the protected D1 readback command fails a refused baseline and retains the
         "const replies = " + JSON.stringify(replies) + ";",
         "globalThis.fetch = async (url, request) => {",
         "  const next = replies.shift();",
-        '  if (request.method !== "GET" || next?.url !== url) throw new Error("unexpected request");',
+        '  if (request.method !== "GET" || next?.url !== url || next.authorization !== request.headers?.Authorization) {',
+        '    throw new Error("unexpected request");',
+        '  }',
         "  return new Response(next.body || null, { status: next.status, headers: next.headers });",
         "};",
         'process.once("exit", () => { if (replies.length) process.exitCode = 98; });',
@@ -605,7 +648,7 @@ test("the protected D1 readback command fails a refused baseline and retains the
           GITHUB_REPOSITORY: "Egeria-Systems/egeria-scaffold", GITHUB_RUN_ATTEMPT: "1",
           GITHUB_REF: "refs/heads/main", GITHUB_SHA: revision, EXPECTED_REVISION: revision, GITHUB_RUN_ID: runId,
           D1_BASELINE_AUTHORITY_SHA256: authority.authoritySha256, D1_STAGING_ACCOUNT_ID: accountId,
-          D1_STAGING_ORIGIN: origin, D1_WORKER_TOKEN: token,
+          D1_STAGING_ORIGIN: origin, D1_WORKER_TOKEN: token, GITHUB_TOKEN: githubToken,
           D1_RETAINED_AUTHORITY_SHA256: authority.retainedAuthority, D1_RETAINED_WORKER_SHA256: authority.retainedWorker,
           D1_RETAINED_VERSION_SHA256: authority.retainedVersion,
         },

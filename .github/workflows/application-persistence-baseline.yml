@@ -25,6 +25,7 @@ on:
         type: string
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -61,6 +62,7 @@ jobs:
 
       - name: Establish or inspect the inert Worker baseline
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           D1_BASELINE_AUTHORITY_SHA256: ${{ inputs.authority_sha256 }}
           D1_RETAINED_AUTHORITY_SHA256: ${{ inputs.retained_authority_sha256 }}
           D1_RETAINED_WORKER_SHA256: ${{ inputs.retained_worker_sha256 }}
