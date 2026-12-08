@@ -109,6 +109,12 @@ async function advertisingConsentStayedDenied(page: Page) {
   }).__egeriaClarityAdvertisingDenied?.() === true);
 }
 
+async function markWithdrawalDocument(page: Page) {
+  const marker = "__egeriaClarityWithdrawalDocument";
+  await page.evaluate(key => Object.defineProperty(window, key, { value: true }), marker);
+  return () => page.evaluate(key => Object.hasOwn(window, key), marker);
+}
+
 async function cookies(context: BrowserContext, origin: URL) {
   const accountSite = origin.hostname.split(".").slice(1).join(".");
   return (await context.cookies()).filter(({ name }) => name === "_clck" || name === "_clsk")
@@ -193,6 +199,38 @@ if (process.env.CLARITY_STAGING_MODE === "controlled") {
     }));
     await page.goto(url);
   }
+
+  test("the controlled provider route refuses collection after the observation window", async ({ page, baseURL }) => {
+    const { origin } = requireInputs(baseURL);
+    await openConsentObservationPage(page, origin);
+    let failure: unknown;
+    await page.route(collectionUrl, async route => {
+      try {
+        await fulfillProvider(route, "collection", "controlled", origin, Date.now() - 1, () => {});
+      } catch (error) {
+        failure = error;
+        await route.abort("blockedbyclient");
+      }
+    });
+    const status = await page.evaluate(async url => {
+      try { return (await fetch(url, { method: "POST", body: "synthetic" })).status; }
+      catch { return "refused"; }
+    }, collectionUrl);
+    expect(status).toBe("refused");
+    expect(failure).toEqual(new Error("CLARITY_OBSERVATION_EXPIRED"));
+  });
+
+  test("the withdrawal document marker survives a fragment navigation and clears on reload", async ({ page, baseURL }) => {
+    const { origin } = requireInputs(baseURL);
+    await openConsentObservationPage(page, origin);
+    const originalDocumentIsLoaded = await markWithdrawalDocument(page);
+    const fragmentNavigation = page.waitForEvent("framenavigated", { predicate: frame => frame === page.mainFrame() });
+    await page.evaluate(() => { window.location.hash = "consent-withdrawn"; });
+    await fragmentNavigation;
+    expect(await originalDocumentIsLoaded()).toBe(true);
+    await page.reload();
+    expect(await originalDocumentIsLoaded()).toBe(false);
+  });
 
   for (const grant of [{ label: "implicit", arguments: [] }, { label: "explicit", arguments: [true] }]) {
     test(`advertising consent observation detects a late ${grant.label} legacy grant`, async ({ page, baseURL }) => {
@@ -396,6 +434,8 @@ async function fulfillProvider(route: Route, lane: Lane, mode: Mode, origin: URL
   const data = request.postDataBuffer();
   const headers = lane === "collection" ? collectionRequestHeaders(data, request.headers(), origin.origin) :
     { Origin: origin.origin, "Accept-Encoding": "identity" };
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw new Error("CLARITY_OBSERVATION_EXPIRED");
   if (mode === "controlled") {
     if (lane === "tag") {
       await route.fulfill({ status: 200, contentType: "application/javascript", body: controlledTag });
@@ -404,8 +444,6 @@ async function fulfillProvider(route: Route, lane: Lane, mode: Mode, origin: URL
     await route.fulfill({ status: 204, headers: { "Access-Control-Allow-Origin": origin.origin } });
     return 204;
   }
-  const remaining = deadline - Date.now();
-  if (remaining <= 0) throw new Error("CLARITY_OBSERVATION_EXPIRED");
   record("unconfirmed");
   console.log(lane === "tag" ? "Clarity provider tag request unconfirmed" : "Clarity provider collection request unconfirmed");
   const response = await requestProviderOnce(request.url(), lane === "tag" ? "GET" : "POST", headers,
@@ -574,10 +612,12 @@ async function verifyClarityJourney({ page, context, baseURL, openApplicationPag
 
   await action(page, "manage").click();
   expect(await advertisingConsentStayedDenied(page)).toBe(true);
+  const originalDocumentIsLoaded = await markWithdrawalDocument(page);
   const reloaded = page.waitForEvent("framenavigated", { predicate: frame => frame === page.mainFrame() });
   phase = "withdrawing";
   await action(page, "decline").click();
   await reloaded;
+  expect(await originalDocumentIsLoaded()).toBe(false);
   await expect(action(page, "manage")).toBeVisible();
   const withdrawal = await verifyDenial("denied", "withdrawn");
   expect(attempts.withdrawn).toBe(0);

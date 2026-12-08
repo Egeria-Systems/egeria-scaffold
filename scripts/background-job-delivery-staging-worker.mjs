@@ -9,6 +9,7 @@ const tailTimestampPattern = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,9}
 const requestTimeoutMs = 10_000;
 const collectionLimit = 100;
 const collectionInfoFields = ["count", "page", "per_page", "total_count", "total_pages"];
+const inventoryEnvelopeFields = ["success", "errors", "messages", "result", "result_info", "workers", "data", "pagination"];
 const primaryQueue = "stateful-validation-jobs-staging";
 const deadLetterQueue = "stateful-validation-jobs-staging-dead";
 const activeBindings = [
@@ -110,6 +111,35 @@ function describeWorkerInventory(result, info) {
   };
 }
 
+function describeEnvelopeErrors(errors) {
+  if (errors === undefined) return "absent";
+  if (!Array.isArray(errors)) return "invalid";
+  return errors.length === 0 ? "empty" : "nonempty";
+}
+
+function describeRefusedWorkerEnvelope(envelope) {
+  if (Array.isArray(envelope)) return { shape: "array", inventory: describeWorkerInventory(envelope) };
+  if (!isRecord(envelope)) return { shape: envelope === null ? "null" : "primitive" };
+
+  const members = {
+    result: Object.hasOwn(envelope, "result"),
+    resultInfo: Object.hasOwn(envelope, "result_info"),
+    workers: Object.hasOwn(envelope, "workers"),
+    data: Object.hasOwn(envelope, "data"),
+    pagination: Object.hasOwn(envelope, "pagination"),
+  };
+  const { success, errors, result, result_info: resultInfo } = envelope;
+  const report = {
+    shape: "object",
+    success: success === undefined ? "absent" : typeof success === "boolean" ? String(success) : "invalid",
+    errors: describeEnvelopeErrors(errors),
+    members,
+    unknownFieldCount: Object.keys(envelope).filter((field) => !inventoryEnvelopeFields.includes(field)).length,
+  };
+  if (members.result) report.inventory = describeWorkerInventory(result, Array.isArray(result) ? resultInfo : undefined);
+  return report;
+}
+
 function hasExactBindings(bindings, expected) {
   return Array.isArray(bindings) && bindings.length === expected.length &&
     expected.every((binding) => bindings.some((actual) => isDeepStrictEqual(binding, actual)));
@@ -182,9 +212,14 @@ export function createQueueStagingWorker(input) {
         throw new Error();
       }
       const envelope = await readBoundedJson(response, url, signal);
-      if (observation) observation.outcome = "envelope-refused";
       if (!isRecord(envelope) || envelope.success !== true ||
-          (envelope.errors !== undefined && (!Array.isArray(envelope.errors) || envelope.errors.length !== 0))) throw new Error();
+          (envelope.errors !== undefined && (!Array.isArray(envelope.errors) || envelope.errors.length !== 0))) {
+        if (observation) {
+          observation.outcome = "envelope-refused";
+          observation.envelope = describeRefusedWorkerEnvelope(envelope);
+        }
+        throw new Error();
+      }
       return envelope;
     } catch {
       throw workerError(reason);
