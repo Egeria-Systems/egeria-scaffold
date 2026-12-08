@@ -2354,7 +2354,7 @@
       "path": "docs/transactional-email.md"
     },
     {
-      "fingerprint": "sha256:735af44aaaa5705cdc0b637a2e87f4e512535b6a19cfc699da9665ff6b0c24c4",
+      "fingerprint": "sha256:f45f1f8124f1d0e1eba73d3a20dc387b98fdb9139aa91ac9b1734c11433fef0d",
       "fingerprintTarget": {
         "kind": "file"
       },
@@ -2368,7 +2368,7 @@
       "path": "apps/web/tests/unit/resend-transactional-email-sender.test.ts"
     },
     {
-      "fingerprint": "sha256:c1a64fedd6ccb4b560560610bb1b67df68a8a6c48f8d893d44f53c3103fb1357",
+      "fingerprint": "sha256:1288bc3cb93af861f11b399429987d542615eb3b03a958f2769e42f405c22d54",
       "fingerprintTarget": {
         "kind": "file"
       },

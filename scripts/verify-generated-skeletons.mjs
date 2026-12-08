@@ -1588,11 +1588,11 @@ const currentFixtureDigests = Object.freeze({
   "app": "71c48698c2be1f5b40aa0fad58bf1efc89d0dfbec0b9f9b286cc6ea175a07b1c",
   "app-all-optional-integrations": "06156210a5a471526a63657c8fccb6741beab5f56ff12a2677409f9c5df3a22a",
   "app-persistence": "4240416e99846c84ec1a68f1929c560c01a9ab9bdc70133d04c70b96168d521a",
-  "portfolio-email": "7d23333c7e17b0e97884cf0226e3ff2588e6a9a71a5bc7a3b325d7f447f42b8e",
-  "app-persistence-email": "5993a321da4bce94dafdac31e7c541fe4385e1d13992ea58338294c2252756bd",
+  "portfolio-email": "46474cc52e408c70c24d7ba7e7446b0c9d6118faac9ad1fad8b776dec43cfb74",
+  "app-persistence-email": "e797e4fb8c1c55b69c8377807e8ec6a5dd94716562ff157c2a069676af73fe40",
   "site-contact-form": "3878b08fafd70727aa7542735c01afac8888987a2bcc7907883278fceb0f0f5f",
   "app-jobs": "e0d4ead2a6926d2ab0de51ae0fcacd9dd9de506643ad1e7bb5f0a6be7b556e9a",
-  "app-persistence-jobs-email": "f6d14d16928254d7aea1b994bf206b25e3ef968f4b6ddaa864bab3699d191c63",
+  "app-persistence-jobs-email": "c62694048bcac7ffbc785be22c156110badc33c39b9b6c8db4ed340e0f811cef",
 });
 
 export function contractForGeneratedProject(identifier, expectedProjectName) {

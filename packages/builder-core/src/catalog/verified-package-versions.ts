@@ -6,7 +6,7 @@ import { installedStateSchema, type InstalledState } from "../contracts/state.js
 import type { ApplicationEnvironmentRenderingContext } from "../generation/render-skeleton.js";
 import { declaresCurrentNext, globModuleEntriesPatch, hasCurrentNextFingerprint, installedRecipeLockfileVersion, parsePackageManifest } from "../generation/recipe-lockfiles.js";
 import { previousDependencyPolicy, retainedDependencyPolicy, type RetainedDependencyPolicy } from "../generation/recipe-lockfile-versions.js";
-import { analyticsConsentTemplates, healthDeliveryTemplates, observabilityTransportTemplates, retainedSectionTemplates, type AnalyticsConsentView } from "../generation/template-catalog.js";
+import { analyticsConsentTemplates, healthDeliveryTemplates, observabilityTransportTemplates, resendTransportTemplates, retainedSectionTemplates, type AnalyticsConsentView } from "../generation/template-catalog.js";
 import { createApplicationEnvironmentProfileRecipes } from "../profiles/profile-recipes.js";
 import { createCachingRepositoryReader } from "../repository/cache-reader.js";
 import type { RepositoryReader } from "../repository/repository-reader.js";
@@ -50,6 +50,7 @@ function withInstalledChoices(
   retainHealthDelivery: boolean,
   retainDuplicateLocalizedNavigation: boolean,
   retainObservabilityTransport: boolean,
+  retainResendTransport: boolean,
 ): ApplicationEnvironmentRenderingContext {
   return {
     ...context,
@@ -58,6 +59,7 @@ function withInstalledChoices(
     ...(retainHealthDelivery ? { retainHealthDelivery: true } : {}),
     ...(retainDuplicateLocalizedNavigation ? { retainDuplicateLocalizedNavigation: true } : {}),
     ...(retainObservabilityTransport ? { retainObservabilityTransport: true } : {}),
+    ...(retainResendTransport ? { retainResendTransport: true } : {}),
   };
 }
 
@@ -84,6 +86,7 @@ export function renderingContextForApproval(context: ApplicationEnvironmentRende
   delete approvalContext.retainHealthDelivery;
   delete approvalContext.retainDuplicateLocalizedNavigation;
   delete approvalContext.retainObservabilityTransport;
+  delete approvalContext.retainResendTransport;
   return approvalContext;
 }
 
@@ -112,6 +115,7 @@ export function createCapabilityChangeRenderingContext(
     installed.retainHealthDelivery === true,
     installed.retainDuplicateLocalizedNavigation === true,
     installed.retainObservabilityTransport === true,
+    installed.retainResendTransport === true,
   );
 }
 
@@ -191,6 +195,20 @@ function installedObservabilityTransportView(project: ProjectConfiguration, stat
       state, "observability", identifier, path, "application-owned",
       project.ejectedAreas.includes(path) && state.ejections.includes(path),
     ),
+    retained,
+    current,
+  }));
+  return (["current", "retained"] as const).find(view =>
+    templates.every(template => template.fingerprint === template[view]),
+  );
+}
+
+function installedResendTransportView(project: ProjectConfiguration, state: InstalledState) {
+  if (!project.selectedCapabilities.includes("transactional-email-resend")) return "current";
+  const templates = resendTransportTemplates.map(({ identifier, path, retained, current }) => ({
+    fingerprint: state.ejections.includes(path) || project.ejectedAreas.includes(path)
+      ? undefined
+      : recordedSourceFingerprint(state, "transactional-email-resend", identifier, path, "managed"),
     retained,
     current,
   }));
@@ -325,9 +343,11 @@ export function createVerifiedProjectSnapshot(
   if (healthDelivery === undefined) return invalidProjectSnapshot();
   const observabilityTransport = installedObservabilityTransportView(projectValue, stateValue);
   if (observabilityTransport === undefined) return invalidProjectSnapshot();
+  const resendTransport = installedResendTransportView(projectValue, stateValue);
+  if (resendTransport === undefined) return invalidProjectSnapshot();
   const renderingContext = withInstalledChoices(
     context, consentView === "session", retainedDependencyPolicy(lockfileVersion), healthDelivery === "retained",
-    publicContentRouting.retainDuplicateLocalizedNavigation, observabilityTransport === "retained",
+    publicContentRouting.retainDuplicateLocalizedNavigation, observabilityTransport === "retained", resendTransport === "retained",
   );
   return { ok: true, value: { catalog: catalog.value, profiles: renderingContext.profiles, renderingContext } };
 }
@@ -405,6 +425,8 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
       "retainHealthDelivery" in value && value.retainHealthDelivery === true;
     const retainObservabilityTransport = typeof value === "object" && value !== null &&
       "retainObservabilityTransport" in value && value.retainObservabilityTransport === true;
+    const retainResendTransport = typeof value === "object" && value !== null &&
+      "retainResendTransport" in value && value.retainResendTransport === true;
     const serialized = stringifyCanonicalJson(value);
     return [false, true].some((persistence) =>
       [false, true].some((retainFoundation) =>
@@ -415,7 +437,7 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
           );
           return serialized === stringifyCanonicalJson(withInstalledChoices(
             context, priorSession, retainDependencyPolicy, retainHealthDelivery, retainDuplicateLocalizedNavigation,
-            retainObservabilityTransport,
+            retainObservabilityTransport, retainResendTransport,
           ));
         }))),
     );
