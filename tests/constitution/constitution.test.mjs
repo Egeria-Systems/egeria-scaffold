@@ -2897,6 +2897,28 @@ test("the Web3Forms staging workflow admits one isolated native browser exercise
   assert.match(steps["Prepare staging artifact"].run, /check:prepared-artifact record staging.*--builder-generated=/u);
   const fixtureUuid = "00000000-0000-4000-8000-000000000001";
   assert.equal(steps["Prepare staging artifact"].env.NEXT_PUBLIC_WEB3FORMS_ACCESS_KEY, fixtureUuid);
+  assert.equal(protectedJob.env.NEXT_PUBLIC_WEB3FORMS_ACCESS_KEY, undefined);
+
+  const generatedProject = join(temporary, "generated project");
+  const commandTrace = join(temporary, "generated-checks");
+  await writeFile(join(temporary, "pnpm"), [
+    "#!/bin/bash",
+    'printf \'%s\\t%s\\t%s\\t%s\\t%s\\n\' "$@" "${NEXT_PUBLIC_WEB3FORMS_ACCESS_KEY-}" >> "$COMMAND_TRACE"',
+    "",
+  ].join("\n"), { mode: 0o700 });
+  await execFileAsync("/bin/bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", steps["Check generated site"].run], {
+    cwd: temporary,
+    env: { PATH: temporary, CERTIFICATION_ROOT: generatedProject, COMMAND_TRACE: commandTrace },
+    timeout: 5000,
+  });
+  assert.equal(await readFile(commandTrace, "utf8"), [
+    [generatedProject, "lint", ""],
+    [join(generatedProject, "apps/web"), "cf-typegen", ""],
+    [generatedProject, "typecheck", fixtureUuid],
+    [generatedProject, "test:unit", ""],
+    [generatedProject, "test:component", ""],
+  ].map(([directory, script, key]) => ["--dir", directory, "run", script, key].join("\t") + "\n").join(""));
+
   assert.equal(steps["Test generated staging site in Workerd"].env.DEPLOY_URL, undefined);
   for (const step of [steps["Test generated staging site in Workerd"], steps["Test protected staging site"]]) {
     assert.equal(step.env.CONTACT_TEST_EXPECTED_ACCESS_KEY, fixtureUuid);

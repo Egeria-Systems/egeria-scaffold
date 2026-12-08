@@ -147,7 +147,8 @@ jobs:
         run: |
           pnpm --dir "$CERTIFICATION_ROOT" run lint
           pnpm --dir "$CERTIFICATION_ROOT/apps/web" run cf-typegen
-          pnpm --dir "$CERTIFICATION_ROOT" run typecheck
+          NEXT_PUBLIC_WEB3FORMS_ACCESS_KEY="00000000-0000-4000-8000-000000000001" \
+            pnpm --dir "$CERTIFICATION_ROOT" run typecheck
           pnpm --dir "$CERTIFICATION_ROOT" run test:unit
           pnpm --dir "$CERTIFICATION_ROOT" run test:component
 
