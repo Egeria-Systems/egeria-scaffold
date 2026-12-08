@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -543,6 +543,81 @@ test("published D1 readback verifies the previously authorized tag and exact ine
   assert.equal(receipts.at(-1).evidence.versionFingerprint, hash(versionId));
   assert.equal(receipts.at(-1).evidence.deploymentFingerprint, hash(deploymentId));
   assert(!JSON.stringify(result).includes(token));
+});
+
+test("the protected D1 readback command fails a refused baseline and retains the sanitized receipt", async (context) => {
+  const { mkdtemp, mkdir, readdir, rm, writeFile } = await import("node:fs/promises");
+  const { dirname, join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const scratch = await mkdtemp(join(tmpdir(), "d1-readback-result-"));
+  context.after(() => rm(scratch, { recursive: true }));
+  await writeFile(join(scratch, "git"), [
+    "#!/bin/sh",
+    'test "$*" = "ls-remote --exit-code origin refs/heads/main" || exit 2',
+    'test -z "$D1_WORKER_TOKEN" || exit 3',
+    "printf '%s\\trefs/heads/main\\n' '" + revision + "'",
+    "",
+  ].join("\n"), { mode: 0o700 });
+  const { inspectPublishedD1Baseline } = await import(owner);
+  const job = parse(await readFile(workflow, "utf8")).jobs.bootstrap;
+  const step = job.steps.find(candidate => candidate.env?.D1_WORKER_TOKEN);
+  const authority = readbackInput();
+
+  for (const [name, isClosed] of [["refused", false], ["verified", true]]) {
+    await context.test(name, async () => {
+      const runner = join(scratch, name);
+      await mkdir(runner);
+      const { adapters } = simulatedProvider({ parked: true, versionEvidence: retainedTag, routeEvidence: { enabled: !isClosed } });
+      const replies = [];
+      await inspectPublishedD1Baseline(authority, {
+        ...adapters,
+        async request(url, request) {
+          assert.equal(request.method, "GET");
+          const response = await adapters.request(url, request);
+          replies.push({ url, status: response.status, headers: [...response.headers], body: await response.clone().text() });
+          return response;
+        },
+      });
+      const hook = "data:text/javascript," + encodeURIComponent([
+        "const replies = " + JSON.stringify(replies) + ";",
+        "globalThis.fetch = async (url, request) => {",
+        "  const next = replies.shift();",
+        '  if (request.method !== "GET" || next?.url !== url) throw new Error("unexpected request");',
+        "  return new Response(next.body || null, { status: next.status, headers: next.headers });",
+        "};",
+        'process.once("exit", () => { if (replies.length) process.exitCode = 98; });',
+      ].join("\n"));
+      const child = spawnSync("/bin/bash", ["-ec", step.run], {
+        cwd: fileURLToPath(new URL("../..", import.meta.url)),
+        env: {
+          PATH: [scratch, dirname(process.execPath), process.env.PATH].join(":"),
+          NODE_OPTIONS: "--import=" + hook, RUNNER_TEMP: runner,
+          GITHUB_REPOSITORY: "Egeria-Systems/egeria-scaffold", GITHUB_RUN_ATTEMPT: "1",
+          GITHUB_REF: "refs/heads/main", GITHUB_SHA: revision, EXPECTED_REVISION: revision, GITHUB_RUN_ID: runId,
+          D1_BASELINE_AUTHORITY_SHA256: authority.authoritySha256, D1_STAGING_ACCOUNT_ID: accountId,
+          D1_STAGING_ORIGIN: origin, D1_WORKER_TOKEN: token,
+          D1_RETAINED_AUTHORITY_SHA256: authority.retainedAuthority, D1_RETAINED_WORKER_SHA256: authority.retainedWorker,
+          D1_RETAINED_VERSION_SHA256: authority.retainedVersion,
+        },
+        encoding: "utf8", timeout: 5000,
+      });
+      assert.ifError(child.error);
+      const receipts = join(runner, "d1-staging-baseline", "receipts");
+      assert.deepEqual(await readdir(receipts), ["published-baseline-readback.json"]);
+      const receipt = JSON.parse(await readFile(join(receipts, "published-baseline-readback.json"), "utf8"));
+      assert.equal(receipt.controlPlaneVerified, isClosed);
+      assert.equal(receipt.independentIngressCheckRequired, true);
+      assert(!JSON.stringify(receipt).includes(token));
+      assert.equal(child.status, isClosed ? 0 : 1, child.stdout || child.stderr);
+      if (isClosed) {
+        assert.equal(JSON.parse(child.stdout).independentIngressCheckRequired, true);
+      } else {
+        assert.equal(child.stdout, "");
+        assert.equal(JSON.parse(child.stderr).code, "D1_BASELINE_PUBLISHED_READBACK_UNCONFIRMED");
+        assert.equal(receipt.failure, "D1_BASELINE_INGRESS_UNCONFIRMED");
+      }
+    });
+  }
 });
 
 test("missing published authority or a stale retained identity stops before immutable version reads", async () => {

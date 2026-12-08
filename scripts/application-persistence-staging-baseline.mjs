@@ -379,6 +379,7 @@ async function bootstrapFromEnvironment(environment) {
   };
   const result = readbackInput ?
     await inspectPublishedD1Baseline(readbackInput, adapters) : await bootstrapD1Baseline(input, adapters);
+  requireBaseline(!readbackInput || result.controlPlaneVerified === true, "PUBLISHED_READBACK_UNCONFIRMED");
   return { ok: true, ...result };
 }
 
