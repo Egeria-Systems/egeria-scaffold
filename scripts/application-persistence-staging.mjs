@@ -58,27 +58,41 @@ function cronAt(epoch) {
   return [time.getUTCMinutes(), time.getUTCHours(), time.getUTCDate(), time.getUTCMonth() + 1, "*"].join(" ");
 }
 
-export function bindD1Authority(input) {
+function bindD1AuthorityProof(input, { baselineDeploymentSha256, baselineVersionSha256 }) {
   const {
-    revision, accountId, origin, baselineDeploymentId, baselineVersionId, databaseId,
-    scheduledTimeUtc, recoveryTimestampUtc, recoveryBookmarkSha256, authoritySha256,
+    revision, accountId, origin, databaseId,
+    scheduledTimeUtc, recoveryTimestampUtc, recoveryBookmarkSha256, recoveryReferenceBookmarkSha256, authoritySha256,
   } = input;
   requireD1(revisionPattern.test(revision) && accountPattern.test(accountId) &&
-    originPattern.test(origin) && uuidPattern.test(baselineDeploymentId) &&
-    uuidPattern.test(baselineVersionId) && uuidPattern.test(databaseId) &&
-    new Set([baselineDeploymentId, baselineVersionId, databaseId]).size === 3 &&
-    hashPattern.test(recoveryBookmarkSha256) && hashPattern.test(authoritySha256), "AUTHORITY_INVALID");
+    originPattern.test(origin) && typeof databaseId === "string" && uuidPattern.test(databaseId) &&
+    typeof baselineDeploymentSha256 === "string" && hashPattern.test(baselineDeploymentSha256) &&
+    typeof baselineVersionSha256 === "string" && hashPattern.test(baselineVersionSha256) &&
+    hashPattern.test(recoveryBookmarkSha256) && hashPattern.test(recoveryReferenceBookmarkSha256) &&
+    hashPattern.test(authoritySha256), "AUTHORITY_INVALID");
   const epoch = timeInUtc(scheduledTimeUtc);
   const recoveryEpoch = timeInUtc(recoveryTimestampUtc);
   requireD1(epoch % minute === 0 && recoveryEpoch < epoch, "AUTHORITY_INVALID");
-  const fields = [1, revision, accountId, workerName, origin, baselineDeploymentId, baselineVersionId,
-    databaseName, databaseId, migrationSha256, scheduledTimeUtc, recoveryTimestampUtc, recoveryBookmarkSha256];
+  const fields = [2, revision, accountId, workerName, origin, baselineDeploymentSha256, baselineVersionSha256,
+    databaseName, databaseId, migrationSha256, scheduledTimeUtc, recoveryTimestampUtc,
+    recoveryBookmarkSha256, recoveryReferenceBookmarkSha256];
   requireD1(fingerprint(fields) === authoritySha256, "AUTHORITY_INVALID");
   return Object.freeze({
     revision, accountId, origin, databaseId, authoritySha256,
-    baseline: Object.freeze({ deploymentId: baselineDeploymentId, versionId: baselineVersionId }),
     epoch, cron: cronAt(epoch), scheduledTimeUtc, recoveryTimestampUtc, recoveryEpoch, recoveryBookmarkSha256,
+    recoveryReferenceBookmarkSha256,
   });
+}
+
+export function bindD1Authority(input) {
+  const { baselineDeploymentId, baselineVersionId, databaseId } = input;
+  requireD1(typeof baselineDeploymentId === "string" && uuidPattern.test(baselineDeploymentId) &&
+    typeof baselineVersionId === "string" && uuidPattern.test(baselineVersionId) &&
+    new Set([baselineDeploymentId, baselineVersionId, databaseId]).size === 3, "AUTHORITY_INVALID");
+  const proof = bindD1AuthorityProof(input, {
+    baselineDeploymentSha256: sha256(baselineDeploymentId), baselineVersionSha256: sha256(baselineVersionId),
+  });
+  const baseline = Object.freeze({ deploymentId: baselineDeploymentId, versionId: baselineVersionId });
+  return Object.freeze({ ...proof, baseline });
 }
 
 export function deriveD1StagingConfig(template, web, { databaseId, epoch }) {
@@ -172,21 +186,22 @@ export async function runD1Migration(authority, startedAt, provider) {
   requireD1(authority.recoveryEpoch < currentTime &&
     authority.epoch + observationTime + propagationTime < authority.recoveryEpoch + bookmarkRetention,
     "BOOKMARK_INVALID");
-  const bookmark = await provider.bookmark(authority.recoveryTimestampUtc);
-  requireD1(typeof bookmark === "string" && /^[ -~]{1,512}$/u.test(bookmark) &&
-    sha256(bookmark) === authority.recoveryBookmarkSha256, "BOOKMARK_INVALID");
+  const referenceBookmark = await provider.bookmark(authority.recoveryTimestampUtc);
+  requireD1(typeof referenceBookmark === "string" && /^[ -~]{1,512}$/u.test(referenceBookmark) &&
+    sha256(referenceBookmark) === authority.recoveryReferenceBookmarkSha256, "BOOKMARK_INVALID");
 
   await provider.verifyCandidate();
   await runD1ForwardWrite("migration", {
     authoritySha256: authority.authoritySha256, beforeSchemaSha256, recoveryTimestampUtc: authority.recoveryTimestampUtc,
-    recoveryBookmarkSha256: authority.recoveryBookmarkSha256, migrationSha256,
+    recoveryBookmarkSha256: authority.recoveryBookmarkSha256,
+    recoveryReferenceBookmarkSha256: authority.recoveryReferenceBookmarkSha256, migrationSha256,
   }, provider, checkWindow, async () => {
     try {
       await provider.apply();
     } catch {
       requireD1(false, "MIGRATION_UNCONFIRMED");
     }
-  });
+  }, async () => requireSchemaFingerprint(await provider.schema(), beforeSchemaSha256));
   const afterSchema = await provider.schema();
   requireD1(verifiedMigratedSchema(afterSchema) && exactMigrationWitness(await provider.readWitness()), "MIGRATION_EVIDENCE_INVALID");
   let driftRefused = false;
@@ -367,7 +382,13 @@ export function createD1WorkerControl(authority, token, request = fetch, anonymo
     requireD1(versionId === authority.baseline.versionId, "WORKER_IDENTITY_INVALID");
     const detail = await api(versionPath + versionId);
     requireD1(detail?.id === versionId && !detail.assets, "WORKER_BINDINGS_INVALID");
-    requireWorkerBindings(detail.bindings, authority, true);
+    let bindings = detail.bindings;
+    if (bindings === undefined) {
+      const scriptVersion = await api(workerPath + "/versions/" + versionId);
+      requireD1(scriptVersion?.id === versionId, "WORKER_BINDINGS_INVALID");
+      bindings = scriptVersion.resources?.bindings;
+    }
+    requireWorkerBindings(bindings, authority, true);
   };
   const readScheduleState = async () => {
     const identity = latestWorkerIdentity(await api(deploymentsPath));
@@ -631,6 +652,7 @@ function stageAuthority(environment, revision) {
     databaseId: environment.D1_STAGING_DATABASE_ID, authoritySha256: environment.D1_AUTHORITY_SHA256,
     scheduledTimeUtc: environment.D1_SCHEDULED_TIME_UTC, recoveryTimestampUtc: environment.D1_RECOVERY_TIMESTAMP_UTC,
     recoveryBookmarkSha256: environment.D1_RECOVERY_BOOKMARK_SHA256,
+    recoveryReferenceBookmarkSha256: environment.D1_RECOVERY_REFERENCE_BOOKMARK_SHA256,
   };
 }
 
@@ -908,12 +930,13 @@ async function executeStagingCommand(name, environment) {
 
 async function verifyIndependentObservation(path) {
   const { authority: input, deployment, deployedReceipt, observation } = await readJson(path);
-  const authority = bindD1Authority(input);
+  const authority = bindD1AuthorityProof(input, input);
   requireWorkerIdentity(deployment);
   requireD1(deployedReceipt?.revision === authority.revision &&
     deployedReceipt.authoritySha256 === authority.authoritySha256 &&
     deployedReceipt.scheduledTimeUtc === authority.scheduledTimeUtc &&
-    deployedReceipt.workerFingerprint === workerFingerprint(deployment), "OBSERVATION_INVALID");
+    deployedReceipt.workerFingerprint === workerFingerprint(deployment) &&
+    deployedReceipt.versionFingerprint === sha256(deployment.versionId), "OBSERVATION_INVALID");
   return validateD1Observation(authority, deployment, observation);
 }
 
