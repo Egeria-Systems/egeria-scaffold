@@ -6166,7 +6166,7 @@ test("D1 certification gives only its isolated protected job access to separate 
   assert.equal(inputs.recovery_reference_bookmark_sha256.type, "string");
   assert.equal(inputs.retained_migration_run_id.required, false);
   assert.equal(inputs.retained_migration_run_id.type, "string");
-  assert.deepEqual(workflow.permissions, { contents: "read" });
+  assert.deepEqual(workflow.permissions, { contents: "read", actions: "read" });
   assert.deepEqual(workflow.concurrency, { group: "stateful-d1-validation-staging", "cancel-in-progress": false, queue: "max" });
   const { qualify, "verify-and-deploy": protectedJob } = workflow.jobs;
   assert.deepEqual(Object.keys(workflow.jobs), ["qualify", "verify-and-deploy"]);
@@ -6176,6 +6176,9 @@ test("D1 certification gives only its isolated protected job access to separate 
   assert.equal(qualify.environment, undefined);
   assert.deepEqual(protectedJob.needs, ["qualify"]);
   assert.deepEqual(protectedJob.environment, { name: "stateful-d1-validation-staging" });
+  const verification = "node scripts/application-persistence-staging.mjs verify-dispatch";
+  assert.deepEqual(qualify.steps.filter(step => step.env?.GITHUB_TOKEN).map(step => step.run), [verification]);
+  assert.deepEqual(protectedJob.steps.filter(step => step.env?.GITHUB_TOKEN).map(step => step.run), [verification]);
   for (const job of [qualify, protectedJob]) {
     assert.match(job.if, /github\.run_attempt == '1'/u);
     assert.match(job.if, /github\.repository == 'Egeria-Systems\/egeria-scaffold'/u);
@@ -6186,7 +6189,7 @@ test("D1 certification gives only its isolated protected job access to separate 
   assert.equal(protectedJob["timeout-minutes"], 90);
   const steps = protectedJob.steps;
   const commandIndex = name => steps.findIndex(step => step.run === "node scripts/application-persistence-staging.mjs " + name);
-  const commands = ["prepare", "compose", "verify-baseline", "migrate", "deploy", "wait-to-arm", "arm", "observe-window", "close", "verify-migrated"];
+  const commands = ["prepare", "compose", "verify-dispatch", "verify-baseline", "migrate", "deploy", "wait-to-arm", "arm", "observe-window", "close", "verify-migrated"];
   const indices = commands.map(commandIndex);
   assert(indices.every((index, position) => index >= 0 && (position === 0 || index > indices[position - 1])));
   assert(qualify.steps.some(step => step.run === "node scripts/application-persistence-staging.mjs verify-loopback"));

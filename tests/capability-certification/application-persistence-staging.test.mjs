@@ -124,6 +124,60 @@ const populated = [
 ];
 const migratedData = { ledger: [{ id: 1, name: migrationName }], witnesses: [{ id: 1, marker: "synthetic-stage-validation" }] };
 
+test("dispatch qualification authenticates the first run and retries only an empty GitHub inventory", async () => {
+  const { mkdtemp, rm, readFile, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const scratch = await mkdtemp(join(tmpdir(), "d1-dispatch-confirmation-"));
+  try {
+    const entry = join(scratch, "dispatch-provider.mjs");
+    const trace = join(scratch, "trace.jsonl");
+    await writeFile(entry, `
+      import assert from "node:assert/strict";
+      import { appendFileSync } from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import timers from "node:timers/promises";
+      const log = ${JSON.stringify(trace)};
+      const scenario = process.env.D1_DISPATCH_TEST_CASE;
+      let seen = 0;
+      timers.setTimeout = async delay => assert(Number.isInteger(delay) && delay >= 1 && delay <= 16_000);
+      syncBuiltinESMExports();
+      globalThis.fetch = async (resource, options) => {
+        const url = new URL(resource);
+        assert.equal(url.origin, "https://api.github.com");
+        assert(url.pathname.endsWith("/application-persistence-certification.yml/runs"));
+        assert.equal(url.searchParams.get("head_sha"), process.env.EXPECTED_REVISION);
+        assert.equal(options.headers.Authorization, "Bearer synthetic-dispatch-token");
+        assert.equal(options.redirect, "error");
+        appendFileSync(log, JSON.stringify(scenario) + "\\n");
+        if (scenario === "forbidden") return Response.json({}, { status: 403 });
+        if (scenario === "delayed" && seen++ === 0) return Response.json({ total_count: 0, workflow_runs: [] });
+        const run = { id: Number(process.env.GITHUB_RUN_ID), run_attempt: 1, head_branch: "main",
+          head_sha: process.env.EXPECTED_REVISION, event: "workflow_dispatch",
+          path: ".github/workflows/application-persistence-certification.yml" };
+        return scenario === "duplicate" ? Response.json({ total_count: 2, workflow_runs: [run, { ...run, id: run.id + 1 }] }) :
+          Response.json({ total_count: 1, workflow_runs: [run] });
+      };
+    `);
+    const invoke = (scenario, token) => execFileSync(process.execPath,
+      ["--import", entry, fileURLToPath(owner), "verify-dispatch"], {
+        env: { PATH: process.env.PATH, RUNNER_TEMP: scratch, GITHUB_SHA: input.revision, EXPECTED_REVISION: input.revision,
+          GITHUB_REF: "refs/heads/main", GITHUB_REPOSITORY: "Egeria-Systems/egeria-scaffold", GITHUB_RUN_ATTEMPT: "1",
+          GITHUB_RUN_ID: "12345", D1_DISPATCH_TEST_CASE: scenario, GITHUB_TOKEN: token },
+        encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+      });
+    const token = "synthetic-dispatch-token";
+    assert.equal(JSON.parse(invoke("delayed", token)).ok, true);
+    assert.throws(() => invoke("duplicate", token), error => error.status === 1 && error.stderr.includes("D1_STAGING_DISPATCH_UNCONFIRMED"));
+    assert.throws(() => invoke("forbidden", token), error => error.status === 1 && error.stderr.includes("D1_STAGING_DISPATCH_HTTP_UNCONFIRMED"));
+    assert.throws(() => invoke("no-token", ""), error => error.status === 1 && error.stderr.includes("D1_STAGING_DISPATCH_CREDENTIAL_INVALID"));
+    assert.deepEqual((await readFile(trace, "utf8")).trim().split("\n").map(line => JSON.parse(line)),
+      ["delayed", "delayed", "duplicate", "forbidden"]);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
 function migrationAdapters(options = {}) {
   let applied = false;
   const effects = [];

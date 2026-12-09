@@ -34,6 +34,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: stateful-d1-validation-staging
@@ -69,6 +70,8 @@ jobs:
         run: node scripts/application-persistence-staging.mjs initialize
 
       - name: Confirm the first dispatch for this revision
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/application-persistence-staging.mjs verify-dispatch
 
       - name: Install and build the builder
@@ -144,9 +147,6 @@ jobs:
       - name: Initialize the private run directory
         run: node scripts/application-persistence-staging.mjs initialize
 
-      - name: Confirm the first dispatch for this revision
-        run: node scripts/application-persistence-staging.mjs verify-dispatch
-
       - name: Install and build the builder
         run: |
           pnpm install --frozen-lockfile
@@ -191,6 +191,11 @@ jobs:
           D1_RECOVERY_REFERENCE_BOOKMARK_SHA256: ${{ inputs.recovery_reference_bookmark_sha256 }}
           D1_RETAINED_MIGRATION_RUN_ID: ${{ inputs.retained_migration_run_id }}
         run: node scripts/application-persistence-staging.mjs compose
+
+      - name: Confirm the first dispatch and any retained predecessor
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/application-persistence-staging.mjs verify-dispatch
 
       - name: Verify the approved inert Worker and closed ingress
         env:

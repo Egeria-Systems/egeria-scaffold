@@ -35,6 +35,10 @@ const retainedMigration = Object.freeze({
   inertVersionSha256: "f15c14210c3e24a47029c5b936231a196f2c8b9540e82881a9d1faad265fd710",
   schemaSha256: "e490ca01805db059a89dc31a76561f26e9cd0fa5b59ab3bca2306446259eceec",
 });
+const refusedQualification = Object.freeze({
+  runId: "48427501816",
+  revision: "302cb73c64f55e71e01526ced2a4a283b6d0fd42",
+});
 const revisionPattern = /^[a-f0-9]{40}$/u;
 const accountPattern = /^[a-f0-9]{32}$/u;
 const hashPattern = /^[a-f0-9]{64}$/u;
@@ -668,19 +672,41 @@ async function guardRemoteMain(paths) {
   requireD1(output === paths.revision + "\trefs/heads/main", "MAIN_REVISION_INVALID");
 }
 
-async function certificationRuns(query) {
-  const endpoint = "https://api.github.com/repos/Egeria-Systems/egeria-scaffold/actions/workflows/application-persistence-certification.yml/runs?";
-  const result = await fetch(endpoint + query, {
-    redirect: "error", signal: AbortSignal.timeout(15_000), headers: { Accept: "application/vnd.github+json" },
-  });
-  requireD1(result.ok, "DISPATCH_UNCONFIRMED");
-  return result.json();
+async function certificationMetadata(path, token) {
+  const base = "https://api.github.com/repos/Egeria-Systems/egeria-scaffold/actions/";
+  let response;
+  try {
+    response = await fetch(base + path, {
+      redirect: "error", signal: AbortSignal.timeout(15_000),
+      headers: { Accept: "application/vnd.github+json", Authorization: "Bearer " + token },
+    });
+  } catch {
+    requireD1(false, "DISPATCH_TRANSPORT_UNCONFIRMED");
+  }
+  if (!response.ok) {
+    process.stderr.write(JSON.stringify({ dispatchLookupStatus: response.status }) + "\n");
+    requireD1(false, "DISPATCH_HTTP_UNCONFIRMED");
+  }
+  try {
+    return await response.json();
+  } catch {
+    requireD1(false, "DISPATCH_RESPONSE_INVALID");
+  }
 }
 
-async function verifyUniqueDispatch(paths, environment) {
-  const runId = environment.GITHUB_RUN_ID;
+function certificationRuns(query, token) {
+  return certificationMetadata("workflows/application-persistence-certification.yml/runs?" + query, token);
+}
+
+async function verifyUniqueDispatch(paths, runId, token) {
   requireD1(/^[1-9]\d{0,19}$/u.test(runId), "EXECUTION_INVALID");
-  const payload = await certificationRuns(new URLSearchParams({ event: "workflow_dispatch", head_sha: paths.revision, per_page: "2" }));
+  const query = new URLSearchParams({ event: "workflow_dispatch", head_sha: paths.revision, per_page: "2" });
+  let payload = await certificationRuns(query, token);
+  for (const delay of [1000, 2000, 4000, 8000, 16_000]) {
+    if (payload?.total_count !== 0 || !Array.isArray(payload.workflow_runs) || payload.workflow_runs.length !== 0) break;
+    await sleep(delay);
+    payload = await certificationRuns(query, token);
+  }
   requireD1(payload?.total_count === 1 && payload.workflow_runs?.length === 1 &&
     String(payload.workflow_runs[0].id) === runId && payload.workflow_runs[0].run_attempt === 1 &&
     payload.workflow_runs[0].head_sha === paths.revision && payload.workflow_runs[0].head_branch === "main" &&
@@ -688,18 +714,29 @@ async function verifyUniqueDispatch(paths, environment) {
     payload.workflow_runs[0].path === ".github/workflows/application-persistence-certification.yml", "DISPATCH_UNCONFIRMED");
 }
 
-async function verifyRetainedDispatch(paths, runId) {
+async function verifyRetainedDispatch(paths, runId, token) {
   const reason = "RETAINED_MIGRATION_PREDECESSOR_INVALID";
-  await command(paths, "git", ["merge-base", "--is-ancestor", retainedMigration.revision, paths.revision], reason);
+  for (const revision of [retainedMigration.revision, refusedQualification.revision]) {
+    await command(paths, "git", ["merge-base", "--is-ancestor", revision, paths.revision], reason);
+  }
   const payload = await certificationRuns(new URLSearchParams({
-    event: "workflow_dispatch", branch: "main", per_page: "3", created: ">=" + retainedMigration.dispatchedAt,
-  }));
+    event: "workflow_dispatch", branch: "main", per_page: "4", created: ">=" + retainedMigration.dispatchedAt,
+  }), token);
   const runs = payload?.workflow_runs;
-  requireD1(payload?.total_count === 2 && Array.isArray(runs) && runs.length === 2, reason);
+  requireD1(payload?.total_count === 3 && Array.isArray(runs) && runs.length === 3, reason);
   const previous = runs.find(run => String(run?.id) === retainedMigration.runId);
+  const refused = runs.find(run => String(run?.id) === refusedQualification.runId);
   requireD1(previous?.head_sha === retainedMigration.revision && previous.created_at === retainedMigration.dispatchedAt &&
     previous.run_attempt === 1 && previous.status === "completed" && previous.conclusion === "failure" &&
+    refused?.head_sha === refusedQualification.revision && refused.run_attempt === 1 &&
+    refused.status === "completed" && refused.conclusion === "failure" &&
     runs.some(run => String(run?.id) === runId && run.head_sha === paths.revision && run.run_attempt === 1), reason);
+  const refusedRun = await certificationMetadata(`runs/${refusedQualification.runId}/attempts/1/jobs?per_page=3`, token);
+  const jobs = refusedRun?.jobs;
+  requireD1(refusedRun?.total_count === 2 && Array.isArray(jobs) && jobs.length === 2 &&
+    jobs.some(job => job?.name === "qualify" && job.conclusion === "failure" && Array.isArray(job.steps) &&
+      job.steps.some(step => step?.name === "Confirm the first dispatch for this revision" && step.conclusion === "failure")) &&
+    jobs.some(job => job?.name === "verify-and-deploy" && job.conclusion === "skipped"), reason);
 }
 
 function stageAuthority(environment, revision) {
@@ -717,7 +754,7 @@ function stageAuthority(environment, revision) {
 function requireToken(environment, name, forbidden) {
   const token = environment[name];
   requireD1(typeof token === "string" && /^\S+$/u.test(token) && !environment[forbidden] &&
-    !environment.CLOUDFLARE_API_TOKEN, "CREDENTIAL_SCOPE_INVALID");
+    !environment.CLOUDFLARE_API_TOKEN && !environment.GITHUB_TOKEN, "CREDENTIAL_SCOPE_INVALID");
   return token;
 }
 
@@ -844,7 +881,17 @@ async function executeStagingCommand(name, environment) {
     return {};
   }
   if (name === "verify-dispatch") {
-    await verifyUniqueDispatch(paths, environment);
+    const { GITHUB_RUN_ID: runId, GITHUB_TOKEN: token } = environment;
+    requireD1(typeof token === "string" && /^[A-Za-z0-9_.-]{1,4096}$/u.test(token) &&
+      !environment.D1_DATABASE_TOKEN && !environment.D1_WORKER_TOKEN && !environment.CLOUDFLARE_API_TOKEN,
+    "DISPATCH_CREDENTIAL_INVALID");
+    await verifyUniqueDispatch(paths, runId, token);
+    const input = await optional("authority");
+    if (input !== undefined) {
+      const authority = bindD1Authority(input);
+      if (authority.retainedMigrationRunId !== undefined) await verifyRetainedDispatch(paths, runId, token);
+      await record("dispatch", { revision: paths.revision, runId, authoritySha256: authority.authoritySha256 });
+    }
     return {};
   }
   if (name === "prepare") return prepareCandidate(paths);
@@ -931,8 +978,9 @@ async function executeStagingCommand(name, environment) {
   };
   if (name === "verify-baseline") {
     window();
-    await verifyUniqueDispatch(paths, environment);
-    if (authority.retainedMigrationRunId !== undefined) await verifyRetainedDispatch(paths, environment.GITHUB_RUN_ID);
+    const dispatch = await optional("dispatch");
+    requireD1(dispatch?.revision === paths.revision && dispatch.runId === environment.GITHUB_RUN_ID &&
+      dispatch.authoritySha256 === authority.authoritySha256, "DISPATCH_UNCONFIRMED");
     const confirmed = await verifyInitialBaseline();
     await record("baseline", confirmed);
     await receipt("baseline", confirmed);
