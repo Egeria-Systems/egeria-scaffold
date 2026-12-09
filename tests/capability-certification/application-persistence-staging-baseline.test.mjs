@@ -186,7 +186,10 @@ function simulatedProvider(options = {}) {
       }
       if (path === script + "/secrets") return body(options.secrets ?? [], options.secretInfo);
       if (path === script + "/schedules") return body({ schedules: options.schedules ?? [] }, options.scheduleInfo);
-      if (path === "/workers/domains?service=" + workerName) return body(options.domains ?? [], options.domainInfo);
+      if (path === "/workers/domains?service=" + workerName) {
+        if (options.domainResponse) return options.domainResponse();
+        return body(options.domains ?? [], options.domainInfo);
+      }
       assert.fail(path);
     },
   };
@@ -748,6 +751,66 @@ test("published readback requires an actual scalar account subdomain", async () 
   });
   assert(!trace.some(call => call.includes(inventory + "?")));
   assert.deepEqual(posts, []);
+});
+
+test("published D1 readback accepts nullable custom-domain errors with a verified empty inventory", async (context) => {
+  const { inspectPublishedD1Baseline } = await import(owner);
+  const pages = [
+    ["without pagination", undefined],
+    ["with complete empty pagination", pagination(0)],
+    ["with no declared page size", { page: 1, count: 0, total_pages: 0 }],
+  ];
+  for (const [name, info] of pages) {
+    await context.test(name, async () => {
+      const { adapters, trace, posts } = simulatedProvider({
+        parked: true, versionEvidence: retainedTag, domainResponse: () => body([], info, null),
+      });
+      const result = await inspectPublishedD1Baseline(readbackInput(), {
+        ...adapters,
+        request(url, options) {
+          assert.equal(options.method, "GET");
+          return adapters.request(url, options);
+        },
+      });
+      assert.equal(result.controlPlaneVerified, true);
+      assert.equal(result.ingressReadback.customDomains.errors, "null");
+      assert.equal(result.ingressReadback.customDomains.count, 0);
+      assert.equal(result.ingressReadback.customDomains.matches, true);
+      assert.equal(trace.filter(call => call === "GET /workers/domains?service=" + workerName).length, 1);
+      assert.deepEqual(result.ingressReadback.anonymous, {
+        root: { outcome: "received", status: 404, matches: true },
+        health: { outcome: "received", status: 404, matches: true },
+      });
+      assert.deepEqual(posts, []);
+    });
+  }
+});
+
+test("published D1 readback refuses unverified custom-domain inventories", async (context) => {
+  const { inspectPublishedD1Baseline } = await import(owner);
+  const cases = [
+    ["missing result", () => body(undefined, undefined, null)],
+    ["null result", () => body(null, undefined, null)],
+    ["nonempty inventory", () => body([{ hostname: "example.invalid" }], undefined, null)],
+    ["additional page", () => body([], { ...pagination(0), total_pages: 2 }, null)],
+    ["non-numeric page size", () => body([], { ...pagination(0), per_page: "100" }, null)],
+    ["zero page size", () => body([], { ...pagination(0), per_page: 0 }, null)],
+    ["continuation link", () => Response.json({ success: true, errors: null, result: [] }, {
+      headers: { Link: '<https://example.invalid/domains?page=2>; rel="next"' },
+    })],
+    ["unsuccessful envelope", () => Response.json({ success: false, errors: null, result: [] })],
+    ["explicit errors", () => body([], undefined, [{ code: 1000 }])],
+  ];
+  for (const [name, domainResponse] of cases) {
+    await context.test(name, async () => {
+      const { adapters, posts } = simulatedProvider({ parked: true, versionEvidence: retainedTag, domainResponse });
+      const result = await inspectPublishedD1Baseline(readbackInput(), adapters);
+      assert.equal(result.controlPlaneVerified, false);
+      assert.equal(result.failure, "D1_BASELINE_INGRESS_UNCONFIRMED");
+      assert.deepEqual(result.ingressReadback.anonymous, { root: { outcome: "not-read" }, health: { outcome: "not-read" } });
+      assert.deepEqual(posts, []);
+    });
+  }
 });
 
 test("published readback cannot verify closure on contradictory custom-domain totals", async () => {
