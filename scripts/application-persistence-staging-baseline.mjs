@@ -184,10 +184,16 @@ async function runProviderWrite(stage, authoritySha256, adapters, verifyProvider
   return write();
 }
 
-async function readCurrentDeployment(api, reason) {
+async function readCurrentDeployment(api, reason, publishedReadback = false) {
   const { result, result_info: info } = await api(script + "/deployments" + listPage, reason, { collection: true });
   const deployments = result?.deployments;
-  requireBaseline(completeList(deployments, info) && deployments.length === 1, reason);
+  requireBaseline(completeList(deployments, info) && deployments.length > 0 && (publishedReadback || deployments.length === 1), reason);
+  if (publishedReadback) {
+    const ids = deployments.map(deployment => deployment?.id);
+    const created = deployments.map(deployment => Date.parse(deployment?.created_on));
+    requireBaseline(ids.every(isWorkerUuid) && new Set(ids).size === ids.length &&
+      created.every((time, index) => Number.isFinite(time) && (index === 0 || time < created[index - 1])), reason);
+  }
   const [active] = deployments;
   const versionId = Array.isArray(active?.versions) ? active.versions[0]?.version_id : undefined;
   requireBaseline(isWorkerUuid(active?.id) && active.strategy === "percentage" &&
@@ -196,9 +202,9 @@ async function readCurrentDeployment(api, reason) {
   return { deploymentId: active.id, versionId };
 }
 
-async function readExactDeployment(api, expectedVersionId) {
+async function readExactDeployment(api, expectedVersionId, publishedReadback) {
   const reason = "DEPLOYMENT_UNCONFIRMED";
-  const { deploymentId, versionId } = await readCurrentDeployment(api, reason);
+  const { deploymentId, versionId } = await readCurrentDeployment(api, reason, publishedReadback);
   requireBaseline(versionId === expectedVersionId, reason);
   return deploymentId;
 }
@@ -328,10 +334,10 @@ async function verifyOmittedVersionBindings(api, version, versionId, observation
 }
 
 async function verifyActiveBaseline(api, request, {
-  workerId, versionId, origin, versionTag, usePublishedBindingProof = false,
+  workerId, versionId, origin, versionTag, publishedReadback = false,
 }, observation, ingressObservations) {
   const immutableWorker = workerInventory + "/" + workerId;
-  const deploymentId = await readExactDeployment(api, versionId);
+  const deploymentId = await readExactDeployment(api, versionId, publishedReadback);
   const { result: metadata } = await api(immutableWorker, "WORKER_METADATA_UNCONFIRMED");
   verifyWorkerMetadata(metadata, workerId, origin, true, "WORKER_METADATA_UNCONFIRMED");
   const { result: version } = await api(immutableWorker + "/versions/" + versionId + "?include=modules", "VERSION_UNCONFIRMED",
@@ -340,7 +346,7 @@ async function verifyActiveBaseline(api, request, {
   if (observation) summarizeVersion(observation, version, checks);
   const { bindings: explicitEmptyBindings, ...versionIdentityChecks } = checks;
   requireBaseline(Object.values(versionIdentityChecks).every(Boolean), "VERSION_UNCONFIRMED");
-  if (usePublishedBindingProof && version.bindings === undefined) {
+  if (publishedReadback && version.bindings === undefined) {
     await verifyOmittedVersionBindings(api, version, versionId, observation ?? {});
   } else {
     requireBaseline(explicitEmptyBindings, "VERSION_UNCONFIRMED");
@@ -348,7 +354,7 @@ async function verifyActiveBaseline(api, request, {
 
   await verifyIngressControls(api, ingressObservations);
   await verifyAnonymousDenial(request, origin, ingressObservations?.anonymous);
-  requireBaseline(await readExactDeployment(api, versionId) === deploymentId, "DEPLOYMENT_UNCONFIRMED");
+  requireBaseline(await readExactDeployment(api, versionId, publishedReadback) === deploymentId, "DEPLOYMENT_UNCONFIRMED");
   return deploymentId;
 }
 
@@ -412,7 +418,7 @@ export async function inspectPublishedD1Baseline(input, adapters) {
   const workers = await readWorkerInventory(api, origin, reason);
   const workerId = workers.find(worker => worker.name === workerName)?.id;
   requireBaseline(isResourceId(workerId) && sha256(workerId) === retainedWorker, reason);
-  const { deploymentId, versionId } = await readCurrentDeployment(api, reason);
+  const { deploymentId, versionId } = await readCurrentDeployment(api, reason, true);
   requireBaseline(sha256(versionId) === retainedVersion, reason);
 
   const versionReadback = { outcome: "not-read" };
@@ -424,7 +430,7 @@ export async function inspectPublishedD1Baseline(input, adapters) {
   let failure;
   try {
     const verifiedDeployment = await verifyActiveBaseline(api, request, {
-      workerId, versionId, origin, versionTag: "d1-baseline-" + retainedAuthority, usePublishedBindingProof: true,
+      workerId, versionId, origin, versionTag: "d1-baseline-" + retainedAuthority, publishedReadback: true,
     }, versionReadback, ingressReadback);
     requireBaseline(verifiedDeployment === deploymentId, reason);
   } catch (error) {

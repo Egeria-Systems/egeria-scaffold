@@ -6159,17 +6159,20 @@ test("D1 certification gives only its isolated protected job access to separate 
   const { inputs } = workflow.on.workflow_dispatch;
   assert.deepEqual(Object.keys(inputs), [
     "expected_revision", "authority_sha256", "scheduled_time_utc", "recovery_timestamp_utc", "recovery_bookmark_sha256",
-    "recovery_reference_bookmark_sha256",
+    "recovery_reference_bookmark_sha256", "retained_migration_run_id",
   ]);
   assert(inputs.scheduled_time_utc.required);
   assert.equal(inputs.recovery_reference_bookmark_sha256.required, true);
   assert.equal(inputs.recovery_reference_bookmark_sha256.type, "string");
+  assert.equal(inputs.retained_migration_run_id.required, false);
+  assert.equal(inputs.retained_migration_run_id.type, "string");
   assert.deepEqual(workflow.permissions, { contents: "read" });
   assert.deepEqual(workflow.concurrency, { group: "stateful-d1-validation-staging", "cancel-in-progress": false, queue: "max" });
   const { qualify, "verify-and-deploy": protectedJob } = workflow.jobs;
   assert.deepEqual(Object.keys(workflow.jobs), ["qualify", "verify-and-deploy"]);
   assert(!JSON.stringify(qualify).includes("secrets."));
   assert(!JSON.stringify(qualify).includes("recovery_reference_bookmark_sha256"));
+  assert(!JSON.stringify(qualify).includes("retained_migration_run_id"));
   assert.equal(qualify.environment, undefined);
   assert.deepEqual(protectedJob.needs, ["qualify"]);
   assert.deepEqual(protectedJob.environment, { name: "stateful-d1-validation-staging" });
@@ -6194,6 +6197,8 @@ test("D1 certification gives only its isolated protected job access to separate 
   assert.deepEqual(stepsWithEnvironment("D1_RECOVERY_REFERENCE_BOOKMARK_SHA256"), ["compose"]);
   assert.equal(steps[commandIndex("compose")].env.D1_RECOVERY_REFERENCE_BOOKMARK_SHA256,
     "${{ inputs.recovery_reference_bookmark_sha256 }}");
+  assert.deepEqual(stepsWithEnvironment("D1_RETAINED_MIGRATION_RUN_ID"), ["compose"]);
+  assert.equal(steps[commandIndex("compose")].env.D1_RETAINED_MIGRATION_RUN_ID, "${{ inputs.retained_migration_run_id }}");
   assert.equal(steps[commandIndex("close")].if, "always() && (steps.deploy.outcome == 'success' || steps.deploy.outcome == 'failure' || steps.deploy.outcome == 'cancelled')");
   const uploads = steps.filter(step => step.uses?.startsWith("actions/upload-artifact@"));
   assert.equal(uploads.length, 1);

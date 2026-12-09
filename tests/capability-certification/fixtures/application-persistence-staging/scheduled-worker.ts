@@ -19,9 +19,11 @@ export default {
       compiled.value, environment.APPLICATION_ENVIRONMENT, environment.APPLICATION_DATABASE_ENVIRONMENT,
     )) throw new Error("D1_SCHEDULED_TARGET_REFUSED");
 
-    const slot = new Date(controller.scheduledTime);
+    const scheduledTime = controller.scheduledTime;
+    const scheduledMinute = Math.floor(scheduledTime / 60_000) * 60_000;
+    const slot = new Date(scheduledMinute);
     const cron = `${slot.getUTCMinutes()} ${slot.getUTCHours()} ${slot.getUTCDate()} ${slot.getUTCMonth() + 1} *`;
-    if (String(controller.scheduledTime) !== environment.D1_SCHEDULED_EPOCH || controller.cron !== cron) {
+    if (!Number.isSafeInteger(scheduledTime) || String(scheduledMinute) !== environment.D1_SCHEDULED_EPOCH || controller.cron !== cron) {
       throw new Error("D1_SCHEDULED_SLOT_REFUSED");
     }
     if (environment.APP_DB == null || typeof environment.APP_DB.prepare !== "function") {
@@ -31,6 +33,6 @@ export default {
       "SELECT marker FROM staging_validation_witness WHERE id = ?",
     ).bind(1).first<{ marker: string }>();
     if (witness?.marker !== "synthetic-stage-validation") throw new Error("D1_SCHEDULED_WITNESS_MISMATCH");
-    console.log(JSON.stringify({ event: "D1_SCHEDULED_WITNESS_PASSED", scheduledTime: controller.scheduledTime }));
+    console.log(JSON.stringify({ event: "D1_SCHEDULED_WITNESS_PASSED", scheduledTime }));
   },
 };
