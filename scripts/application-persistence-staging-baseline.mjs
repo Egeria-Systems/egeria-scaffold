@@ -263,11 +263,14 @@ async function verifyIngressControls(api, observations) {
       const values = result?.schedules;
       return checkCollection(values, info, emptyArray(values) && completeList(values, info));
     }, true),
-    read("customDomains", customDomainInventory, (values, info) =>
-      checkCollection(values, info, emptyArray(values) && (info === undefined ||
+    read("customDomains", customDomainInventory, (values, info) => {
+      const paginationMatches = info === undefined ||
+        isDeepStrictEqual(info, { page: 1, count: 0, per_page: 0, total_count: 0 }) ||
         (info?.count === 0 && info.page === 1 && [0, 1].includes(info.total_pages) &&
           (info.total_count === undefined || info.total_count === 0) &&
-          (info.per_page === undefined || (Number.isSafeInteger(info.per_page) && info.per_page > 0))))), true),
+          (info.per_page === undefined || (Number.isSafeInteger(info.per_page) && info.per_page > 0)));
+      return checkCollection(values, info, emptyArray(values) && paginationMatches);
+    }, true),
   ]);
   requireBaseline(checks.every(check => check.status === "fulfilled" && check.value === true), reason);
 }

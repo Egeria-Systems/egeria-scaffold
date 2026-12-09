@@ -44,6 +44,7 @@ const body = (result, info, errors = []) => Response.json({
   success: true, ...(errors === omittedErrors ? {} : { errors }), result, ...(info === undefined ? {} : { result_info: info }),
 });
 const pagination = count => ({ page: 1, per_page: 100, count, total_count: count, total_pages: count === 0 ? 0 : 1 });
+const emptyDomainResultInfo = { page: 1, count: 0, per_page: 0, total_count: 0 };
 const metadata = deployed => ({
   id: workerId, name: workerName, logpush: false, tail_consumers: [], subdomain: { ...closedFlags, url: origin },
   deployed_on: deployed ? createdOn : null, references: workerReference,
@@ -759,6 +760,7 @@ test("published D1 readback accepts nullable custom-domain errors with a verifie
     ["without pagination", undefined],
     ["with complete empty pagination", pagination(0)],
     ["with no declared page size", { page: 1, count: 0, total_pages: 0 }],
+    ["with a zero page size and an explicit zero total", emptyDomainResultInfo],
   ];
   for (const [name, info] of pages) {
     await context.test(name, async () => {
@@ -777,6 +779,7 @@ test("published D1 readback accepts nullable custom-domain errors with a verifie
       assert.equal(result.ingressReadback.customDomains.count, 0);
       assert.equal(result.ingressReadback.customDomains.matches, true);
       assert.equal(trace.filter(call => call === "GET /workers/domains?service=" + workerName).length, 1);
+      assert.equal(trace.filter(call => call === "GET " + script + "/deployments" + listPage).length, 3);
       assert.deepEqual(result.ingressReadback.anonymous, {
         root: { outcome: "received", status: 404, matches: true },
         health: { outcome: "received", status: 404, matches: true },
@@ -791,11 +794,14 @@ test("published D1 readback refuses unverified custom-domain inventories", async
   const cases = [
     ["missing result", () => body(undefined, undefined, null)],
     ["null result", () => body(null, undefined, null)],
-    ["nonempty inventory", () => body([{ hostname: "example.invalid" }], undefined, null)],
+    ["nonempty inventory", () => body([{ hostname: "example.invalid" }], emptyDomainResultInfo, null)],
     ["additional page", () => body([], { ...pagination(0), total_pages: 2 }, null)],
     ["non-numeric page size", () => body([], { ...pagination(0), per_page: "100" }, null)],
-    ["zero page size", () => body([], { ...pagination(0), per_page: 0 }, null)],
-    ["continuation link", () => Response.json({ success: true, errors: null, result: [] }, {
+    ["zero page size with declared total pages", () => body([], { ...pagination(0), per_page: 0 }, null)],
+    ["zero page size with a missing total", () => body([], { page: 1, count: 0, per_page: 0 }, null)],
+    ["zero page size with a nonzero total", () => body([], { ...emptyDomainResultInfo, total_count: 1 }, null)],
+    ["zero page size with an extra pagination field", () => body([], { ...emptyDomainResultInfo, cursor: "next" }, null)],
+    ["continuation link", () => Response.json({ success: true, errors: null, result: [], result_info: emptyDomainResultInfo }, {
       headers: { Link: '<https://example.invalid/domains?page=2>; rel="next"' },
     })],
     ["unsuccessful envelope", () => Response.json({ success: false, errors: null, result: [] })],
