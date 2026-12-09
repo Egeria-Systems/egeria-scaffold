@@ -193,7 +193,8 @@ function simulatedProvider(options = {}) {
       }
       if (path === script + "/deployments" + listPage) {
         const evidence = options.deploymentReadEvidence?.[deploymentReads++] ?? options.deploymentEvidence;
-        return body({ deployments: [{ ...deployment, ...(evidence ?? {}) }] }, pagination(1), options.legacyDeploymentErrors);
+        const deployments = options.deploymentHistory ?? [{ ...deployment, ...(evidence ?? {}) }];
+        return body({ deployments }, options.deploymentPageInfo ?? pagination(deployments.length), options.legacyDeploymentErrors);
       }
       if (path === script + "/subdomain") {
         if (options.routeResponse) return options.routeResponse();
@@ -609,6 +610,31 @@ test("published D1 readback verifies the previously authorized tag and exact ine
   assert.equal(receipts.at(-1).evidence.deploymentFingerprint, hash(deploymentId));
   assert(!JSON.stringify(result).includes(token));
   assert(!JSON.stringify(result).includes(githubToken));
+});
+
+test("published readback verifies the active inert version with older deployments in its complete history", async () => {
+  const { inspectPublishedD1Baseline } = await import(owner);
+  const older = { ...deployment, id: "00000000-0000-4000-8000-000000000003",
+    created_on: new Date(Date.parse(createdOn) - 60_000).toISOString(),
+    versions: [{ version_id: "00000000-0000-4000-8000-000000000004", percentage: 100 }] };
+  const baseline = { parked: true, versionEvidence: retainedTag, deploymentHistory: [deployment, older] };
+  const accepted = simulatedProvider(baseline);
+  const result = await inspectPublishedD1Baseline(readbackInput(), accepted.adapters);
+  assert.equal(result.controlPlaneVerified, true);
+  assert.equal(result.deploymentFingerprint, hash(deploymentId));
+  assert.deepEqual(accepted.posts, []);
+
+  for (const malformed of [
+    { deploymentHistory: [older, deployment] },
+    { deploymentHistory: [deployment, { ...older, id: deploymentId }] },
+    { deploymentHistory: [deployment, { ...older, created_on: createdOn }] },
+    { deploymentPageInfo: { ...pagination(2), total_count: 3, total_pages: 2 } },
+  ]) {
+    const refused = simulatedProvider({ ...baseline, ...malformed });
+    await assert.rejects(inspectPublishedD1Baseline(readbackInput(), refused.adapters),
+      { code: "D1_BASELINE_PUBLISHED_IDENTITY_UNCONFIRMED" });
+    assert.deepEqual(refused.posts, []);
+  }
 });
 
 test("the protected D1 readback command fails a refused baseline and retains the sanitized receipt", async (context) => {

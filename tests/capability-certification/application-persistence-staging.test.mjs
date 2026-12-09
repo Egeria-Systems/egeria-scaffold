@@ -213,6 +213,27 @@ test("refuses unexpected post-migration objects or duplicate synthetic witness r
   }
 });
 
+test("verifies the retained migration read-only against its exact identity, schema, ledger and witness", async () => {
+  const { bindD1Authority, verifyD1MigratedDatabase } = await import(owner);
+  const authority = bindD1Authority(approvedInput);
+  const schemaSha256 = hash(JSON.stringify(populated));
+  const valid = migrationAdapters({ schema: async () => populated });
+  await verifyD1MigratedDatabase(authority, valid.adapters, schemaSha256);
+  assert.deepEqual(valid.effects, []);
+
+  for (const [overrides, reason] of [
+    [{ identity: async () => ({ uuid: candidate.versionId, name: "stateful-validation-application-staging" }) }, /D1_STAGING_DATABASE_INVALID/u],
+    [{ schema: async () => empty }, /D1_STAGING_MIGRATION_EVIDENCE_INVALID/u],
+    [{ readWitness: async () => ({ ...migratedData, witnesses: [] }) }, /D1_STAGING_MIGRATION_EVIDENCE_INVALID/u],
+  ]) {
+    const refused = migrationAdapters({ schema: async () => populated, ...overrides });
+    await assert.rejects(verifyD1MigratedDatabase(authority, refused.adapters, schemaSha256), reason);
+    assert.deepEqual(refused.effects, []);
+  }
+  await assert.rejects(verifyD1MigratedDatabase(authority, valid.adapters, "f".repeat(64)),
+    /D1_STAGING_MIGRATION_EVIDENCE_INVALID/u);
+});
+
 test("refuses a schema change after verifying the pre-migration snapshot", async () => {
   const { bindD1Authority, runD1Migration } = await import(owner);
   const authority = bindD1Authority(approvedInput);
@@ -278,11 +299,12 @@ test("holds unsafe automation for a changed version, extra schedule, or unconfir
   assert.deepEqual(actions, ["inert-baseline", [], "park", "propagate", "check-ingress"]);
 });
 
-test("independent observation requires exact native slot, exact deployed version and the synthetic read", async () => {
+test("independent observation requires the approved native minute, exact deployed version and the synthetic read", async () => {
   const { bindD1Authority, validateD1Observation } = await import(owner);
   const authority = bindD1Authority(approvedInput);
-  const witness = { versionId: candidate.versionId, event: "D1_SCHEDULED_WITNESS_PASSED", scheduledTime: epoch };
-  const observation = { events: [witness, witness], database: migratedData };
+  const witness = { versionId: candidate.versionId, event: "D1_SCHEDULED_WITNESS_PASSED", scheduledTime: epoch + 20_351 };
+  const latest = { ...witness, scheduledTime: epoch + 59_999 };
+  const observation = { events: [witness, latest], database: migratedData };
   assert.deepEqual(validateD1Observation(authority, candidate, observation), { matchingEvents: 2 });
   const first = { ...witness, requestId: "observed-request-one" };
   const second = { ...witness, requestId: "observed-request-two" };
@@ -297,7 +319,10 @@ test("independent observation requires exact native slot, exact deployed version
   for (const invalid of [
     { ...observation, events: [] },
     { ...observation, events: [{ ...witness, versionId }] },
-    { ...observation, events: [{ ...witness, scheduledTime: epoch + 1 }] },
+    { ...observation, events: [{ ...witness, scheduledTime: epoch - 1 }] },
+    { ...observation, events: [{ ...witness, scheduledTime: epoch + 60_000 }] },
+    { ...observation, events: [{ ...witness, scheduledTime: epoch + 1.5 }] },
+    { ...observation, events: [{ ...witness, scheduledTime: String(epoch) }] },
     { ...observation, database: { ...migratedData, witnesses: [] } },
   ]) assert.throws(() => validateD1Observation(authority, candidate, invalid), /D1_STAGING_OBSERVATION/u);
 });
@@ -317,7 +342,7 @@ test("verifies independent observation from the approved fingerprints and hosted
     const deployedReceipt = { revision: input.revision, authoritySha256: approvedInput.authoritySha256,
       scheduledTimeUtc: times.scheduledTimeUtc, versionFingerprint: hash(candidate.versionId),
       workerFingerprint: hash(JSON.stringify([candidate.deploymentId, candidate.versionId])) };
-    const event = { versionId: candidate.versionId, event: "D1_SCHEDULED_WITNESS_PASSED", scheduledTime: epoch,
+    const event = { versionId: candidate.versionId, event: "D1_SCHEDULED_WITNESS_PASSED", scheduledTime: epoch + 20_351,
       requestId: "observed-invocation" };
     const packet = { authority, deployment: candidate, deployedReceipt, observation: { events: [event], database: migratedData } };
     const verify = () => execFileSync(process.execPath, [fileURLToPath(owner), "verify-independent-observation", path], {
@@ -602,8 +627,12 @@ test("always-run cleanup parks the journaled version after failed qualification"
         if (path === scripts + "/deployments" && options.method === "POST") {
           const target = { strategy: "percentage", versions: [{ version_id: parked.versionId, percentage: 100 }] };
           assert.deepEqual(JSON.parse(options.body), target);
-          active = parked;
-          result = { id: parked.deploymentId, ...target };
+          if (process.env.D1_TEST_PARK_RESPONSE !== "active-not-parked") active = parked;
+          result = { id: parked.deploymentId };
+          if (process.env.D1_TEST_PARK_RESPONSE === "conflicting-strategy") result.strategy = "unsupported";
+          if (process.env.D1_TEST_PARK_RESPONSE === "conflicting-version") result.versions = [{
+            version_id: candidate.versionId, percentage: 100,
+          }];
         } else {
           assert.equal(options.method, "GET");
           result = {
@@ -626,12 +655,13 @@ test("always-run cleanup parks the journaled version after failed qualification"
         return Response.json({ success: true, result });
       };
     `);
-    const close = (activeVersion = candidate.versionId, schedule = "") => execFileSync(process.execPath,
+    const close = (activeVersion = candidate.versionId, schedule = "", parkResponse = "") => execFileSync(process.execPath,
       ["--import", preload, fileURLToPath(owner), "close"], {
         env: {
           PATH: process.env.PATH, RUNNER_TEMP: scratch, GITHUB_SHA: input.revision, EXPECTED_REVISION: input.revision,
           GITHUB_REF: "refs/heads/main", GITHUB_RUN_ATTEMPT: "1", GITHUB_REPOSITORY: "Egeria-Systems/egeria-scaffold",
           D1_WORKER_TOKEN: "synthetic-unused-token", D1_TEST_ACTIVE_VERSION: activeVersion, D1_TEST_SCHEDULE: schedule,
+          D1_TEST_PARK_RESPONSE: parkResponse,
         },
         encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
       });
@@ -662,6 +692,18 @@ test("always-run cleanup parks the journaled version after failed qualification"
     await write("deployed", { ...candidate, authoritySha256: approvedInput.authoritySha256, versionId });
     assert.throws(close, refused);
     assert.equal((await calls()).length, recovery.length + refusals.length);
+
+    await rm(join(directory, "arm-intent.json"));
+    await rm(join(directory, "deployed.json"));
+    await rm(join(directory, "receipts", "closure.json"));
+    let before = (await calls()).length;
+    for (const variant of ["conflicting-strategy", "conflicting-version", "active-not-parked"]) {
+      assert.throws(() => close(candidate.versionId, "", variant), error => error.status === 1);
+      const trace = await calls();
+      assert.deepEqual(trace.slice(before).filter(([method]) => method === "POST" || method === "PUT"), mutations);
+      await assert.rejects(readFile(join(directory, "receipts", "closure.json")), { code: "ENOENT" });
+      before = trace.length;
+    }
   } finally {
     await rm(scratch, { recursive: true });
   }

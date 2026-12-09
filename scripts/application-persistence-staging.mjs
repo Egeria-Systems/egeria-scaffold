@@ -24,6 +24,17 @@ const propagationTime = 15 * minute;
 const observationTime = 2 * minute;
 const receiptDeadline = 82 * minute;
 const bookmarkRetention = 7 * 24 * 60 * minute;
+const retainedMigration = Object.freeze({
+  runId: "48407624954",
+  revision: "5f191a3b71bea86beb1173a0b73a3f5358d95ea7",
+  dispatchedAt: "2026-12-09T21:18:35Z",
+  scheduledTimeUtc: "2026-12-09T22:00:00.000Z",
+  authoritySha256: "b5fa82fecf1d71d79e15c107ece93f9f381599acef95de0354cfaf7faef96233",
+  originalDeploymentSha256: "1f2ca8a48cfd1e3b434f1532342f5f36773c8a417e6e89ada0f314384b74c7ec",
+  parkedDeploymentSha256: "ec6cfcd9f32b057a58b882edd906d223f0bb2b8da679a3eb69cfe05a6016381f",
+  inertVersionSha256: "f15c14210c3e24a47029c5b936231a196f2c8b9540e82881a9d1faad265fd710",
+  schemaSha256: "e490ca01805db059a89dc31a76561f26e9cd0fa5b59ab3bca2306446259eceec",
+});
 const revisionPattern = /^[a-f0-9]{40}$/u;
 const accountPattern = /^[a-f0-9]{32}$/u;
 const hashPattern = /^[a-f0-9]{64}$/u;
@@ -58,10 +69,21 @@ function cronAt(epoch) {
   return [time.getUTCMinutes(), time.getUTCHours(), time.getUTCDate(), time.getUTCMonth() + 1, "*"].join(" ");
 }
 
+function authorityFingerprint({ revision, accountId, origin, databaseId, scheduledTimeUtc, recoveryTimestampUtc,
+  recoveryBookmarkSha256, recoveryReferenceBookmarkSha256, retainedMigrationRunId }, baselineDeploymentSha256,
+baselineVersionSha256) {
+  const fields = [retainedMigrationRunId === undefined ? 2 : 3, revision, accountId, workerName, origin,
+    baselineDeploymentSha256, baselineVersionSha256, databaseName, databaseId, migrationSha256, scheduledTimeUtc,
+    recoveryTimestampUtc, recoveryBookmarkSha256, recoveryReferenceBookmarkSha256];
+  if (retainedMigrationRunId !== undefined) fields.push(retainedMigrationRunId);
+  return fingerprint(fields);
+}
+
 function bindD1AuthorityProof(input, { baselineDeploymentSha256, baselineVersionSha256 }) {
   const {
     revision, accountId, origin, databaseId,
     scheduledTimeUtc, recoveryTimestampUtc, recoveryBookmarkSha256, recoveryReferenceBookmarkSha256, authoritySha256,
+    retainedMigrationRunId,
   } = input;
   requireD1(revisionPattern.test(revision) && accountPattern.test(accountId) &&
     originPattern.test(origin) && typeof databaseId === "string" && uuidPattern.test(databaseId) &&
@@ -72,14 +94,21 @@ function bindD1AuthorityProof(input, { baselineDeploymentSha256, baselineVersion
   const epoch = timeInUtc(scheduledTimeUtc);
   const recoveryEpoch = timeInUtc(recoveryTimestampUtc);
   requireD1(epoch % minute === 0 && recoveryEpoch < epoch, "AUTHORITY_INVALID");
-  const fields = [2, revision, accountId, workerName, origin, baselineDeploymentSha256, baselineVersionSha256,
-    databaseName, databaseId, migrationSha256, scheduledTimeUtc, recoveryTimestampUtc,
-    recoveryBookmarkSha256, recoveryReferenceBookmarkSha256];
-  requireD1(fingerprint(fields) === authoritySha256, "AUTHORITY_INVALID");
+  requireD1(authorityFingerprint(input, baselineDeploymentSha256, baselineVersionSha256) === authoritySha256, "AUTHORITY_INVALID");
+  if (retainedMigrationRunId !== undefined) {
+    requireD1(retainedMigrationRunId === retainedMigration.runId && revision !== retainedMigration.revision &&
+      epoch > Date.parse(retainedMigration.scheduledTimeUtc) &&
+      baselineDeploymentSha256 === retainedMigration.parkedDeploymentSha256 &&
+      baselineVersionSha256 === retainedMigration.inertVersionSha256 && authorityFingerprint({
+        ...input, revision: retainedMigration.revision, scheduledTimeUtc: retainedMigration.scheduledTimeUtc,
+        retainedMigrationRunId: undefined,
+      }, retainedMigration.originalDeploymentSha256, retainedMigration.inertVersionSha256) === retainedMigration.authoritySha256,
+      "RETAINED_MIGRATION_AUTHORITY_INVALID");
+  }
   return Object.freeze({
     revision, accountId, origin, databaseId, authoritySha256,
     epoch, cron: cronAt(epoch), scheduledTimeUtc, recoveryTimestampUtc, recoveryEpoch, recoveryBookmarkSha256,
-    recoveryReferenceBookmarkSha256,
+    recoveryReferenceBookmarkSha256, retainedMigrationRunId,
   });
 }
 
@@ -157,6 +186,14 @@ function verifiedMigratedSchema(schema) {
       .test(schema[0].sql) &&
     schema[1]?.type === "table" && schema[1]?.name === "staging_validation_witness" &&
     schema[1]?.sql === "CREATE TABLE staging_validation_witness (id INTEGER PRIMARY KEY, marker TEXT NOT NULL)";
+}
+
+export async function verifyD1MigratedDatabase(authority, database, expectedSchemaSha256) {
+  const identity = await database.identity();
+  requireD1(identity?.uuid === authority.databaseId && identity.name === databaseName, "DATABASE_INVALID");
+  const schema = await database.schema();
+  requireD1(verifiedMigratedSchema(schema) && fingerprint(schema) === expectedSchemaSha256 &&
+    exactMigrationWitness(await database.readWitness()), "MIGRATION_EVIDENCE_INVALID");
 }
 
 async function runD1ForwardWrite(operation, intent, owner, checkWindow, write, verifyProviderState) {
@@ -291,7 +328,8 @@ export function validateD1Observation(authority, candidate, observation) {
   requireWorkerIdentity(candidate);
   const events = observation?.events;
   requireD1(Array.isArray(events) && events.length > 0 && events.length <= 100 && events.every(event =>
-    event?.versionId === candidate.versionId && event.event === witnessEvent && event.scheduledTime === authority.epoch) &&
+    event?.versionId === candidate.versionId && event.event === witnessEvent && Number.isSafeInteger(event.scheduledTime) &&
+    event.scheduledTime >= authority.epoch && event.scheduledTime < authority.epoch + minute) &&
     exactMigrationWitness(observation.database), "OBSERVATION_INVALID");
   const counts = { matchingEvents: events.length };
   const requestIds = events.map(event => event.requestId);
@@ -435,9 +473,11 @@ export function createD1WorkerControl(authority, token, request = fetch, anonymo
       const result = await api(deploymentsPath, "POST", {
         strategy: "percentage", versions: [{ version_id: authority.baseline.versionId, percentage: 100 }],
       });
-      requireD1(result?.strategy === "percentage" && result.versions?.length === 1 &&
-        result.versions[0]?.version_id === authority.baseline.versionId && result.versions[0]?.percentage === 100,
-      "CLEANUP_IDENTITY_INVALID");
+      const versions = result?.versions;
+      requireD1(uuidPattern.test(result?.id) && (result.strategy === undefined || result.strategy === "percentage") &&
+        (versions === undefined || (Array.isArray(versions) && versions.length === 1 &&
+          versions[0]?.version_id === authority.baseline.versionId && versions[0]?.percentage === 100)),
+        "CLEANUP_IDENTITY_INVALID");
       return { deploymentId: result.id, versionId: authority.baseline.versionId };
     },
   };
@@ -628,21 +668,38 @@ async function guardRemoteMain(paths) {
   requireD1(output === paths.revision + "\trefs/heads/main", "MAIN_REVISION_INVALID");
 }
 
-async function verifyUniqueDispatch(paths, environment) {
-  const runId = environment.GITHUB_RUN_ID;
-  requireD1(/^[1-9]\d{0,19}$/u.test(runId), "EXECUTION_INVALID");
-  const query = new URLSearchParams({ event: "workflow_dispatch", head_sha: paths.revision, per_page: "2" });
+async function certificationRuns(query) {
   const endpoint = "https://api.github.com/repos/Egeria-Systems/egeria-scaffold/actions/workflows/application-persistence-certification.yml/runs?";
   const result = await fetch(endpoint + query, {
     redirect: "error", signal: AbortSignal.timeout(15_000), headers: { Accept: "application/vnd.github+json" },
   });
   requireD1(result.ok, "DISPATCH_UNCONFIRMED");
-  const payload = await result.json();
+  return result.json();
+}
+
+async function verifyUniqueDispatch(paths, environment) {
+  const runId = environment.GITHUB_RUN_ID;
+  requireD1(/^[1-9]\d{0,19}$/u.test(runId), "EXECUTION_INVALID");
+  const payload = await certificationRuns(new URLSearchParams({ event: "workflow_dispatch", head_sha: paths.revision, per_page: "2" }));
   requireD1(payload?.total_count === 1 && payload.workflow_runs?.length === 1 &&
     String(payload.workflow_runs[0].id) === runId && payload.workflow_runs[0].run_attempt === 1 &&
     payload.workflow_runs[0].head_sha === paths.revision && payload.workflow_runs[0].head_branch === "main" &&
     payload.workflow_runs[0].event === "workflow_dispatch" &&
     payload.workflow_runs[0].path === ".github/workflows/application-persistence-certification.yml", "DISPATCH_UNCONFIRMED");
+}
+
+async function verifyRetainedDispatch(paths, runId) {
+  const reason = "RETAINED_MIGRATION_PREDECESSOR_INVALID";
+  await command(paths, "git", ["merge-base", "--is-ancestor", retainedMigration.revision, paths.revision], reason);
+  const payload = await certificationRuns(new URLSearchParams({
+    event: "workflow_dispatch", branch: "main", per_page: "3", created: ">=" + retainedMigration.dispatchedAt,
+  }));
+  const runs = payload?.workflow_runs;
+  requireD1(payload?.total_count === 2 && Array.isArray(runs) && runs.length === 2, reason);
+  const previous = runs.find(run => String(run?.id) === retainedMigration.runId);
+  requireD1(previous?.head_sha === retainedMigration.revision && previous.created_at === retainedMigration.dispatchedAt &&
+    previous.run_attempt === 1 && previous.status === "completed" && previous.conclusion === "failure" &&
+    runs.some(run => String(run?.id) === runId && run.head_sha === paths.revision && run.run_attempt === 1), reason);
 }
 
 function stageAuthority(environment, revision) {
@@ -653,6 +710,7 @@ function stageAuthority(environment, revision) {
     scheduledTimeUtc: environment.D1_SCHEDULED_TIME_UTC, recoveryTimestampUtc: environment.D1_RECOVERY_TIMESTAMP_UTC,
     recoveryBookmarkSha256: environment.D1_RECOVERY_BOOKMARK_SHA256,
     recoveryReferenceBookmarkSha256: environment.D1_RECOVERY_REFERENCE_BOOKMARK_SHA256,
+    retainedMigrationRunId: environment.D1_RETAINED_MIGRATION_RUN_ID || undefined,
   };
 }
 
@@ -749,8 +807,11 @@ async function qualifyLoopback(paths, epoch) {
   requireD1(staticAsset, "LOOPBACK_INGRESS_INVALID");
   const staticPath = join(staticAsset.parentPath, staticAsset.name).slice(assetsDir.length);
   await invokeLocalSchedule(paths, paths.config, storage, [
-    { epoch, cron: cronAt(epoch), status: 200, marker: witnessEvent },
+    { epoch: epoch + 20_351, cron: cronAt(epoch), status: 200, marker: witnessEvent },
+    { epoch: epoch + minute - 1, cron: cronAt(epoch), status: 200, marker: witnessEvent },
+    { epoch: epoch - 1, cron: cronAt(epoch - 1), status: 500, marker: "D1_SCHEDULED_SLOT_REFUSED" },
     { epoch: epoch + minute, cron: cronAt(epoch + minute), status: 500, marker: "D1_SCHEDULED_SLOT_REFUSED" },
+    { epoch, cron: cronAt(epoch + minute), status: 500, marker: "D1_SCHEDULED_SLOT_REFUSED" },
   ], staticPath);
   stagingConfig.env.staging.vars.APPLICATION_DATABASE_ENVIRONMENT = "local";
   const wrongLabel = join(paths.owner, "wrong-label.json");
@@ -827,16 +888,24 @@ async function executeStagingCommand(name, environment) {
     const database = createD1DatabaseControl(authority, token);
     if (name === "verify-migrated") {
       const migration = await readJson(join(paths.receipts, "migration.json"));
-      const identity = await database.identity();
-      requireD1(identity?.uuid === authority.databaseId && identity.name === databaseName, "DATABASE_INVALID");
-      const schema = await database.schema();
-      requireD1(verifiedMigratedSchema(schema) && fingerprint(schema) === migration.afterSchemaSha256 &&
-        exactMigrationWitness(await database.readWitness()), "MIGRATION_EVIDENCE_INVALID");
+      await verifyD1MigratedDatabase(authority, database, migration.afterSchemaSha256);
       const result = { ...context, migratedDatabaseVerifiedAfterClosure: true, independentObservationRequired: true };
       await receipt("database-after-closure", result);
       return result;
     }
     requireD1((await read("baseline")).authoritySha256 === authority.authoritySha256, "WORKER_IDENTITY_INVALID");
+    if (authority.retainedMigrationRunId !== undefined) {
+      window();
+      requireD1(authority.epoch + observationTime + propagationTime < authority.recoveryEpoch + bookmarkRetention,
+        "BOOKMARK_INVALID");
+      await verifyMain();
+      await verifyCandidate();
+      await verifyD1MigratedDatabase(authority, database, retainedMigration.schemaSha256);
+      const verified = { ...context, migration: migrationFile, migrationSha256, afterSchemaSha256: retainedMigration.schemaSha256,
+        retainedMigrationRunId: authority.retainedMigrationRunId, appliedInThisRun: false };
+      await receipt("migration", verified);
+      return verified;
+    }
     const result = await runD1Migration(authority, startedAt, {
       ...database, now: Date.now, verifyCandidate, verifyMain,
       record: async (key, value) => {
@@ -863,6 +932,7 @@ async function executeStagingCommand(name, environment) {
   if (name === "verify-baseline") {
     window();
     await verifyUniqueDispatch(paths, environment);
+    if (authority.retainedMigrationRunId !== undefined) await verifyRetainedDispatch(paths, environment.GITHUB_RUN_ID);
     const confirmed = await verifyInitialBaseline();
     await record("baseline", confirmed);
     await receipt("baseline", confirmed);
