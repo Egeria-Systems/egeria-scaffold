@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       expected_revision:
-        description: Exact reviewed main revision approved for baseline provisioning
+        description: Exact reviewed main revision approved for baseline provisioning or retained readback
         required: true
         type: string
       authority_sha256:
@@ -35,7 +35,10 @@ concurrency:
 
 jobs:
   bootstrap:
-    if: github.repository == 'Egeria-Systems/egeria-scaffold' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    if: >-
+      ${{ github.repository == 'Egeria-Systems/egeria-scaffold' &&
+          github.ref == 'refs/heads/main' && github.run_attempt == '1' &&
+          !(inputs.retained_authority_sha256 || inputs.retained_worker_sha256 || inputs.retained_version_sha256) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment:
@@ -43,13 +46,15 @@ jobs:
     env:
       EXPECTED_REVISION: ${{ inputs.expected_revision }}
     steps:
-      - name: Check out the approved revision
+      - &checkout_approved_revision
+        name: Check out the approved revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Set up pinned Node.js
+      - &setup_pinned_node
+        name: Set up pinned Node.js
         uses: pnpm/setup@fbda4c85fc2e1e08721cd8763afea8f48d60f024
         with:
           version: 11.28.1
@@ -57,10 +62,11 @@ jobs:
           cache: false
           install: false
 
-      - name: Verify the checked out revision
+      - &verify_approved_revision
+        name: Verify the checked out revision
         run: node scripts/verify-approved-revision.mjs
 
-      - name: Establish or inspect the inert Worker baseline
+      - name: Establish the inert Worker baseline
         env:
           GITHUB_TOKEN: ${{ github.token }}
           D1_BASELINE_AUTHORITY_SHA256: ${{ inputs.authority_sha256 }}
@@ -69,13 +75,11 @@ jobs:
           D1_RETAINED_VERSION_SHA256: ${{ inputs.retained_version_sha256 }}
           D1_STAGING_ACCOUNT_ID: ${{ secrets.D1_STAGING_ACCOUNT_ID }}
           D1_STAGING_ORIGIN: ${{ secrets.D1_STAGING_ORIGIN }}
-          D1_WORKER_TOKEN: >-
-            ${{ secrets[(inputs.retained_authority_sha256 ||
-              inputs.retained_worker_sha256 || inputs.retained_version_sha256)
-              && 'D1_WORKER_READ_TOKEN' || 'D1_WORKER_TOKEN'] }}
+          D1_WORKER_TOKEN: ${{ secrets.D1_WORKER_TOKEN }}
         run: node scripts/application-persistence-staging-baseline.mjs bootstrap
 
-      - name: Retain sanitized baseline receipts
+      - &retain_sanitized_receipts
+        name: Retain sanitized baseline receipts
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
@@ -83,3 +87,33 @@ jobs:
           path: ${{ runner.temp }}/d1-staging-baseline/receipts/*.json
           if-no-files-found: ignore
           retention-days: 7
+
+  readback:
+    if: >-
+      ${{ github.repository == 'Egeria-Systems/egeria-scaffold' &&
+          github.ref == 'refs/heads/main' && github.run_attempt == '1' &&
+          (inputs.retained_authority_sha256 || inputs.retained_worker_sha256 || inputs.retained_version_sha256) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: stateful-d1-validation-staging
+    env:
+      EXPECTED_REVISION: ${{ inputs.expected_revision }}
+    steps:
+      - *checkout_approved_revision
+      - *setup_pinned_node
+      - *verify_approved_revision
+
+      - name: Inspect the retained Worker baseline
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          D1_BASELINE_AUTHORITY_SHA256: ${{ inputs.authority_sha256 }}
+          D1_RETAINED_AUTHORITY_SHA256: ${{ inputs.retained_authority_sha256 }}
+          D1_RETAINED_WORKER_SHA256: ${{ inputs.retained_worker_sha256 }}
+          D1_RETAINED_VERSION_SHA256: ${{ inputs.retained_version_sha256 }}
+          D1_STAGING_ACCOUNT_ID: ${{ secrets.D1_STAGING_ACCOUNT_ID }}
+          D1_STAGING_ORIGIN: ${{ secrets.D1_STAGING_ORIGIN }}
+          D1_WORKER_TOKEN: ${{ secrets.D1_WORKER_READ_TOKEN }}
+        run: node scripts/application-persistence-staging-baseline.mjs bootstrap
+
+      - *retain_sanitized_receipts

@@ -56,9 +56,8 @@ const version = {
 const deployment = { id: deploymentId, created_on: createdOn, strategy: "percentage",
   versions: [{ version_id: versionId, percentage: 100 }] };
 
-test("the baseline workflow binds only the named D1 job and runs the scoped CLI after revision admission", async () => {
-  const workflowSource = await readFile(workflow, "utf8");
-  const parsed = parse(workflowSource);
+test("the baseline workflow isolates the two Worker credentials in complementary protected jobs", async () => {
+  const parsed = parse(await readFile(workflow, "utf8"));
   assert.deepEqual(Object.keys(parsed.on), ["workflow_dispatch"]);
   const inputs = parsed.on.workflow_dispatch.inputs;
   assert.deepEqual(Object.keys(inputs), ["expected_revision", "authority_sha256", "retained_authority_sha256",
@@ -67,32 +66,42 @@ test("the baseline workflow binds only the named D1 job and runs the scoped CLI 
     value.required === !name.startsWith("retained_")));
   assert.deepEqual(parsed.permissions, { actions: "read", contents: "read" });
   assert.deepEqual(parsed.concurrency, { group: workerName, "cancel-in-progress": false, queue: "max" });
-  assert.deepEqual(Object.keys(parsed.jobs), ["bootstrap"]);
-  const job = parsed.jobs.bootstrap;
-  assert.deepEqual(job.environment, { name: workerName });
-  assert.match(job.if, /github\.repository == 'Egeria-Systems\/egeria-scaffold' && github\.ref == 'refs\/heads\/main' && github\.run_attempt == '1'/u);
-  assert(!JSON.stringify(job.env).includes("secrets."));
-  const command = "node scripts/application-persistence-staging-baseline.mjs bootstrap";
-  const admission = job.steps.findIndex(step => step.run === "node scripts/verify-approved-revision.mjs");
-  const effect = job.steps.findIndex(step => step.run === command);
-  assert(admission >= 0 && effect > admission);
-  assert.deepEqual(Object.keys(job.steps[effect].env).sort(), [
-    "D1_BASELINE_AUTHORITY_SHA256", "D1_RETAINED_AUTHORITY_SHA256", "D1_RETAINED_VERSION_SHA256",
-    "D1_RETAINED_WORKER_SHA256", "D1_STAGING_ACCOUNT_ID", "D1_STAGING_ORIGIN", "D1_WORKER_TOKEN", "GITHUB_TOKEN",
-  ]);
-  assert.equal(job.steps[effect].env.GITHUB_TOKEN, "$" + "{{ github.token }}");
-  assert.deepEqual(job.steps.filter(step => step.env?.GITHUB_TOKEN).map(step => step.run), [command]);
   const retainedInputs = Object.keys(inputs).filter(name => name.startsWith("retained_"));
   const retainedCondition = retainedInputs.map(name => "inputs." + name).join(" || ");
-  const workerCredential = "$" + "{{ secrets[(" + retainedCondition + ") && 'D1_WORKER_READ_TOKEN' || 'D1_WORKER_TOKEN'] }}";
-  assert.equal(job.steps[effect].env.D1_WORKER_TOKEN.replace(/\s+/gu, " "), workerCredential);
-  assert.deepEqual([...workflowSource.matchAll(/\$\{\{\s*secrets\.(\w+)/gu)].map(match => match[1]), [
-    "D1_STAGING_ACCOUNT_ID", "D1_STAGING_ORIGIN",
-  ]);
-  assert.equal([...workflowSource.matchAll(/\$\{\{\s*secrets\[/gu)].length, 1);
-  const artifact = job.steps.find(step => step.uses?.startsWith("actions/upload-artifact@"));
-  assert.equal(artifact.if, "always()");
-  assert.match(artifact.with.path, /d1-staging-baseline\/receipts\/\*\.json$/u);
+  const commonCondition = "github.repository == 'Egeria-Systems/egeria-scaffold' && " +
+    "github.ref == 'refs/heads/main' && github.run_attempt == '1'";
+  const command = "node scripts/application-persistence-staging-baseline.mjs bootstrap";
+  const secretReferences = value => [...JSON.stringify(value).matchAll(/\$\{\{([^{}]*\bsecrets\b[^{}]*)\}\}/gu)]
+    .map(match => match[1].trim());
+  const jobContracts = [
+    ["bootstrap", "D1_WORKER_TOKEN", "!(" + retainedCondition + ")"],
+    ["readback", "D1_WORKER_READ_TOKEN", "(" + retainedCondition + ")"],
+  ];
+  assert.deepEqual(Object.keys(parsed.jobs).sort(), jobContracts.map(([name]) => name));
+  assert.equal(secretReferences(parsed).length, 6);
+  for (const [name, tokenName, modeCondition] of jobContracts) {
+    const job = parsed.jobs[name];
+    assert.deepEqual(job.environment, { name: workerName });
+    assert.equal(job.if.replace(/\s+/gu, " "), "$" + "{{ " + commonCondition + " && " + modeCondition + " }}");
+    assert.deepEqual(job.env, { EXPECTED_REVISION: "$" + "{{ inputs.expected_revision }}" });
+    const admission = job.steps.findIndex(step => step.run === "node scripts/verify-approved-revision.mjs");
+    const effect = job.steps.findIndex(step => step.run === command);
+    assert(admission >= 0 && effect > admission);
+    const { env } = job.steps[effect];
+    assert.deepEqual(Object.keys(env).sort(), [
+      "D1_BASELINE_AUTHORITY_SHA256", "D1_RETAINED_AUTHORITY_SHA256", "D1_RETAINED_VERSION_SHA256",
+      "D1_RETAINED_WORKER_SHA256", "D1_STAGING_ACCOUNT_ID", "D1_STAGING_ORIGIN", "D1_WORKER_TOKEN", "GITHUB_TOKEN",
+    ]);
+    assert.equal(env.D1_WORKER_TOKEN, "$" + "{{ secrets." + tokenName + " }}");
+    assert.equal(env.GITHUB_TOKEN, "$" + "{{ github.token }}");
+    assert.deepEqual(job.steps.filter(step => step.env?.GITHUB_TOKEN).map(step => step.run), [command]);
+    assert.deepEqual(secretReferences(job).sort(), [
+      "secrets.D1_STAGING_ACCOUNT_ID", "secrets.D1_STAGING_ORIGIN", "secrets." + tokenName,
+    ]);
+    const artifact = job.steps.find(step => step.uses?.startsWith("actions/upload-artifact@"));
+    assert.equal(artifact.if, "always()");
+    assert.match(artifact.with.path, /d1-staging-baseline\/receipts\/\*\.json$/u);
+  }
 });
 
 function simulatedProvider(options = {}) {
@@ -617,7 +626,7 @@ test("the protected D1 readback command fails a refused baseline and retains the
     "",
   ].join("\n"), { mode: 0o700 });
   const { inspectPublishedD1Baseline } = await import(owner);
-  const job = parse(await readFile(workflow, "utf8")).jobs.bootstrap;
+  const job = parse(await readFile(workflow, "utf8")).jobs.readback;
   const step = job.steps.find(candidate => candidate.env?.D1_WORKER_TOKEN);
   const authority = readbackInput();
 
