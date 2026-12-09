@@ -17,6 +17,7 @@ const candidate = { deploymentId: "00000000-0000-4000-8000-000000000004",
   versionId: "00000000-0000-4000-8000-000000000005" };
 const activeBaseline = { deploymentId, versionId };
 const fixtureBookmark = "synthetic opaque recovery bookmark";
+const fixtureReferenceBookmark = "synthetic opaque timestamped bookmark";
 const times = {
   scheduledTimeUtc: "2026-12-08T03:35:00.000Z",
   recoveryTimestampUtc: "2026-12-08T03:04:00.000Z",
@@ -33,33 +34,49 @@ const input = {
   databaseId,
   ...times,
   recoveryBookmarkSha256: hash(fixtureBookmark),
+  recoveryReferenceBookmarkSha256: hash(fixtureReferenceBookmark),
 };
 const approvedIdentity = [
-  1, input.revision, input.accountId, "stateful-d1-validation-staging", input.origin,
-  deploymentId, versionId, "stateful-validation-application-staging", databaseId,
-  migrationSha256, times.scheduledTimeUtc, times.recoveryTimestampUtc, hash(fixtureBookmark),
+  2, input.revision, input.accountId, "stateful-d1-validation-staging", input.origin,
+  hash(deploymentId), hash(versionId), "stateful-validation-application-staging", databaseId,
+  migrationSha256, times.scheduledTimeUtc, times.recoveryTimestampUtc, hash(fixtureBookmark), hash(fixtureReferenceBookmark),
 ];
 const approvedInput = { ...input, authoritySha256: hash(JSON.stringify(approvedIdentity)) };
 
-test("binds the reviewed main, test-only targets, exact SQL and both canonical timestamps", async () => {
+test("binds retained Worker fingerprints with reviewed targets, SQL, timestamps and recovery evidence", async () => {
   const { bindD1Authority } = await import(owner);
   const authority = bindD1Authority(approvedInput);
   assert.equal(authority.epoch, epoch);
   assert.equal(authority.cron, "35 3 8 12 *");
   assert.equal(authority.recoveryTimestampUtc, "2026-12-08T03:04:00.000Z");
+  assert.equal(authority.recoveryBookmarkSha256, hash(fixtureBookmark));
+  assert.equal(authority.recoveryReferenceBookmarkSha256, hash(fixtureReferenceBookmark));
   for (const mutation of [
     { revision: "c".repeat(40) },
     { origin: "https://integration-test-deploy.isolated-test.workers.dev" },
     { origin: input.origin + "/somewhere" },
     { databaseId: candidate.versionId },
+    { baselineDeploymentId: candidate.deploymentId },
     { baselineVersionId: candidate.versionId },
     { scheduledTimeUtc: "2026-12-08T03:35:13.000Z" },
     { recoveryTimestampUtc: "2026-12-08T03:04:00+00:00" },
     { recoveryBookmarkSha256: "d".repeat(64) },
+    { recoveryReferenceBookmarkSha256: undefined },
+    { recoveryReferenceBookmarkSha256: "invalid" },
+    { recoveryReferenceBookmarkSha256: "d".repeat(64) },
+    { recoveryBookmarkSha256: hash(fixtureReferenceBookmark), recoveryReferenceBookmarkSha256: hash(fixtureBookmark) },
   ]) {
     assert.throws(() => bindD1Authority({ ...approvedInput, ...mutation }), /D1_STAGING_AUTHORITY/u);
   }
   assert.equal(hash(await readFile(fixture)), migrationSha256);
+});
+
+test("refuses a legacy approval that bound only one recovery bookmark fingerprint", async () => {
+  const { bindD1Authority } = await import(owner);
+  const legacyDigest = hash(JSON.stringify([1, ...approvedIdentity.slice(1, 5), deploymentId, versionId,
+    ...approvedIdentity.slice(7, -1)]));
+  assert.throws(() => bindD1Authority({ ...input, recoveryReferenceBookmarkSha256: undefined,
+    authoritySha256: legacyDigest }), /D1_STAGING_AUTHORITY_INVALID/u);
 });
 
 test("derives only the exact closed staging binding at the native prepared paths", async () => {
@@ -108,17 +125,17 @@ const populated = [
 const migratedData = { ledger: [{ id: 1, name: migrationName }], witnesses: [{ id: 1, marker: "synthetic-stage-validation" }] };
 
 function migrationAdapters(options = {}) {
-  let reads = 0;
+  let applied = false;
   const effects = [];
   return { effects, adapters: {
     now,
     async identity() { return { uuid: databaseId, name: "stateful-validation-application-staging", version: "production" }; },
-    async schema() { return reads++ === 0 ? empty : populated; },
-    async bookmark(timestamp) { effects.push(["bookmark", timestamp]); return fixtureBookmark; },
+    async schema() { return applied ? populated : empty; },
+    async bookmark(timestamp) { effects.push(["bookmark", timestamp]); return fixtureReferenceBookmark; },
     async verifyCandidate() { effects.push(["candidate"]); },
     async verifyMain() { effects.push(["main"]); },
     async record(name, receipt) { effects.push([name, receipt]); },
-    async apply() { effects.push(["apply"]); },
+    async apply() { effects.push(["apply"]); applied = true; },
     async readWitness() { return migratedData; },
     ...options,
   } };
@@ -130,11 +147,26 @@ test("uses one guarded native apply, requires exact post-write evidence and reco
   const result = await runD1Migration(bindD1Authority(approvedInput), startedAt, adapters);
   assert.deepEqual(effects.map(effect => effect[0]), ["bookmark", "candidate", "migration-intent", "main", "apply"]);
   assert.deepEqual(effects[0], ["bookmark", times.recoveryTimestampUtc]);
+  assert.equal(effects[2][1].recoveryTimestampUtc, times.recoveryTimestampUtc);
+  assert.equal(effects[2][1].recoveryBookmarkSha256, hash(fixtureBookmark));
+  assert.equal(effects[2][1].recoveryReferenceBookmarkSha256, hash(fixtureReferenceBookmark));
   assert.equal(result.migration, migrationName);
   assert.equal(result.driftRefused, true);
   assert.equal(result.beforeSchemaSha256, hash("[]"));
   assert.equal(result.afterSchemaSha256, hash(JSON.stringify(populated)));
-  assert(!JSON.stringify(result).includes(fixtureBookmark));
+  const evidence = JSON.stringify({ result, effects });
+  assert(!evidence.includes(fixtureBookmark));
+  assert(!evidence.includes(fixtureReferenceBookmark));
+});
+
+test("allows a timestamped bookmark to equal the retained current bookmark", async () => {
+  const { bindD1Authority, runD1Migration } = await import(owner);
+  const bookmarkSha256 = hash(fixtureBookmark);
+  const { adapters, effects } = migrationAdapters({ bookmark: async () => fixtureBookmark });
+  const authority = bindD1Authority({ ...input, recoveryReferenceBookmarkSha256: bookmarkSha256,
+    authoritySha256: hash(JSON.stringify([...approvedIdentity.slice(0, -1), bookmarkSha256])) });
+  await runD1Migration(authority, startedAt, adapters);
+  assert.equal(effects.filter(([operation]) => operation === "apply").length, 1);
 });
 
 test("refuses wrong target, nonempty schema, bad bookmark, stale main, and keeps a failed apply unconfirmed", async () => {
@@ -144,6 +176,7 @@ test("refuses wrong target, nonempty schema, bad bookmark, stale main, and keeps
     [{ identity: async () => ({ uuid: candidate.versionId, name: "stateful-validation-application-staging" }) }, /D1_STAGING_DATABASE/u],
     [{ schema: async () => populated }, /D1_STAGING_SCHEMA_DRIFT/u],
     [{ bookmark: async () => undefined }, /D1_STAGING_BOOKMARK/u],
+    [{ bookmark: async () => fixtureBookmark }, /D1_STAGING_BOOKMARK/u],
     [{ bookmark: async () => "different" }, /D1_STAGING_BOOKMARK/u],
     [{ verifyMain: async () => { throw Error("stale comparison"); } }, /stale comparison/u],
     [{ now: () => epoch - 18 * 60_000 }, /D1_STAGING_SLOT/u],
@@ -153,7 +186,8 @@ test("refuses wrong target, nonempty schema, bad bookmark, stale main, and keeps
     assert(!effects.some(([name]) => name === "apply"));
   }
   const recoveryTimestampUtc = new Date(epoch - 7 * 24 * 60 * 60_000).toISOString();
-  const expiringFields = [...approvedIdentity.slice(0, 11), recoveryTimestampUtc, hash(fixtureBookmark)];
+  const expiringFields = [...approvedIdentity.slice(0, 11), recoveryTimestampUtc,
+    hash(fixtureBookmark), hash(fixtureReferenceBookmark)];
   const expiring = bindD1Authority({ ...approvedInput, recoveryTimestampUtc, authoritySha256: hash(JSON.stringify(expiringFields)) });
   const expiredByCleanup = migrationAdapters();
   await assert.rejects(runD1Migration(expiring, startedAt, expiredByCleanup.adapters), /D1_STAGING_BOOKMARK_INVALID/u);
@@ -177,6 +211,22 @@ test("refuses unexpected post-migration objects or duplicate synthetic witness r
     const { adapters } = migrationAdapters(overrides);
     await assert.rejects(runD1Migration(bindD1Authority(approvedInput), startedAt, adapters), /D1_STAGING_MIGRATION_EVIDENCE/u);
   }
+});
+
+test("refuses a schema change after verifying the pre-migration snapshot", async () => {
+  const { bindD1Authority, runD1Migration } = await import(owner);
+  const authority = bindD1Authority(approvedInput);
+  let observedSchema = empty;
+  const { adapters, effects } = migrationAdapters({
+    schema: async () => observedSchema,
+    async verifyMain() { observedSchema = populated; },
+  });
+
+  await assert.rejects(runD1Migration(authority, startedAt, adapters), /D1_STAGING_SCHEMA_DRIFT/u);
+  assert(!effects.some(([operation]) => operation === "apply"));
+  assert.deepEqual(effects.at(-1), ["migration-refused", {
+    authoritySha256: authority.authoritySha256, providerWriteAttempted: false,
+  }]);
 });
 
 function workerAdapters({ schedules = [], live = candidate } = {}) {
@@ -252,6 +302,44 @@ test("independent observation requires exact native slot, exact deployed version
   ]) assert.throws(() => validateD1Observation(authority, candidate, invalid), /D1_STAGING_OBSERVATION/u);
 });
 
+test("verifies independent observation from the approved fingerprints and hosted version receipt", async () => {
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { bindD1Authority } = await import(owner);
+  const scratch = await mkdtemp(join(tmpdir(), "d1-independent-observation-"));
+  try {
+    const path = join(scratch, "observation.json");
+    const { baselineDeploymentId, baselineVersionId, ...approved } = approvedInput;
+    const authority = { ...approved, baselineDeploymentSha256: hash(baselineDeploymentId),
+      baselineVersionSha256: hash(baselineVersionId) };
+    assert.throws(() => bindD1Authority(authority), /D1_STAGING_AUTHORITY_INVALID/u);
+    const deployedReceipt = { revision: input.revision, authoritySha256: approvedInput.authoritySha256,
+      scheduledTimeUtc: times.scheduledTimeUtc, versionFingerprint: hash(candidate.versionId),
+      workerFingerprint: hash(JSON.stringify([candidate.deploymentId, candidate.versionId])) };
+    const event = { versionId: candidate.versionId, event: "D1_SCHEDULED_WITNESS_PASSED", scheduledTime: epoch,
+      requestId: "observed-invocation" };
+    const packet = { authority, deployment: candidate, deployedReceipt, observation: { events: [event], database: migratedData } };
+    const verify = () => execFileSync(process.execPath, [fileURLToPath(owner), "verify-independent-observation", path], {
+      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    await writeFile(path, JSON.stringify(packet));
+    assert.deepEqual(JSON.parse(verify()), { ok: true, matchingEvents: 1, distinctInvocations: 1, duplicateInvocations: 0 });
+
+    await writeFile(path, JSON.stringify({ ...packet, authority: { ...authority, baselineDeploymentSha256: "d".repeat(64) } }));
+    assert.throws(verify, error => error.status === 1 && error.stderr.includes("D1_STAGING_AUTHORITY_INVALID"));
+    await writeFile(path, JSON.stringify({ ...packet, deployment: { ...candidate, deploymentId } }));
+    assert.throws(verify, error => error.status === 1 && error.stderr.includes("D1_STAGING_OBSERVATION_INVALID"));
+    await writeFile(path, JSON.stringify({ ...packet, deployedReceipt: { ...deployedReceipt, versionFingerprint: hash(versionId) } }));
+    assert.throws(verify, error => error.status === 1 && error.stderr.includes("D1_STAGING_OBSERVATION_INVALID"));
+    await writeFile(path, JSON.stringify({ ...packet, observation: { ...packet.observation, events: [{ ...event, versionId }] } }));
+    assert.throws(verify, error => error.status === 1 && error.stderr.includes("D1_STAGING_OBSERVATION_INVALID"));
+  } finally {
+    await rm(scratch, { recursive: true });
+  }
+});
+
 test("keeps the ordinary generated two-target migration and deployment outside this certification module", () => {
   const script = fileURLToPath(new URL("../../fixtures/generated/app-persistence-0.3.0-next-16.4.5/apps/web/scripts/check-application-database.mjs", import.meta.url));
   assert.throws(() => execFileSync(process.execPath, ["--experimental-strip-types", script, "remote-migrate"], {
@@ -320,6 +408,47 @@ test("Worker control reads documented immutable version metadata and rejects wro
   ]) await assert.rejects(inspect(wrong), /D1_STAGING_WORKER_(INGRESS|BINDINGS)_INVALID/u);
 });
 
+test("verifies omitted inert bindings using the exact script-version inventory", async () => {
+  const { bindD1Authority, createD1WorkerControl } = await import(owner);
+  const authority = bindD1Authority(approvedInput);
+  const base = "https://api.cloudflare.com/client/v4/accounts/" + input.accountId + "/workers/";
+  const primary = base + "workers/stateful-d1-validation-staging/versions/" + versionId;
+  const alternate = base + "scripts/stateful-d1-validation-staging/versions/" + versionId;
+  const verifyBaseline = (detail, inventory) => {
+    const calls = [];
+    const control = createD1WorkerControl(authority, "worker-fixture", async (url, { method }) => {
+      assert.equal(method, "GET");
+      assert(url === primary || url === alternate);
+      calls.push(url);
+      return Response.json({ success: true, result: url === primary ? detail : inventory });
+    });
+    return { calls, result: control.verifyBaseline(versionId) };
+  };
+  const emptyInventory = { id: versionId, resources: { bindings: [] } };
+
+  const omitted = verifyBaseline({ id: versionId }, emptyInventory);
+  await omitted.result;
+  assert.deepEqual(omitted.calls, [primary, alternate]);
+
+  const explicit = verifyBaseline({ id: versionId, bindings: [] }, {});
+  await explicit.result;
+  assert.deepEqual(explicit.calls, [primary]);
+
+  const malformed = verifyBaseline({ id: versionId, bindings: null }, emptyInventory);
+  await assert.rejects(malformed.result, /D1_STAGING_WORKER_BINDINGS_INVALID/u);
+  assert.deepEqual(malformed.calls, [primary]);
+
+  for (const inventory of [
+    { ...emptyInventory, id: candidate.versionId },
+    { id: versionId, resources: {} },
+    { id: versionId, resources: { bindings: [{ name: "APP_DB", type: "d1", database_id: databaseId }] } },
+  ]) {
+    const refused = verifyBaseline({ id: versionId }, inventory);
+    await assert.rejects(refused.result, /D1_STAGING_WORKER_BINDINGS_INVALID/u);
+    assert.deepEqual(refused.calls, [primary, alternate]);
+  }
+});
+
 test("D1 control uses only the approved immutable database and timestamp, with read-only SQL and no retries", async () => {
   const { bindD1Authority, createD1DatabaseControl } = await import(owner);
   const authority = bindD1Authority(approvedInput);
@@ -334,14 +463,14 @@ test("D1 control uses only the approved immutable database and timestamp, with r
       const params = new URLSearchParams(path.split("?")[1]);
       assert.deepEqual([...params], [["timestamp", times.recoveryTimestampUtc]]);
       assert.equal(options.method, "GET");
-      return Response.json({ success: true, result: { bookmark: fixtureBookmark } });
+      return Response.json({ success: true, result: { bookmark: fixtureReferenceBookmark } });
     }
     assert.equal(path, "/query");
     assert.equal(options.method, "POST");
     assert.match(JSON.parse(options.body).sql, /^SELECT /u);
     return new Response(null, { status: 500 });
   });
-  assert.equal(await database.bookmark(times.recoveryTimestampUtc), fixtureBookmark);
+  assert.equal(await database.bookmark(times.recoveryTimestampUtc), fixtureReferenceBookmark);
   await assert.rejects(database.bookmark("2026-12-08T03:04:01.000Z"), /D1_STAGING_BOOKMARK_INVALID/u);
   await assert.rejects(database.schema(), /D1_STAGING_CONTROL_PLANE_UNCONFIRMED/u);
   assert.equal(calls.length, 2);

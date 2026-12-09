@@ -6156,15 +6156,20 @@ test("the native Queue certification has one headless protected job and a narrow
 test("D1 certification gives only its isolated protected job access to separate narrow credentials", async () => {
   const workflow = parse(await readRepositoryFile(".github/workflows/application-persistence-certification.yml"));
   assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
-  assert.deepEqual(Object.keys(workflow.on.workflow_dispatch.inputs), [
+  const { inputs } = workflow.on.workflow_dispatch;
+  assert.deepEqual(Object.keys(inputs), [
     "expected_revision", "authority_sha256", "scheduled_time_utc", "recovery_timestamp_utc", "recovery_bookmark_sha256",
+    "recovery_reference_bookmark_sha256",
   ]);
-  assert(workflow.on.workflow_dispatch.inputs.scheduled_time_utc.required);
+  assert(inputs.scheduled_time_utc.required);
+  assert.equal(inputs.recovery_reference_bookmark_sha256.required, true);
+  assert.equal(inputs.recovery_reference_bookmark_sha256.type, "string");
   assert.deepEqual(workflow.permissions, { contents: "read" });
   assert.deepEqual(workflow.concurrency, { group: "stateful-d1-validation-staging", "cancel-in-progress": false, queue: "max" });
   const { qualify, "verify-and-deploy": protectedJob } = workflow.jobs;
   assert.deepEqual(Object.keys(workflow.jobs), ["qualify", "verify-and-deploy"]);
   assert(!JSON.stringify(qualify).includes("secrets."));
+  assert(!JSON.stringify(qualify).includes("recovery_reference_bookmark_sha256"));
   assert.equal(qualify.environment, undefined);
   assert.deepEqual(protectedJob.needs, ["qualify"]);
   assert.deepEqual(protectedJob.environment, { name: "stateful-d1-validation-staging" });
@@ -6182,9 +6187,13 @@ test("D1 certification gives only its isolated protected job access to separate 
   const indices = commands.map(commandIndex);
   assert(indices.every((index, position) => index >= 0 && (position === 0 || index > indices[position - 1])));
   assert(qualify.steps.some(step => step.run === "node scripts/application-persistence-staging.mjs verify-loopback"));
-  const secretsFor = key => steps.filter(step => step.env?.[key]).map(step => step.run.split(" ").at(-1));
-  assert.deepEqual(secretsFor("D1_WORKER_TOKEN"), ["verify-baseline", "deploy", "arm", "close"]);
-  assert.deepEqual(secretsFor("D1_DATABASE_TOKEN"), ["migrate", "verify-migrated"]);
+  const stepsWithEnvironment = key => steps.filter(step => step.env?.[key]).map(step => step.run.split(" ").at(-1));
+  assert.deepEqual(stepsWithEnvironment("D1_WORKER_TOKEN"), ["verify-baseline", "deploy", "arm", "close"]);
+  assert.deepEqual(stepsWithEnvironment("D1_DATABASE_TOKEN"), ["migrate", "verify-migrated"]);
+  assert.equal(protectedJob.env?.D1_RECOVERY_REFERENCE_BOOKMARK_SHA256, undefined);
+  assert.deepEqual(stepsWithEnvironment("D1_RECOVERY_REFERENCE_BOOKMARK_SHA256"), ["compose"]);
+  assert.equal(steps[commandIndex("compose")].env.D1_RECOVERY_REFERENCE_BOOKMARK_SHA256,
+    "${{ inputs.recovery_reference_bookmark_sha256 }}");
   assert.equal(steps[commandIndex("close")].if, "always() && (steps.deploy.outcome == 'success' || steps.deploy.outcome == 'failure' || steps.deploy.outcome == 'cancelled')");
   const uploads = steps.filter(step => step.uses?.startsWith("actions/upload-artifact@"));
   assert.equal(uploads.length, 1);

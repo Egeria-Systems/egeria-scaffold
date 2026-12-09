@@ -16,11 +16,15 @@ on:
         required: true
         type: string
       recovery_timestamp_utc:
-        description: Approved pre-write bookmark reference time in UTC
+        description: Approved UTC time of the current recovery bookmark observation
         required: true
         type: string
       recovery_bookmark_sha256:
-        description: SHA-256 of the operator's privately retained bookmark
+        description: SHA-256 of the privately retained current restore bookmark
+        required: true
+        type: string
+      recovery_reference_bookmark_sha256:
+        description: SHA-256 of the bookmark returned for the exact observation timestamp
         required: true
         type: string
 
@@ -179,6 +183,7 @@ jobs:
           D1_SCHEDULED_TIME_UTC: ${{ inputs.scheduled_time_utc }}
           D1_RECOVERY_TIMESTAMP_UTC: ${{ inputs.recovery_timestamp_utc }}
           D1_RECOVERY_BOOKMARK_SHA256: ${{ inputs.recovery_bookmark_sha256 }}
+          D1_RECOVERY_REFERENCE_BOOKMARK_SHA256: ${{ inputs.recovery_reference_bookmark_sha256 }}
         run: node scripts/application-persistence-staging.mjs compose
 
       - name: Verify the approved inert Worker and closed ingress
@@ -186,7 +191,7 @@ jobs:
           D1_WORKER_TOKEN: ${{ secrets.D1_WORKER_TOKEN }}
         run: node scripts/application-persistence-staging.mjs verify-baseline
 
-      - name: Verify the pre-write bookmark and apply the reviewed migration once
+      - name: Verify the dated bookmark and empty schema, then apply the reviewed migration once
         id: migration
         env:
           D1_DATABASE_TOKEN: ${{ secrets.D1_DATABASE_TOKEN }}
