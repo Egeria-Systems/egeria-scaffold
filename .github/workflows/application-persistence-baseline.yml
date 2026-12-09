@@ -69,7 +69,10 @@ jobs:
           D1_RETAINED_VERSION_SHA256: ${{ inputs.retained_version_sha256 }}
           D1_STAGING_ACCOUNT_ID: ${{ secrets.D1_STAGING_ACCOUNT_ID }}
           D1_STAGING_ORIGIN: ${{ secrets.D1_STAGING_ORIGIN }}
-          D1_WORKER_TOKEN: ${{ secrets.D1_WORKER_TOKEN }}
+          D1_WORKER_TOKEN: >-
+            ${{ secrets[(inputs.retained_authority_sha256 ||
+              inputs.retained_worker_sha256 || inputs.retained_version_sha256)
+              && 'D1_WORKER_READ_TOKEN' || 'D1_WORKER_TOKEN'] }}
         run: node scripts/application-persistence-staging-baseline.mjs bootstrap
 
       - name: Retain sanitized baseline receipts

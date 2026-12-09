@@ -82,9 +82,14 @@ test("the baseline workflow binds only the named D1 job and runs the scoped CLI 
   ]);
   assert.equal(job.steps[effect].env.GITHUB_TOKEN, "$" + "{{ github.token }}");
   assert.deepEqual(job.steps.filter(step => step.env?.GITHUB_TOKEN).map(step => step.run), [command]);
+  const retainedInputs = Object.keys(inputs).filter(name => name.startsWith("retained_"));
+  const retainedCondition = retainedInputs.map(name => "inputs." + name).join(" || ");
+  const workerCredential = "$" + "{{ secrets[(" + retainedCondition + ") && 'D1_WORKER_READ_TOKEN' || 'D1_WORKER_TOKEN'] }}";
+  assert.equal(job.steps[effect].env.D1_WORKER_TOKEN.replace(/\s+/gu, " "), workerCredential);
   assert.deepEqual([...workflowSource.matchAll(/\$\{\{\s*secrets\.(\w+)/gu)].map(match => match[1]), [
-    "D1_STAGING_ACCOUNT_ID", "D1_STAGING_ORIGIN", "D1_WORKER_TOKEN",
+    "D1_STAGING_ACCOUNT_ID", "D1_STAGING_ORIGIN",
   ]);
+  assert.equal([...workflowSource.matchAll(/\$\{\{\s*secrets\[/gu)].length, 1);
   const artifact = job.steps.find(step => step.uses?.startsWith("actions/upload-artifact@"));
   assert.equal(artifact.if, "always()");
   assert.match(artifact.with.path, /d1-staging-baseline\/receipts\/\*\.json$/u);
