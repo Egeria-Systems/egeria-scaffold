@@ -11,6 +11,7 @@ const repository = "Egeria-Systems/egeria-scaffold";
 const workflowPath = ".github/workflows/application-persistence-baseline.yml";
 const workerName = "stateful-d1-validation-staging";
 const workerInventory = "/workers/workers";
+const customDomainInventory = "/workers/domains?" + new URLSearchParams({ service: workerName });
 const script = "/workers/scripts/" + workerName;
 const inventoryLimit = 100;
 const listPage = "?page=1&per_page=" + inventoryLimit;
@@ -118,8 +119,9 @@ function createWorkerControl({ request }, { accountId, token }) {
     }, reason, collection, observation);
     const metadataRequest = path === workerInventory || path.startsWith(workerInventory + "/") ||
       path.startsWith(workerInventory + "?");
+    const acceptsNullErrors = metadataRequest || (method === "GET" && path === customDomainInventory);
     const errors = envelope?.errors;
-    const noErrors = errors === undefined || emptyArray(errors) || (metadataRequest && errors === null);
+    const noErrors = errors === undefined || emptyArray(errors) || (acceptsNullErrors && errors === null);
     if (observation) {
       observation.success = envelope?.success === true;
       observation.errors = errors === undefined ? "absent" : errors === null ? "null" :
@@ -261,10 +263,11 @@ async function verifyIngressControls(api, observations) {
       const values = result?.schedules;
       return checkCollection(values, info, emptyArray(values) && completeList(values, info));
     }, true),
-    read("customDomains", "/workers/domains?" + new URLSearchParams({ service: workerName }), (values, info) =>
+    read("customDomains", customDomainInventory, (values, info) =>
       checkCollection(values, info, emptyArray(values) && (info === undefined ||
         (info?.count === 0 && info.page === 1 && [0, 1].includes(info.total_pages) &&
-          (info.total_count === undefined || info.total_count === 0)))), true),
+          (info.total_count === undefined || info.total_count === 0) &&
+          (info.per_page === undefined || (Number.isSafeInteger(info.per_page) && info.per_page > 0))))), true),
   ]);
   requireBaseline(checks.every(check => check.status === "fulfilled" && check.value === true), reason);
 }
