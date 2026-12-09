@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,7 +52,7 @@ const packageRecords = [
     name: "@egeria-systems/standards",
     path: "packages/standards",
     private: false,
-    version: "0.2.0",
+    version: "0.3.0",
   },
   {
     name: "@egeria-systems/nextjs-cloudflare-proof",
@@ -63,7 +63,7 @@ const packageRecords = [
 ];
 
 const basePackageRecords = packageRecords.map((record) =>
-  record.name === "@egeria-systems/observability"
+  record.name === "@egeria-systems/standards"
     ? { ...record, version: "0.2.0" }
     : record,
 );
@@ -73,15 +73,22 @@ const approvedRegistryResults = [
     name: "@egeria-systems/observability",
     version: "0.3.0",
     packageStatus: "present",
-    versions: ["0.1.0", "0.2.0"],
-    status: "absent",
+    versions: ["0.1.0", "0.2.0", "0.3.0"],
+    status: "present",
   },
   {
     name: "@egeria-systems/standards",
-    version: "0.2.0",
+    version: "0.3.0",
     packageStatus: "present",
     versions: ["0.1.0", "0.2.0"],
-    status: "present",
+    status: "absent",
+  },
+];
+
+const approvedPendingChangesets = [
+  {
+    name: "observability-sink-identifiers.md",
+    sha256: "422d569acd0a018bb0fca81914b534e91cab1c72f59f2c34c73e43ba7e0ad788",
   },
 ];
 
@@ -134,7 +141,7 @@ test("release context rejects invalid refs and commit identities", () => {
 test("the exact single-package release candidate is accepted", () => {
   const problems = checkLocalCandidate({
     packages: packageRecords,
-    pendingChangesets: [],
+    pendingChangesets: approvedPendingChangesets,
   });
 
   assert.deepEqual(problems, []);
@@ -145,7 +152,7 @@ test("the exact materialized public package transition is accepted", () => {
   const problems = checkPullRequestReleaseIntent({
     basePackages: basePackageRecords,
     packages: packageRecords,
-    pendingChangesets: [],
+    pendingChangesets: approvedPendingChangesets,
   });
 
   assert.deepEqual(problems, []);
@@ -157,11 +164,11 @@ test("the materialized release exception rejects base or candidate drift", () =>
     {
       basePackages: basePackageRecords.map((record) =>
         record.name === "@egeria-systems/observability"
-          ? { ...record, version: "0.3.0" }
+          ? { ...record, version: "0.2.0" }
           : record,
       ),
       packages: packageRecords,
-      pendingChangesets: [],
+      pendingChangesets: approvedPendingChangesets,
       code: "RELEASE_BASE_STATE_INVALID",
     },
     {
@@ -171,7 +178,7 @@ test("the materialized release exception rejects base or candidate drift", () =>
           : record,
       ),
       packages: packageRecords,
-      pendingChangesets: [],
+      pendingChangesets: approvedPendingChangesets,
       code: "RELEASE_BASE_STATE_INVALID",
     },
     {
@@ -185,7 +192,7 @@ test("the materialized release exception rejects base or candidate drift", () =>
         },
       ],
       packages: packageRecords,
-      pendingChangesets: [],
+      pendingChangesets: approvedPendingChangesets,
       code: "RELEASE_BASE_STATE_INVALID",
     },
     {
@@ -195,7 +202,7 @@ test("the materialized release exception rejects base or candidate drift", () =>
           ? { ...record, version: "0.2.0" }
           : record,
       ),
-      pendingChangesets: [],
+      pendingChangesets: approvedPendingChangesets,
       code: "PUBLIC_PACKAGE_VERSION_UNEXPECTED",
     },
     {
@@ -209,13 +216,16 @@ test("the materialized release exception rejects base or candidate drift", () =>
           version: "0.2.0",
         },
       ],
-      pendingChangesets: [],
+      pendingChangesets: approvedPendingChangesets,
       code: "PUBLIC_PACKAGE_SET_INVALID",
     },
     {
       basePackages: basePackageRecords,
       packages: packageRecords,
-      pendingChangesets: ["pending-release.md"],
+      pendingChangesets: [
+        ...approvedPendingChangesets,
+        { name: "pending-release.md" },
+      ],
       code: "PENDING_CHANGESET",
     },
   ];
@@ -267,7 +277,7 @@ test("missing, extra, renamed, or private public records are rejected", () => {
 
   for (const packages of cases) {
     assert.deepEqual(
-      problemCodes(checkLocalCandidate({ packages, pendingChangesets: [] })),
+      problemCodes(checkLocalCandidate({ packages, pendingChangesets: approvedPendingChangesets })),
       ["PUBLIC_PACKAGE_SET_INVALID"],
     );
   }
@@ -292,7 +302,7 @@ test("invalid, zero, and wrong candidate versions are rejected", () => {
     ],
     [
       "@egeria-systems/standards",
-      "0.3.0",
+      "0.2.0",
       "PUBLIC_PACKAGE_VERSION_UNEXPECTED",
     ],
   ]) {
@@ -301,29 +311,79 @@ test("invalid, zero, and wrong candidate versions are rejected", () => {
     );
 
     assert.deepEqual(
-      problemCodes(checkLocalCandidate({ packages, pendingChangesets: [] })),
+      problemCodes(checkLocalCandidate({ packages, pendingChangesets: approvedPendingChangesets })),
       [code],
     );
   }
 });
 
-test("pending release intent is rejected after version materialization", () => {
-  assert.deepEqual(
-    problemCodes(
-      checkLocalCandidate({
-        packages: packageRecords,
-        pendingChangesets: ["pending-release.md"],
-      }),
-    ),
-    ["PENDING_CHANGESET"],
+test("the local release command requires the sole approved regular deferred Changeset", async (t) => {
+  const temporaryRoot = await mkdtemp(resolve(tmpdir(), "release-candidate-"));
+  t.after(() => rm(temporaryRoot, { recursive: true, force: true }));
+
+  await mkdir(resolve(temporaryRoot, "scripts"));
+  await cp(
+    resolve(repositoryRoot, "scripts/check-package-release.mjs"),
+    resolve(temporaryRoot, "scripts/check-package-release.mjs"),
   );
+  for (const { name, path, private: isPrivate, version } of packageRecords) {
+    const directory = resolve(temporaryRoot, path);
+    await mkdir(directory, { recursive: true });
+    await writeFile(
+      resolve(directory, "package.json"),
+      JSON.stringify({ name, private: isPrivate, version }),
+    );
+  }
+  const changesetDirectory = resolve(temporaryRoot, ".changeset");
+  await mkdir(changesetDirectory);
+  const approvedPath = resolve(changesetDirectory, "observability-sink-identifiers.md");
+  const approvedBytes = '---\n"@egeria-systems/observability": patch\n---\n\n'
+    + "Consolidate internal sink identifier validation without changing the public API.\n";
+  const check = () => spawnSync(
+    process.execPath,
+    ["scripts/check-package-release.mjs", "local"],
+    { cwd: temporaryRoot, encoding: "utf8" },
+  );
+
+  await t.test("approved regular marker", async (t) => {
+    await writeFile(approvedPath, approvedBytes);
+    t.after(() => rm(approvedPath));
+    const result = check();
+    assert.equal(result.status, 0, result.stderr);
+  });
+  for (const [name, prepare] of [
+    ["modified marker", async () => {
+      await writeFile(approvedPath, approvedBytes + "\n");
+    }],
+    ["missing marker", async () => {}],
+    ["extra Changeset", async () => {
+      await writeFile(approvedPath, approvedBytes);
+      const extraPath = resolve(changesetDirectory, "extra.md");
+      await writeFile(extraPath, "Extra intent.\n");
+      return () => rm(extraPath);
+    }],
+    ["byte-identical symlink", async () => {
+      const target = resolve(temporaryRoot, "same.md");
+      await writeFile(target, approvedBytes);
+      await symlink(target, approvedPath);
+    }],
+  ]) {
+    await t.test(name, async (t) => {
+      const cleanup = await prepare();
+      t.after(() => rm(approvedPath, { force: true }));
+      if (cleanup) t.after(cleanup);
+      const result = check();
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /^PENDING_CHANGESET:/m);
+    });
+  }
 });
 
 test("release registry state accepts approved histories and version statuses", () => {
   assert.deepEqual(
     checkRegistryState({
       packages: packageRecords,
-      pendingChangesets: [],
+      pendingChangesets: approvedPendingChangesets,
       registryResults: approvedRegistryResults,
     }),
     [],
@@ -338,8 +398,8 @@ test("release registry state fails closed for every non-absent target result", (
     "authentication-failed",
     "network-failed",
   ]) {
-    const registryResults = approvedRegistryResults.map((result, index) =>
-      index === 0
+    const registryResults = approvedRegistryResults.map((result) =>
+      result.name === "@egeria-systems/standards"
         ? {
             ...result,
             status,
@@ -349,7 +409,7 @@ test("release registry state fails closed for every non-absent target result", (
     );
     const problems = checkRegistryState({
       packages: packageRecords,
-      pendingChangesets: [],
+      pendingChangesets: approvedPendingChangesets,
       registryResults,
     });
     const serialized = JSON.stringify(problems);
@@ -369,7 +429,7 @@ test("registry validation requires the unchanged package version to remain publi
     "network-failed",
   ]) {
     const registryResults = approvedRegistryResults.map((result) =>
-      result.name === "@egeria-systems/standards"
+      result.name === "@egeria-systems/observability"
         ? { ...result, status }
         : result,
     );
@@ -378,7 +438,7 @@ test("registry validation requires the unchanged package version to remain publi
       problemCodes(
         checkRegistryState({
           packages: packageRecords,
-          pendingChangesets: [],
+          pendingChangesets: approvedPendingChangesets,
           registryResults,
         }),
       ),
@@ -392,7 +452,7 @@ test("registry validation rejects incomplete or mixed target results", () => {
     problemCodes(
       checkRegistryState({
         packages: packageRecords,
-        pendingChangesets: [],
+        pendingChangesets: approvedPendingChangesets,
         registryResults: approvedRegistryResults.slice(0, 1),
       }),
     ),
@@ -402,13 +462,15 @@ test("registry validation rejects incomplete or mixed target results", () => {
     problemCodes(
       checkRegistryState({
         packages: packageRecords,
-        pendingChangesets: [],
-        registryResults: approvedRegistryResults.map((result, index) =>
-          index === 0 ? { ...result, status: "present" } : result,
+        pendingChangesets: approvedPendingChangesets,
+        registryResults: approvedRegistryResults.map((result) =>
+          result.name === "@egeria-systems/standards"
+            ? { ...result, version: "0.2.0" }
+            : result,
         ),
       }),
     ),
-    ["REGISTRY_STATE_INVALID"],
+    ["REGISTRY_RESULT_SET_INVALID"],
   );
 });
 
@@ -424,7 +486,7 @@ test("registry validation rejects missing package history", () => {
     problemCodes(
       checkRegistryState({
         packages: packageRecords,
-        pendingChangesets: [],
+        pendingChangesets: approvedPendingChangesets,
         registryResults,
       }),
     ),
@@ -446,7 +508,7 @@ test("registry validation rejects unexpected history for either package", () => 
         problemCodes(
           checkRegistryState({
             packages: packageRecords,
-            pendingChangesets: [],
+            pendingChangesets: approvedPendingChangesets,
             registryResults,
           }),
         ),
@@ -602,10 +664,11 @@ function releaseWorkflowProblems(workflow) {
   }
   if (
     !publishBlock.includes(
-      '        env:\n          NPM_CONFIG_PROVENANCE: "true"\n',
+      '        env:\n          NPM_CONFIG_PROVENANCE: "true"\n' +
+        '          PNPM_CONFIG_PROVENANCE: "true"\n',
     )
   ) {
-    problems.push("publication must explicitly request npm provenance");
+    problems.push("publication must explicitly request npm and pnpm provenance");
   }
   if (
     /verify:package-release-candidate|pnpm peers check|pnpm audit/.test(
@@ -723,8 +786,9 @@ test("package release workflow mutations cannot expose authentication, drop prov
     resolve(repositoryRoot, ".github/workflows/package-release.yml"),
     "utf8",
   );
-  const provenanceEnvironment =
-    '        env:\n          NPM_CONFIG_PROVENANCE: "true"\n';
+  const npmProvenance = '          NPM_CONFIG_PROVENANCE: "true"\n';
+  const pnpmProvenance = '          PNPM_CONFIG_PROVENANCE: "true"\n';
+  const provenanceEnvironment = "        env:\n" + npmProvenance + pnpmProvenance;
   const mutations = [
     workflow.replace(
       '          test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"\n',
@@ -751,16 +815,16 @@ test("package release workflow mutations cannot expose authentication, drop prov
         "        run: pnpm exec npm config set --location=user //registry.npmjs.org/:_authToken \"$NPM_BOOTSTRAP_TOKEN\"\n\n" +
         "      - name: Publish packages\n",
     ),
-    workflow.replace(provenanceEnvironment, "        env:\n"),
-    workflow.replace(
-      provenanceEnvironment,
-      '        env:\n          NPM_CONFIG_PROVENANCE: "false"\n',
-    ),
+    workflow.replace(npmProvenance, ""),
+    workflow.replace(npmProvenance, '          NPM_CONFIG_PROVENANCE: "false"\n'),
+    workflow.replace(pnpmProvenance, ""),
+    workflow.replace(pnpmProvenance, '          PNPM_CONFIG_PROVENANCE: "false"\n'),
     workflow.replace("        if: always()\n", ""),
     workflow.replace("          pnpm run verify:package-release-candidate\n", ""),
   ];
 
   for (const mutation of mutations) {
+    assert.notEqual(mutation, workflow);
     assert.notDeepEqual(releaseWorkflowProblems(mutation), []);
   }
 });

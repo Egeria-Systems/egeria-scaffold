@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
-import { readFile, readdir } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { constants } from "node:fs";
+import { lstat, open, readFile, readdir } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -15,20 +17,25 @@ const expectedPublicPackages = Object.freeze([
   Object.freeze({
     name: "@egeria-systems/observability",
     path: "packages/observability",
-    pullRequestBaseVersion: "0.2.0",
+    pullRequestBaseVersion: "0.3.0",
     version: "0.3.0",
-    publishedVersions: Object.freeze(["0.1.0", "0.2.0"]),
-    expectedVersionStatus: "absent",
+    publishedVersions: Object.freeze(["0.1.0", "0.2.0", "0.3.0"]),
+    expectedVersionStatus: "present",
   }),
   Object.freeze({
     name: "@egeria-systems/standards",
     path: "packages/standards",
     pullRequestBaseVersion: "0.2.0",
-    version: "0.2.0",
+    version: "0.3.0",
     publishedVersions: Object.freeze(["0.1.0", "0.2.0"]),
-    expectedVersionStatus: "present",
+    expectedVersionStatus: "absent",
   }),
 ]);
+
+const deferredChangeset = Object.freeze({
+  name: "observability-sink-identifiers.md",
+  sha256: "422d569acd0a018bb0fca81914b534e91cab1c72f59f2c34c73e43ba7e0ad788",
+});
 
 const createProblem = (code, message) => Object.freeze({ code, message });
 const freezeProblems = (problems) => Object.freeze(problems);
@@ -127,11 +134,14 @@ export function checkLocalCandidate({ packages, pendingChangesets }) {
     }
   }
 
-  if (pendingChangesets.length > 0) {
+  if (
+    pendingChangesets.length !== 1 ||
+    !isDeepStrictEqual(pendingChangesets[0], deferredChangeset)
+  ) {
     problems.push(
       createProblem(
         "PENDING_CHANGESET",
-        "The release candidate must contain no unmaterialized Changeset.",
+        "The release candidate must contain only the approved unchanged deferred Changeset.",
       ),
     );
   }
@@ -328,9 +338,28 @@ export function selectPendingChangesets(fileNames) {
 }
 
 export async function loadPendingChangesets() {
-  return selectPendingChangesets(
-    await readdir(join(repositoryRoot, ".changeset")),
+  const directory = join(repositoryRoot, ".changeset");
+  const names = selectPendingChangesets(await readdir(directory));
+  const pendingChangesets = names.map((name) => ({ name }));
+  if (names.length !== 1 || names[0] !== deferredChangeset.name) {
+    return pendingChangesets;
+  }
+
+  const path = join(directory, deferredChangeset.name);
+  if (!(await lstat(path)).isFile()) return pendingChangesets;
+
+  const file = await open(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
   );
+  try {
+    if (!(await file.stat()).isFile()) return pendingChangesets;
+
+    const sha256 = createHash("sha256").update(await file.readFile()).digest("hex");
+    return [{ name: deferredChangeset.name, sha256 }];
+  } finally {
+    await file.close();
+  }
 }
 
 export function classifyRegistryResponseStatus(statusCode) {
