@@ -187,15 +187,22 @@ export async function readAnalyticsCertificationWorker(controlPlaneFetch, endpoi
   if (!response.ok) reject();
   const deploymentsResponse = await controlPlaneFetch(`${endpoint}/deployments`, { headers });
   const payload = await deploymentsResponse.json();
+  if (!deploymentsResponse.ok) reject();
+  return readAnalyticsCertificationWorkerDeployment(payload);
+}
+
+export function readAnalyticsCertificationWorkerDeployment(payload) {
   const deployments = Array.isArray(payload?.result) ? payload.result : payload?.result?.deployments;
-  if (!deploymentsResponse.ok || payload?.success !== true || !Array.isArray(deployments) || deployments.length < 1 || deployments.length > 100) reject();
-  const timestamp = (deployment) => Date.parse(deployment?.created_on);
+  if (payload?.success !== true || !Array.isArray(deployments) || deployments.length < 1 || deployments.length > 100) reject();
+  const timestamp = (deployment) =>
+    typeof deployment?.created_on === "string" ? Date.parse(deployment.created_on) : NaN;
   if (deployments.some((deployment) => !Number.isFinite(timestamp(deployment)))) reject();
   const latestTime = Math.max(...deployments.map(timestamp));
   const latest = deployments.filter((deployment) => timestamp(deployment) === latestTime);
   if (latest.length !== 1 || latest[0].versions?.length !== 1 || latest[0].versions[0]?.percentage !== 100) reject();
   const { id: deploymentId, versions: [{ version_id: versionId }] } = latest[0];
-  if (!uuidPattern.test(deploymentId) || !uuidPattern.test(versionId)) reject();
+  if (typeof deploymentId !== "string" || !uuidPattern.test(deploymentId) ||
+      typeof versionId !== "string" || !uuidPattern.test(versionId)) reject();
   return { name: exactWorker, deploymentId, versionId };
 }
 

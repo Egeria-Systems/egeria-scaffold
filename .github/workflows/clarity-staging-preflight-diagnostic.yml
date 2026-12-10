@@ -1,0 +1,60 @@
+name: Clarity staging preflight diagnostic
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_revision:
+        description: Exact reviewed main revision approved for the Clarity preflight diagnostic
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: integration-test-deploy
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  inspect-preflight:
+    if: github.repository == 'Egeria-Systems/egeria-scaffold' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: integration-test-deploy
+    defaults:
+      run:
+        shell: bash
+    env:
+      EXPECTED_REVISION: ${{ inputs.expected_revision }}
+    steps:
+      - name: Check out the approved revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up pinned Node.js
+        uses: pnpm/setup@fbda4c85fc2e1e08721cd8763afea8f48d60f024
+        with:
+          version: 11.28.1
+          runtime: node@22.23.2
+          cache: false
+          install: false
+
+      - name: Verify the approved revision and current main
+        run: |
+          node scripts/verify-approved-revision.mjs
+          remote=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code origin refs/heads/main)
+          test "$remote" = "$(printf '%s\trefs/heads/main' "$EXPECTED_REVISION")"
+
+      - name: Diagnose the closed Clarity staging predecessor
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          GITHUB_TOKEN: ${{ github.token }}
+          STAGING_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          STAGING_DEPLOYMENT_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
+        run: node scripts/clarity-staging-preflight-diagnostic.mjs
