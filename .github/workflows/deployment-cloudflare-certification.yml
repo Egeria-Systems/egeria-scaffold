@@ -1,0 +1,436 @@
+name: Cloudflare deployment certification
+run-name: Cloudflare staging ${{ inputs.mode }} ${{ inputs.authority_sha256 }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Approved staging operation
+        required: true
+        type: choice
+        options: [baseline, exercise, recover]
+      expected_revision:
+        description: Exact approved main revision
+        required: true
+        type: string
+      authority_sha256:
+        description: SHA-256 of the approved staging authority
+        required: true
+        type: string
+      baseline_run_id:
+        description: Successful headless baseline run
+        type: string
+      baseline_receipt_sha256:
+        description: SHA-256 of the reviewed baseline confirmation
+        type: string
+      exercise_run_id:
+        description: Original exercise run for recovery
+        type: string
+      exercise_attempt_sha256:
+        description: SHA-256 of the published deploy intent for recovery
+        type: string
+      exercise_confirmation_sha256:
+        description: SHA-256 of the reviewed deploy confirmation, if available
+        type: string
+      exercise_park_confirmation_sha256:
+        description: SHA-256 of the reviewed park confirmation when reconciling a parked rollout
+        type: string
+      exercise_effects_sha256:
+        description: SHA-256 of the original effect accounting when it proves deployment started
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: deployment-certification-staging
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  staging:
+    if: github.repository == 'Egeria-Systems/egeria-scaffold' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment:
+      name: deployment-certification-staging
+    env:
+      STAGING_MODE: ${{ inputs.mode }}
+      EXPECTED_REVISION: ${{ inputs.expected_revision }}
+      EXPECTED_AUTHORITY_SHA256: ${{ inputs.authority_sha256 }}
+      BASELINE_RUN_ID: ${{ inputs.baseline_run_id }}
+      BASELINE_RECEIPT_SHA256: ${{ inputs.baseline_receipt_sha256 }}
+      EXERCISE_RUN_ID: ${{ inputs.exercise_run_id }}
+      EXERCISE_ATTEMPT_SHA256: ${{ inputs.exercise_attempt_sha256 }}
+      EXERCISE_CONFIRMATION_SHA256: ${{ inputs.exercise_confirmation_sha256 }}
+      EXERCISE_PARK_CONFIRMATION_SHA256: ${{ inputs.exercise_park_confirmation_sha256 }}
+      EXERCISE_EFFECTS_SHA256: ${{ inputs.exercise_effects_sha256 }}
+      STAGING_ACCOUNT_ID: ${{ secrets.STAGING_ACCOUNT_ID }}
+      STAGING_ZONE_ID: ${{ secrets.STAGING_ZONE_ID }}
+      STAGING_ORIGIN: ${{ secrets.STAGING_ORIGIN }}
+      STAGING_DATABASE_ID: ${{ secrets.STAGING_DATABASE_ID }}
+      STAGING_PRIMARY_QUEUE_ID: ${{ secrets.STAGING_PRIMARY_QUEUE_ID }}
+      STAGING_DEAD_LETTER_QUEUE_ID: ${{ secrets.STAGING_DEAD_LETTER_QUEUE_ID }}
+      STAGING_WINDOW_START: ${{ vars.STAGING_WINDOW_START }}
+      STAGING_WINDOW_END: ${{ vars.STAGING_WINDOW_END }}
+      STAGING_FRESH_RESOURCES_SHA256: ${{ vars.STAGING_FRESH_RESOURCES_SHA256 }}
+      STAGING_DISPATCHER: ${{ vars.STAGING_DISPATCHER }}
+      STAGING_REVIEWER: ${{ vars.STAGING_REVIEWER }}
+      STAGING_NATIVE_DEPLOYMENT_REVIEWED: ${{ vars.STAGING_NATIVE_DEPLOYMENT_REVIEWED }}
+      NEXT_TELEMETRY_DISABLED: "1"
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - name: Check out the exact staging source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up pinned Node and pnpm
+        uses: pnpm/setup@fbda4c85fc2e1e08721cd8763afea8f48d60f024
+        with:
+          version: 11.28.1
+          runtime: node@22.23.2
+          cache: false
+          install: false
+      - name: Admit the reviewed staging dispatch
+        id: admit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/verify-approved-revision.mjs
+          node scripts/deployment-cloudflare-staging.mjs admit
+
+      - name: Read the successful baseline confirmation
+        if: inputs.mode != 'baseline'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.baseline_run_id }}
+          name: deployment-${{ inputs.baseline_run_id }}-baseline-confirmation
+          path: ${{ runner.temp }}/deployment-cloudflare-certification
+      - name: Read the original deploy intent
+        if: inputs.mode == 'recover'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.exercise_run_id }}
+          name: deployment-${{ inputs.exercise_run_id }}-deploy-intent
+          path: ${{ runner.temp }}/deployment-cloudflare-certification
+      - name: Read the reviewed deploy confirmation
+        if: inputs.mode == 'recover' && inputs.exercise_confirmation_sha256 != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.exercise_run_id }}
+          name: deployment-${{ inputs.exercise_run_id }}-deploy-confirmation
+          path: ${{ runner.temp }}/deployment-cloudflare-certification
+      - name: Read the reviewed confirmation for the original park
+        if: inputs.mode == 'recover' && inputs.exercise_park_confirmation_sha256 != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.exercise_run_id }}
+          name: deployment-${{ inputs.exercise_run_id }}-park-confirmation
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/original-park
+      - name: Read the reviewed effect accounting for the original exercise
+        if: inputs.mode == 'recover' && inputs.exercise_effects_sha256 != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.exercise_run_id }}
+          name: deployment-${{ inputs.exercise_run_id }}-effects
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/original-effects
+
+      - name: Inspect headless Worker absence and record intent
+        id: plan-metadata
+        if: inputs.mode == 'baseline'
+        env:
+          STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
+        run: node scripts/deployment-cloudflare-staging.mjs attest metadata
+      - name: Publish the immutable Worker metadata intent
+        id: metadata-attempt
+        if: steps.plan-metadata.outputs.needed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: deployment-${{ github.run_id }}-metadata-intent
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/metadata-attempt.json
+          if-no-files-found: error
+      - name: Create and verify the headless Worker
+        id: create-metadata
+        if: steps.metadata-attempt.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
+          STAGING_CLOUDFLARE_WRITE_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_WRITE_TOKEN }}
+          ATTEMPT_ARTIFACT_ID: ${{ steps.metadata-attempt.outputs.artifact-id }}
+          ATTEMPT_ARCHIVE_DIGEST: ${{ steps.metadata-attempt.outputs.artifact-digest }}
+          ATTEMPT_RECEIPT_SHA256: ${{ steps.plan-metadata.outputs.digest }}
+        run: node scripts/deployment-cloudflare-staging.mjs apply metadata
+      - name: Publish the exact headless metadata confirmation
+        if: steps.create-metadata.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: deployment-${{ github.run_id }}-metadata-confirmation
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/metadata-confirmation.json
+          if-no-files-found: error
+      - name: Inspect headless baseline eligibility and record intent
+        id: plan-publish-baseline
+        if: inputs.mode == 'baseline'
+        env:
+          STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
+        run: node scripts/deployment-cloudflare-staging.mjs attest publish-baseline
+      - name: Publish the immutable inert-version intent
+        id: publish-baseline-attempt
+        if: steps.plan-publish-baseline.outputs.needed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: deployment-${{ github.run_id }}-publish-baseline-intent
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/publish-baseline-attempt.json
+          if-no-files-found: error
+      - name: Publish and independently verify the inert version
+        if: steps.publish-baseline-attempt.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
+          STAGING_CLOUDFLARE_WRITE_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_WRITE_TOKEN }}
+          ATTEMPT_ARTIFACT_ID: ${{ steps.publish-baseline-attempt.outputs.artifact-id }}
+          ATTEMPT_ARCHIVE_DIGEST: ${{ steps.publish-baseline-attempt.outputs.artifact-digest }}
+          ATTEMPT_RECEIPT_SHA256: ${{ steps.plan-publish-baseline.outputs.digest }}
+        run: node scripts/deployment-cloudflare-staging.mjs apply publish-baseline
+      - name: Publish the exact headless baseline confirmation
+        if: inputs.mode == 'baseline'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: deployment-${{ github.run_id }}-baseline-confirmation
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/baseline-confirmation.json
+          if-no-files-found: error
+
+      - name: Generate the exact app with persistence, jobs and email
+        if: inputs.mode == 'exercise'
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build:builder
+          project="$RUNNER_TEMP/deployment-cloudflare-certification/project"
+          node apps/cli/dist/index.js create --profile app --name acme-app-persistence-jobs-email \
+            --display-name "Acme App Persistence Jobs Email" --directory "$project" \
+            --application-persistence --background-job-delivery --transactional-email-resend
+          fixture=fixtures/generated/app-persistence-jobs-email-recovery-composition-0.3.0-next-16.4.5
+          fixture_tree=$(git rev-parse "$GITHUB_SHA:$fixture")
+          git -C "$project" init -b main
+          git -C "$project" add --all
+          test "$(git -C "$project" write-tree)" = "$fixture_tree"
+          git -C "$project" -c user.name='Deployment Certification' -c user.email='deployment-certification@example.invalid' \
+            -c core.hooksPath=/dev/null commit --quiet -m 'Record the generated app'
+          spec=apps/web/tests/e2e/deployment-cloudflare-staging.spec.ts
+          cp tests/capability-certification/deployment-cloudflare-staging.spec.ts "$project/$spec"
+          git -C "$project" add -- "$spec"
+          test "$(git -C "$project" diff --cached --name-only)" = "$spec"
+          git -C "$project" -c user.name='Deployment Certification' -c user.email='deployment-certification@example.invalid' \
+            -c core.hooksPath=/dev/null commit --quiet -m 'Add the read-only staging witness'
+      - name: Compose the exact staging-only configuration
+        id: compose
+        if: inputs.mode == 'exercise'
+        run: node scripts/deployment-cloudflare-staging.mjs compose
+      - name: Prepare and verify the native staging artifact without provider credentials
+        if: inputs.mode == 'exercise'
+        env:
+          APPLICATION_ENVIRONMENT: staging
+          NEXT_PUBLIC_APPLICATION_ENVIRONMENT: staging
+          NEXT_PUBLIC_SITE_URL: ${{ secrets.STAGING_ORIGIN }}
+          BUILD_SOURCE_REVISION: ${{ github.sha }}
+          GENERATED_REVISION: ${{ steps.compose.outputs.generated_revision }}
+        run: |
+          project="$RUNNER_TEMP/deployment-cloudflare-certification/project"
+          web="$project/apps/web"
+          pnpm --dir "$project" install --frozen-lockfile
+          pnpm --dir "$web" run check:environment:deployment
+          pnpm --dir "$project" run build
+          pnpm --dir "$web" exec opennextjs-cloudflare build --skipNextBuild
+          pnpm --dir "$web" exec wrangler deploy --dry-run --env staging \
+            --outdir .open-next/jobs-bundle --metafile .open-next/jobs-inputs.json \
+            --x-provision=false --x-auto-create=false
+          pnpm --dir "$web" run check:prepared-artifact record staging "$EXPECTED_REVISION" "--builder-generated=$GENERATED_REVISION"
+          pnpm --dir "$web" run check:prepared-artifact verify staging "$EXPECTED_REVISION" "--builder-generated=$GENERATED_REVISION"
+          pnpm --dir "$web" run browser:install:ci
+      - name: Inspect the exact deployment inputs and record intent
+        id: plan-deploy
+        if: inputs.mode == 'exercise'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: node scripts/deployment-cloudflare-staging.mjs attest deploy
+      - name: Publish the immutable deployment intent
+        id: deploy-attempt
+        if: steps.plan-deploy.outputs.needed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: deployment-${{ github.run_id }}-deploy-intent
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/deploy-attempt.json
+          if-no-files-found: error
+      - name: Deploy and read back the exact candidate
+        if: steps.deploy-attempt.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
+          STAGING_CLOUDFLARE_WRITE_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_WRITE_TOKEN }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          ATTEMPT_ARTIFACT_ID: ${{ steps.deploy-attempt.outputs.artifact-id }}
+          ATTEMPT_ARCHIVE_DIGEST: ${{ steps.deploy-attempt.outputs.artifact-digest }}
+          ATTEMPT_RECEIPT_SHA256: ${{ steps.plan-deploy.outputs.digest }}
+        run: node scripts/deployment-cloudflare-staging.mjs apply deploy
+      - name: Publish the exact candidate confirmation
+        if: steps.deploy-attempt.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: deployment-${{ github.run_id }}-deploy-confirmation
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/deploy-confirmation.json
+          if-no-files-found: error
+      - name: Verify exact protected release readiness
+        if: steps.deploy-attempt.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: node scripts/deployment-cloudflare-staging.mjs readiness
+      - name: Observe the read-only authenticated Chromium journey
+        id: browser
+        if: steps.deploy-attempt.outcome == 'success'
+        timeout-minutes: 3
+        env:
+          APPLICATION_ENVIRONMENT: staging
+          NEXT_PUBLIC_SITE_URL: ${{ secrets.STAGING_ORIGIN }}
+          DEPLOY_URL: ${{ secrets.STAGING_ORIGIN }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: |
+          directory="$RUNNER_TEMP/deployment-cloudflare-certification"
+          if ! pnpm --dir "$directory/project/apps/web" run test:e2e:deployed deployment-cloudflare-staging.spec.ts \
+            --project chromium --workers 1 --retries 0 --reporter json > "$directory/browser.json" 2> "$directory/browser.stderr"; then
+            echo 'The protected Chromium witness failed.' >&2
+            exit 1
+          fi
+          node --input-type=module - "$directory/browser.json" <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const { stats } = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+          if (stats.expected !== 1 || stats.skipped !== 0 || stats.unexpected !== 0 || stats.flaky !== 0) process.exitCode = 1;
+          NODE
+      - name: Recheck exact release and anonymous denial after Chromium
+        if: steps.browser.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: node scripts/deployment-cloudflare-staging.mjs readiness
+
+      - name: Reconcile prior effects and record any consumer detach intent
+        id: plan-detach
+        if: ${{ !cancelled() && steps.admit.outcome == 'success' && (inputs.mode == 'recover' || steps.deploy-attempt.outcome == 'success') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
+          DEPLOY_ATTEMPT_ARTIFACT_ID: ${{ steps.deploy-attempt.outputs.artifact-id }}
+          DEPLOY_ATTEMPT_ARCHIVE_DIGEST: ${{ steps.deploy-attempt.outputs.artifact-digest }}
+          DEPLOY_ATTEMPT_RECEIPT_SHA256: ${{ steps.plan-deploy.outputs.digest }}
+        run: node scripts/deployment-cloudflare-staging.mjs attest detach
+      - name: Publish the immutable consumer detach intent
+        id: detach-attempt
+        if: ${{ !cancelled() && steps.plan-detach.outputs.needed == 'true' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: deployment-${{ github.run_id }}-detach-intent
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/detach-attempt.json
+          if-no-files-found: error
+      - name: Detach and verify only the approved consumer
+        id: detach
+        if: ${{ !cancelled() && steps.detach-attempt.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
+          STAGING_CLOUDFLARE_WRITE_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_WRITE_TOKEN }}
+          DEPLOY_ATTEMPT_ARTIFACT_ID: ${{ steps.deploy-attempt.outputs.artifact-id }}
+          DEPLOY_ATTEMPT_ARCHIVE_DIGEST: ${{ steps.deploy-attempt.outputs.artifact-digest }}
+          DEPLOY_ATTEMPT_RECEIPT_SHA256: ${{ steps.plan-deploy.outputs.digest }}
+          ATTEMPT_ARTIFACT_ID: ${{ steps.detach-attempt.outputs.artifact-id }}
+          ATTEMPT_ARCHIVE_DIGEST: ${{ steps.detach-attempt.outputs.artifact-digest }}
+          ATTEMPT_RECEIPT_SHA256: ${{ steps.plan-detach.outputs.digest }}
+        run: node scripts/deployment-cloudflare-staging.mjs apply detach
+      - name: Publish the exact consumer detach confirmation
+        if: ${{ !cancelled() && steps.detach.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: deployment-${{ github.run_id }}-detach-confirmation
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/detach-confirmation.json
+          if-no-files-found: error
+      - name: Reconcile the active version and record any park intent
+        id: plan-park
+        if: ${{ !cancelled() && steps.plan-detach.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
+          DEPLOY_ATTEMPT_ARTIFACT_ID: ${{ steps.deploy-attempt.outputs.artifact-id }}
+          DEPLOY_ATTEMPT_ARCHIVE_DIGEST: ${{ steps.deploy-attempt.outputs.artifact-digest }}
+          DEPLOY_ATTEMPT_RECEIPT_SHA256: ${{ steps.plan-deploy.outputs.digest }}
+        run: node scripts/deployment-cloudflare-staging.mjs attest park
+      - name: Publish the immutable park intent
+        id: park-attempt
+        if: ${{ !cancelled() && steps.plan-park.outputs.needed == 'true' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: deployment-${{ github.run_id }}-park-intent
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/park-attempt.json
+          if-no-files-found: error
+      - name: Park and verify the exact inert version
+        id: park
+        if: ${{ !cancelled() && steps.park-attempt.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
+          STAGING_CLOUDFLARE_WRITE_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_WRITE_TOKEN }}
+          DEPLOY_ATTEMPT_ARTIFACT_ID: ${{ steps.deploy-attempt.outputs.artifact-id }}
+          DEPLOY_ATTEMPT_ARCHIVE_DIGEST: ${{ steps.deploy-attempt.outputs.artifact-digest }}
+          DEPLOY_ATTEMPT_RECEIPT_SHA256: ${{ steps.plan-deploy.outputs.digest }}
+          ATTEMPT_ARTIFACT_ID: ${{ steps.park-attempt.outputs.artifact-id }}
+          ATTEMPT_ARCHIVE_DIGEST: ${{ steps.park-attempt.outputs.artifact-digest }}
+          ATTEMPT_RECEIPT_SHA256: ${{ steps.plan-park.outputs.digest }}
+        run: node scripts/deployment-cloudflare-staging.mjs apply park
+      - name: Publish the exact park confirmation
+        if: ${{ !cancelled() && steps.park.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: deployment-${{ github.run_id }}-park-confirmation
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/park-confirmation.json
+          if-no-files-found: error
+      - name: Verify closed ingress, idle topology and empty D1
+        id: closure
+        if: ${{ !cancelled() && steps.plan-detach.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
+          DEPLOY_ATTEMPT_ARTIFACT_ID: ${{ steps.deploy-attempt.outputs.artifact-id }}
+          DEPLOY_ATTEMPT_ARCHIVE_DIGEST: ${{ steps.deploy-attempt.outputs.artifact-digest }}
+          DEPLOY_ATTEMPT_RECEIPT_SHA256: ${{ steps.plan-deploy.outputs.digest }}
+        run: node scripts/deployment-cloudflare-staging.mjs closure
+      - name: Publish the sanitized closure observation
+        if: ${{ !cancelled() && steps.closure.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: deployment-${{ github.run_id }}-closure
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/closure.json
+          if-no-files-found: error
+      - name: Record projected and observed effects
+        id: effects
+        if: ${{ !cancelled() && steps.admit.outcome == 'success' }}
+        run: node scripts/deployment-cloudflare-staging.mjs record-effects
+      - name: Publish the sanitized effect accounting
+        if: ${{ !cancelled() && steps.effects.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: deployment-${{ github.run_id }}-effects
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/effects.json
+          if-no-files-found: error
