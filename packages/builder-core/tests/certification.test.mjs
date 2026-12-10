@@ -510,7 +510,10 @@ test("renewed deployment admission requires a new plan and its private artifact"
 });
 
 test("renewed persistence admission requires a new plan and its private artifact", () => {
-  const acceptedRegistry = structuredClone(committedRegistry);
+  const renewedRegistry = structuredClone(committedRegistry);
+  const record = createRecord("application-persistence");
+  renewedRegistry.records["application-persistence"] = record;
+  const acceptedRegistry = structuredClone(renewedRegistry);
   acceptedRegistry.records["application-persistence"] = {
     ...acceptedRegistry.records["application-persistence"],
     subject: {
@@ -519,17 +522,16 @@ test("renewed persistence admission requires a new plan and its private artifact
     },
     taskPlan: "docs/superpowers/plans/2026-09-14-application-persistence-certification.md",
   };
-  assert.deepEqual(core.validateCertificationAdmission({ catalog, registry: committedRegistry, acceptedRegistry }), {
+  assert.deepEqual(core.validateCertificationAdmission({ catalog, registry: renewedRegistry, acceptedRegistry }), {
     ok: true,
     value: undefined,
   });
-  const stalePlan = structuredClone(committedRegistry);
+  const stalePlan = structuredClone(renewedRegistry);
   stalePlan.records["application-persistence"].taskPlan = acceptedRegistry.records["application-persistence"].taskPlan;
   const refused = core.validateCertificationAdmission({ catalog, registry: stalePlan, acceptedRegistry });
   assert.equal(refused.ok, false);
   assert.equal(refused.issues.some(({ code }) => code === "CERTIFICATION_TASK_PLAN_RENEWAL_REQUIRED"), true);
 
-  const record = committedRegistry.records["application-persistence"];
   const selected = { schemaVersion: "1.0.0", records: { "application-persistence": record } };
   assert.deepEqual(core.validateCertificationArtifacts({
     registry: selected,
