@@ -247,9 +247,15 @@ jobs:
           pnpm --dir "$web" run check:environment:deployment
           pnpm --dir "$project" run build
           pnpm --dir "$web" exec opennextjs-cloudflare build --skipNextBuild
-          pnpm --dir "$web" exec wrangler deploy --dry-run --env staging \
+          # Wrangler writes metafile input paths relative to the configuration directory.
+          dry_run_config=$(mktemp "$web/.wrangler-staging-XXXXXX.json")
+          trap 'rm -f -- "$dry_run_config"' EXIT
+          cp -- "$web/.wrangler/application-database/wrangler.remote.json" "$dry_run_config"
+          pnpm --dir "$web" exec wrangler deploy --dry-run --config "$dry_run_config" --env staging \
             --outdir .open-next/jobs-bundle --metafile .open-next/jobs-inputs.json \
             --x-provision=false --x-auto-create=false
+          rm -- "$dry_run_config"
+          trap - EXIT
           pnpm --dir "$web" run check:prepared-artifact record staging "$EXPECTED_REVISION" "--builder-generated=$GENERATED_REVISION"
           pnpm --dir "$web" run check:prepared-artifact verify staging "$EXPECTED_REVISION" "--builder-generated=$GENERATED_REVISION"
           pnpm --dir "$web" run browser:install:ci

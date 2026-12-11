@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import https from "node:https";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import test from "node:test";
@@ -265,10 +267,10 @@ test("the run must be the only dispatch for its mode and carry the named environ
   const baseline = { id: 12344, display_title: `Cloudflare staging baseline ${approval}` };
   const matchingReview = { state: "approved", user: { login: stagingAuthorityInput.reviewer },
     environments: [{ name: "deployment-certification-staging" }] };
-  assert.doesNotThrow(() => requireUniqueStagingRun(run, { total_count: 2, workflow_runs: [current, baseline] }));
-  assert.throws(() => requireUniqueStagingRun(run, { total_count: 2, workflow_runs: [current,
-    { ...current, id: 12346 }] }), /DEPLOYMENT_STAGING_DISPATCH_INVALID/u);
-  assert.throws(() => requireUniqueStagingRun(run, { total_count: 3, workflow_runs: [current, baseline] }),
+  await requireUniqueStagingRun(run, async () => ({ total_count: 2, workflow_runs: [current, baseline] }));
+  await assert.rejects(requireUniqueStagingRun(run, async () => ({ total_count: 2, workflow_runs: [current,
+    { ...current, id: 12346 }] })), /DEPLOYMENT_STAGING_DISPATCH_INVALID/u);
+  await assert.rejects(requireUniqueStagingRun(run, async () => ({ total_count: 3, workflow_runs: [current, baseline] })),
     /DEPLOYMENT_STAGING_DISPATCH_INVALID/u);
   assert.doesNotThrow(() => requireStagingReview([matchingReview], stagingAuthorityInput.reviewer));
   assert.throws(() => requireStagingReview([], stagingAuthorityInput.reviewer), /DEPLOYMENT_STAGING_REVIEW_UNCONFIRMED/u);
@@ -283,6 +285,39 @@ test("a lost deploy response can be reconciled only by the active version's matc
   assert.equal(findAuthorizedCandidate(attempt, undefined, observed), candidateVersion);
   assert.equal(findAuthorizedCandidate(attempt, undefined, { ...observed, tag: "different-attempt" }), undefined);
   assert.equal(findAuthorizedCandidate(attempt, { version: "a".repeat(64), deployment: "b".repeat(64) }, observed), undefined);
+});
+
+test("dispatch admission accepts a unique later-page run and refuses a duplicate or incomplete scan", async () => {
+  const { requireUniqueStagingRun } = await entryPoint();
+  const current = { id: 12345, display_title: `Cloudflare staging exercise ${approval}` };
+  const previous = Array.from({ length: 10 }, (_, index) => ({
+    id: 10000 + index, display_title: "Different authority",
+  }));
+  const inventory = finalPage => async page => ({
+    total_count: 11, workflow_runs: page === 1 ? previous : finalPage,
+  });
+  await requireUniqueStagingRun(run, inventory([current]));
+  await assert.rejects(requireUniqueStagingRun(run, inventory([])), /DEPLOYMENT_STAGING_DISPATCH_INVALID/u);
+  const duplicate = [{ ...current, id: 9999 }, ...previous.slice(1)];
+  await assert.rejects(requireUniqueStagingRun(run, async page => ({
+    total_count: 11, workflow_runs: page === 1 ? duplicate : [current],
+  })), /DEPLOYMENT_STAGING_DISPATCH_INVALID/u);
+});
+
+test("forward writes reserve time under both deadlines at the instant of admission", async () => {
+  const { requireForwardStagingBudget } = await entryPoint();
+  const job = { name: "staging", status: "in_progress", run_id: 12345, run_attempt: 1,
+    head_sha: revision, started_at: "2026-12-10T17:00:00Z" };
+  const inventory = { total_count: 1, jobs: [job] };
+  const time = Date.parse("2026-12-10T17:45:00Z");
+  const grant = "2026-12-10T19:00:00Z";
+  assert.doesNotThrow(() => requireForwardStagingBudget(run, grant, inventory, time));
+  assert.throws(() => requireForwardStagingBudget(run, grant, inventory, time + 1),
+    /DEPLOYMENT_STAGING_RECOVERY_WINDOW_UNAVAILABLE/u);
+  assert.throws(() => requireForwardStagingBudget(run, "2026-12-10T17:59:59Z", inventory, time),
+    /DEPLOYMENT_STAGING_RECOVERY_WINDOW_UNAVAILABLE/u);
+  assert.throws(() => requireForwardStagingBudget(run, grant, { ...inventory, jobs: [{ ...job, run_id: 12344 }] }, time),
+    /DEPLOYMENT_STAGING_RECOVERY_WINDOW_UNAVAILABLE/u);
 });
 
 test("recovery requires an existing deploy confirmation and refuses a different consumer", async () => {
@@ -472,7 +507,7 @@ test("observes candidate identity and bindings without fetching modules or writi
   await assert.rejects(provider.observe(true, baselineVersion), /DEPLOYMENT_STAGING_INGRESS_UNCONFIRMED/u);
 });
 
-test("the detach command holds a matching consumer if deploy stopped before write and admits an exact started attempt", async context => {
+test("the staging command enforces recovery evidence and forward write deadlines", async context => {
   const { createStagingAttempt, deploymentStagingCommand, stagingAuthorityFingerprint, workerSettings } = await entryPoint();
   const directory = await realpath(await mkdtemp(resolve(tmpdir(), "deployment-staging-test-")));
   context.after(() => rm(directory, { recursive: true, force: true }));
@@ -523,6 +558,7 @@ test("the detach command holds a matching consumer if deploy stopped before writ
   context.mock.method(globalThis, "fetch", async (url, options) => {
     const target = new URL(url);
     if (target.hostname === "api.cloudflare.com") return request(url, options);
+    if (target.origin === authority.origin) return new Response(null, { status: 403 });
     assert.equal(target.hostname, "api.github.com");
     const key = target.pathname.replace("/repos/Egeria-Systems/egeria-scaffold/", "") + target.search;
     assert.ok(github.has(key), "unexpected GitHub read");
@@ -547,6 +583,72 @@ test("the detach command holds a matching consumer if deploy stopped before writ
   await deploymentStagingCommand(["attest", "detach"], env);
   assert.match(await readFile(output, "utf8"), /^needed=true\ndigest=[a-f0-9]{64}\n$/u);
   assert.equal(writes.mock.callCount(), 0);
+
+  await context.test("a current park requires published evidence to certify closure", async () => {
+    primary.consumers = [];
+    primary.consumers_total_count = 0;
+    const parkedId = "6aa21000-0000-4000-8000-000000000006";
+    const activeDeployment = resultByPath.get(`${account}${script}/deployments?page=1&per_page=100`).deployments[0];
+    activeDeployment.id = parkedId;
+    await receipt("park-confirmation", { ...before, runId: run.runId, operation: "park",
+      deployment: digest(parkedId), intent: "5".repeat(64) });
+    const artifacts = "actions/runs/12345/artifacts?per_page=20";
+    github.set(artifacts, { total_count: 0, artifacts: [] });
+    await assert.rejects(deploymentStagingCommand(["closure"], env), /DEPLOYMENT_STAGING_ARTIFACTS_UNCONFIRMED/u);
+    await assert.rejects(readFile(resolve(evidence, "closure.json")), { code: "ENOENT" });
+    github.set(artifacts, { total_count: 1, artifacts: [{ name: "deployment-12345-park-confirmation",
+      expired: false, digest: archiveDigest }] });
+    await deploymentStagingCommand(["closure"], env);
+    assert.equal(JSON.parse(await readFile(resolve(evidence, "closure.json"), "utf8")).rollout, "verified-park");
+    assert.equal(writes.mock.callCount(), 0);
+  });
+
+  await context.test("the final main lookup cannot spend the runner containment reserve", async check => {
+    const metadataRun = { ...originalRun, mode: "baseline", runId: "12347" };
+    resultByPath.set(`${account}/workers/domains?service=${stagingWorkerName}`, []);
+    resultByPath.set(`${account}/workers/domains?hostname=${new URL(authority.origin).hostname}`, []);
+    resultByPath.set(`${account}/workers/workers?page=1&per_page=100`, []);
+    resultByPath.set(`${account}/queues/${primaryQueueId}`, queueRecord(primaryQueueId, primaryQueueName));
+    const baselineEnv = { ...env, STAGING_MODE: "baseline", GITHUB_RUN_ID: metadataRun.runId,
+      STAGING_CLOUDFLARE_WRITE_TOKEN: "synthetic-write-token" };
+    await deploymentStagingCommand(["attest", "metadata"], baselineEnv);
+    const attemptSha = digest(await readFile(resolve(evidence, "metadata-attempt.json")));
+    github.set("actions/artifacts/12348", { name: "deployment-12347-metadata-intent", expired: false,
+      digest: archiveDigest, workflow_run: { id: 12347, head_sha: revision } });
+    github.set("actions/runs/12347/attempts/1/jobs?per_page=2", { total_count: 1, jobs: [{
+      name: "staging", run_id: 12347, run_attempt: 1, status: "in_progress", head_sha: revision,
+      started_at: new Date(Date.parse(currentTime) - 45 * 60_000).toISOString(),
+    }] });
+    const apply = { ...baselineEnv, ATTEMPT_ARTIFACT_ID: "12348", ATTEMPT_ARCHIVE_DIGEST: archiveDigest,
+      ATTEMPT_RECEIPT_SHA256: attemptSha };
+    const boundary = Date.parse(currentTime);
+    let now = boundary;
+    let lookupTime = 1;
+    check.mock.method(Date, "now", () => now);
+    const live = check.mock.method(childProcess, "execFileSync", (program, args) => {
+      assert.equal(program, "git");
+      assert.deepEqual(args, ["ls-remote", "--exit-code", "origin", "refs/heads/main"]);
+      now += lookupTime;
+      return `${revision}\trefs/heads/main\n`;
+    });
+    syncBuiltinESMExports();
+    check.after(() => {
+      live.mock.restore();
+      syncBuiltinESMExports();
+    });
+    await assert.rejects(deploymentStagingCommand(["apply", "metadata"], apply),
+      /DEPLOYMENT_STAGING_RECOVERY_WINDOW_UNAVAILABLE/u);
+    assert.equal(live.mock.callCount(), 1);
+    await assert.rejects(readFile(resolve(evidence, "metadata-started.json")), { code: "ENOENT" });
+    assert.equal(writes.mock.callCount(), 0);
+
+    now = boundary;
+    lookupTime = 0;
+    await assert.rejects(deploymentStagingCommand(["apply", "metadata"], apply),
+      /DEPLOYMENT_STAGING_WORKER_IDENTITY_UNCONFIRMED/u);
+    assert.equal((JSON.parse(await readFile(resolve(evidence, "metadata-started.json"), "utf8"))).runId, metadataRun.runId);
+    assert.equal(writes.mock.callCount(), 1);
+  });
 });
 
 test("retained observability matches the admitted baseline and only the reviewed tags can persist", async () => {

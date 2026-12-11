@@ -31,6 +31,10 @@ const workerPath = "/workers/workers";
 const repositoryName = "Egeria-Systems/egeria-scaffold";
 const workflowPath = ".github/workflows/deployment-cloudflare-certification.yml";
 const environmentName = "deployment-certification-staging";
+const stagingJobTimeoutMs = 60 * 60_000; // The staging job's timeout-minutes.
+const containmentReserveMs = 15 * 60_000;
+const workflowRunsPerPage = 10;
+const maximumWorkflowRuns = 100;
 const nativeDeployment = Object.freeze({ wranglerVersion: "4.148.0", invocations: 1, versionUploadAttempts: 3,
   assetUploadAttemptsPerUnit: 10, timeoutSeconds: 180 });
 const stagingObservability = { enabled: true, head_sampling_rate: 1, logs: { invocation_logs: false } };
@@ -631,11 +635,36 @@ function runTitle(mode, approval) {
   return `Cloudflare staging ${mode} ${approval}`;
 }
 
-export function requireUniqueStagingRun(run, inventory) {
-  const runs = inventory?.workflow_runs;
-  requireStaging(Array.isArray(runs) && inventory.total_count === runs.length, "DISPATCH_INVALID");
+export async function requireUniqueStagingRun(run, readPage) {
+  const runs = [];
+  const ids = new Set();
+  let total;
+  for (let page = 1; total === undefined || runs.length < total; page += 1) {
+    const inventory = await readPage(page);
+    total ??= inventory?.total_count;
+    const entries = inventory?.workflow_runs;
+    requireStaging(Number.isInteger(total) && total > 0 && total <= maximumWorkflowRuns &&
+      total === inventory?.total_count && Array.isArray(entries) &&
+      entries.length === Math.min(workflowRunsPerPage, total - runs.length), "DISPATCH_INVALID");
+    for (const entry of entries) {
+      const id = String(entry?.id);
+      requireStaging(runPattern.test(id) && !ids.has(id), "DISPATCH_INVALID");
+      ids.add(id);
+      runs.push(entry);
+    }
+  }
   const matches = runs.filter(item => item.display_title === runTitle(run.mode, run.approval));
   requireStaging(matches.length === 1 && String(matches[0].id) === run.runId, "DISPATCH_INVALID");
+}
+
+export function requireForwardStagingBudget(run, windowEnd, inventory, now = Date.now()) {
+  const job = inventory?.jobs?.[0];
+  const started = Date.parse(job?.started_at);
+  requireStaging(inventory?.total_count === 1 && Array.isArray(inventory.jobs) && inventory.jobs.length === 1 &&
+    job?.name === "staging" && job.status === "in_progress" && String(job.run_id) === run.runId &&
+    job.run_attempt === 1 && job.head_sha === run.revision && started <= now &&
+    now + containmentReserveMs <= Math.min(Date.parse(windowEnd), started + stagingJobTimeoutMs),
+  "RECOVERY_WINDOW_UNAVAILABLE");
 }
 
 export function requireStagingReview(reviews, reviewer) {
@@ -761,15 +790,20 @@ async function exerciseEvidence(context, env, authority, verifyPublished = false
   return { attempt, confirmation, artifacts, deploymentStarted: deployStart !== undefined };
 }
 
-function observedParks(context, env, artifacts) {
+async function observedParks(context, env, artifacts) {
   const { run } = context;
-  const receipts = [[run.runId, optionalReceipt(context.receipt("park-confirmation"))]];
+  const receipts = [];
+  const currentPark = optionalReceipt(context.receipt("park-confirmation"));
+  if (currentPark !== undefined) {
+    requireNamedArtifact(await readRunArtifacts(run.runId, env.GH_TOKEN), run.runId, "park-confirmation");
+    receipts.push([run.runId, currentPark]);
+  }
   if (run.mode === "recover" && env.EXERCISE_PARK_CONFIRMATION_SHA256) {
     requireNamedArtifact(artifacts, env.EXERCISE_RUN_ID, "park-confirmation");
     receipts.push([env.EXERCISE_RUN_ID, readBoundReceipt(context.receipt("original-park/park-confirmation"),
       env.EXERCISE_PARK_CONFIRMATION_SHA256)]);
   }
-  return receipts.filter(([, receipt]) => receipt !== undefined).map(([runId, receipt]) => {
+  return receipts.map(([runId, receipt]) => {
     requireStaging(receipt?.schemaVersion === 1 && receipt.revision === run.revision && receipt.approval === run.approval &&
       receipt.runId === runId && receipt.operation === "park" && hashPattern.test(receipt.intent ?? ""), "PREDECESSOR_INVALID");
     return receipt;
@@ -936,13 +970,15 @@ async function stageOperation(context, command, operation, authority, env) {
       priorState = await inspect();
       requireStaging(eligible, "STATE_CHANGED");
       readAuthority(env, run.revision);
-      if (operation === "deploy" || run.mode === "baseline") {
-        requireStaging(Date.now() + 15 * 60_000 <= Date.parse(authority.windowEnd), "RECOVERY_WINDOW_UNAVAILABLE");
-        requireLiveMain(run.revision);
-      }
       return priorState;
     },
     async write() {
+      if (operation === "deploy" || run.mode === "baseline") {
+        const jobs = await githubJson(`actions/runs/${run.runId}/attempts/1/jobs?per_page=2`, env.GH_TOKEN);
+        requireLiveMain(run.revision);
+        readAuthority(env, run.revision);
+        requireForwardStagingBudget(run, authority.windowEnd, jobs);
+      }
       writeJson(context.receipt(`${operation}-started`), { runId: run.runId, intent: fingerprint(attempt) });
       if (operation === "metadata") {
         const { result } = await provider.createWorker();
@@ -1012,8 +1048,12 @@ export async function deploymentStagingCommand([command, operation, ...extra], e
     requireDispatchInputs(context, env);
     requireLiveMain(run.revision);
     await requireGithubRun(run.runId, run.mode, context, authority, env.GH_TOKEN, false);
-    const query = new URLSearchParams({ event: "workflow_dispatch", head_sha: run.revision, per_page: "20" });
-    requireUniqueStagingRun(run, await githubJson(`actions/workflows/${workflowPath.split("/").at(-1)}/runs?${query}`, env.GH_TOKEN));
+    const query = new URLSearchParams({ event: "workflow_dispatch", head_sha: run.revision,
+      created: `${authority.windowStart}..${authority.windowEnd}`, per_page: String(workflowRunsPerPage) });
+    await requireUniqueStagingRun(run, page => {
+      query.set("page", String(page));
+      return githubJson(`actions/workflows/${workflowPath.split("/").at(-1)}/runs?${query}`, env.GH_TOKEN);
+    });
     return;
   }
   if (command === "compose" && operation === undefined) {
@@ -1056,7 +1096,7 @@ export async function deploymentStagingCommand([command, operation, ...extra], e
   requireStaging(command === "closure" && idleQueues(state.queues) &&
     state.versionId === baseline.versionId, "CLOSURE_UNCONFIRMED");
   const { artifacts } = await exerciseEvidence(context, env, authority, true);
-  const rollout = requireClosureDeployment(baseline, state.deploymentId, observedParks(context, env, artifacts));
+  const rollout = requireClosureDeployment(baseline, state.deploymentId, await observedParks(context, env, artifacts));
   requireRetainedSettings(baseline.settings, state.settings);
   requireStaging(rollout === "verified-park" || state.settings.tags === baseline.settings.tags, "SETTINGS_UNCONFIRMED");
   await verifyStagingIngress(authority.origin, undefined, env);
