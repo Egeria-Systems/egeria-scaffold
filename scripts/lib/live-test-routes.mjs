@@ -17,6 +17,7 @@ const calendly = "booking-calendly-certification.yml";
 const web3forms = "web3forms-certification.yml";
 const queueExercise = "background-job-delivery-certification.yml";
 const topology = "background-job-delivery-topology.yml";
+const d1Baseline = "application-persistence-baseline.yml";
 const d1Exercise = "application-persistence-certification.yml";
 const combined = "deployment-cloudflare-certification.yml";
 const deployJob = "verify-and-deploy";
@@ -34,7 +35,7 @@ export const liveTestRoutes = new Map([
   [topology, queue, ["inspect-topology"], ["inspect"]],
   [queueExercise, queue, ["verify-and-exercise"], ["exercise"]],
   ["background-job-delivery-continuation.yml", queue, ["continue-and-close"], ["continue"]],
-  ["application-persistence-baseline.yml", d1, ["bootstrap", "readback"], ["bootstrap", "readback"]],
+  [d1Baseline, d1, ["bootstrap", "readback"], ["bootstrap", "readback"]],
   [d1Exercise, d1, [deployJob], ["exercise", "continue"]],
   [combined, deployment, ["staging"], ["baseline", "exercise", "recover"], true],
 ].map(([workflow, environment, jobs, cases, workflowMode = false]) => [workflow, { environment, jobs, cases, workflowMode }]));
@@ -47,7 +48,8 @@ const versionId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const analyticsExerciseInput = "analytics_exercise_run_id";
 const analyticsCleanupInput = "analytics_cleanup_run_id";
 const retainedBaselineInputs = ["retained_authority_sha256", "retained_worker_sha256", "retained_version_sha256"];
-const d1Inputs = ["authority_sha256", "scheduled_time_utc", "recovery_timestamp_utc",
+const authorityInputs = ["authority_sha256", "expected_revision"];
+const d1Inputs = [...authorityInputs, "scheduled_time_utc", "recovery_timestamp_utc",
   "recovery_bookmark_sha256", "recovery_reference_bookmark_sha256"];
 
 const namedArtifacts = (...names) => names.map(name => ({ name }));
@@ -91,9 +93,9 @@ const fixedD1 = [
 function pairedAnalytics(inputs) {
   const exercise = Number(inputs[analyticsExerciseInput]);
   const cleanup = Number(inputs[analyticsCleanupInput]);
-  if (!exercise || !cleanup || exercise >= cleanup) return undefined;
+  if (!exercise || !cleanup || exercise === cleanup) return undefined;
   return {
-    name: "analytics-closure",
+    name: "analytics-closure", cleanupAfterExercise: true,
     runs: [
       { workflow: analytics, id: exercise, sharedArtifacts: [analyticsWorker],
         selectSharedArtifact: selectObservabilityStagingArtifact },
@@ -110,7 +112,7 @@ function analyticsCase(mode, inputs, revision) {
   if (!reuse && !exercise) return [{ name: "analytics-resource-state" }];
   const original = reuse ?? exercise;
   return [
-    { name: reuse ? "analytics-retained" : "analytics-exercise", continueLease: mode === "cleanup",
+    { name: reuse ? "analytics-retained" : "analytics-exercise", leaseContinuity: mode === "cleanup" ? "allowed" : undefined,
       runs: [{ workflow: analytics, revision: original, strictAncestor: Boolean(reuse), conclusions: recorded,
         sharedArtifacts: [analyticsWorker, analyticsSite] }] },
     ...(cleanup ? [{ name: "observability-closure",
@@ -135,12 +137,12 @@ function observabilityCase(mode, inputs) {
   if (!exercise || anyAnalytics || baseline) return undefined;
   const original = { workflow: observability, id: Number(exercise), conclusions: recorded, artifacts: [observabilityIdentity] };
   if (mode === "cleanup") {
-    return !cleanup && !parked && !cleaned ? [{ name: "observability-exercise", runs: [original], continueLease: true }] : undefined;
+    return !cleanup && !parked && !cleaned ? [{ name: "observability-exercise", runs: [original], leaseContinuity: "allowed" }] : undefined;
   }
   const versionInput = mode === "baseline" ? "expected_parked_version" : "expected_cleaned_version";
-  if (!cleanup || Number(cleanup) <= Number(exercise) || !versionId.test(inputs[versionInput] ?? "") ||
+  if (!cleanup || cleanup === exercise || !versionId.test(inputs[versionInput] ?? "") ||
       (mode === "baseline" ? cleaned : parked)) return undefined;
-  return [{ name: "observability-recovery", continueLease: true, bind: [versionInput],
+  return [{ name: "observability-recovery", leaseContinuity: "allowed", cleanupAfterExercise: true, bind: [versionInput],
     runs: [original, { workflow: observability, id: Number(cleanup), conclusions: unsuccessful,
       artifacts: namedArtifacts("observability-staging-recovery-evidence") }] }];
 }
@@ -149,7 +151,7 @@ function calendlyCase(inputs) {
   const previous = Number(inputs.calendly_closed_run_id);
   if (previous && (previous !== calendlyRetry.id || inputs[analyticsExerciseInput] || inputs[analyticsCleanupInput])) return undefined;
   const closure = previous
-    ? { name: "calendly-closure", continueLease: true, runs: [calendlyRetry] }
+    ? { name: "calendly-closure", leaseContinuity: "allowed", runs: [calendlyRetry] }
     : pairedAnalytics(inputs);
   return closure && [closure, { name: "calendly-event" }];
 }
@@ -164,13 +166,9 @@ function d1Case(mode, inputs, times) {
       !(Number.isFinite(recovery) && new Date(recovery).toISOString() === inputs.recovery_timestamp_utc &&
         scheduled + 17 * minute <= times.endsAt && recovery < times.now &&
         scheduled + 17 * minute < recovery + 7 * 24 * 60 * minute)) return undefined;
-  try {
-    requireD1ScheduleWindow({ epoch: scheduled }, { now: times.now, startedAt: times.now, arming: false });
-  } catch {
-    return undefined;
-  }
   return [{ name: "d1-custody", bind: retained ? [...d1Inputs, "retained_migration_run_id"] : d1Inputs },
-    ...(retained ? [{ name: "d1-retained-migration", runs: fixedD1, continueLease: true }] : [])];
+    ...(retained ? [{ name: "d1-retained-migration", runs: fixedD1, leaseContinuity: "required",
+      custodyRunId: Number(retained) }] : [])];
 }
 
 function deploymentCase(mode, inputs, revision) {
@@ -184,8 +182,8 @@ function deploymentCase(mode, inputs, revision) {
   if (mode === "recover" ? !(exercise > baseline && inputs.exercise_attempt_sha256) : exercise || exerciseFields.length) {
     return undefined;
   }
-  const requirements = [{ name: "deployment-authority", bind: ["authority_sha256"] }];
-  if (baseline) requirements.push({ name: "deployment-baseline", bind: ["baseline_receipt_sha256"], continueLease: mode === "exercise",
+  const requirements = [{ name: "deployment-authority", bind: authorityInputs }];
+  if (baseline) requirements.push({ name: "deployment-baseline", bind: ["baseline_receipt_sha256"], leaseContinuity: mode === "exercise" ? "required" : undefined,
     runs: [{ workflow: combined, id: baseline, revision, title: deploymentTitle("baseline", inputs.authority_sha256),
       validateReview: requireStagingReview,
       artifacts: namedArtifacts("deployment-" + baseline + "-baseline-confirmation") }] });
@@ -194,7 +192,7 @@ function deploymentCase(mode, inputs, revision) {
     if (inputs.exercise_confirmation_sha256) names.push("deploy-confirmation");
     if (inputs.exercise_park_confirmation_sha256) names.push("park-confirmation");
     if (inputs.exercise_effects_sha256) names.push("effects");
-    requirements.push({ name: "deployment-recovery", bind: exerciseFields, continueLease: true,
+    requirements.push({ name: "deployment-recovery", bind: exerciseFields, leaseContinuity: "required",
       runs: [{ workflow: combined, id: exercise, revision, conclusions: recorded,
         title: deploymentTitle("exercise", inputs.authority_sha256), validateReview: requireStagingReview,
         artifacts: namedArtifacts(...names.map(name => "deployment-" + exercise + "-" + name)),
@@ -209,7 +207,7 @@ export function liveTestCase(workflow, mode, inputs, times) {
   switch (workflow) {
     case "compatibility-proof.yml":
       requirements = mode === "recover"
-        ? [{ name: "compatibility-recovery", continueLease: true, runs: [{ workflow, conclusions: recorded }] }]
+        ? [{ name: "compatibility-recovery", leaseContinuity: "allowed", runs: [{ workflow, conclusions: recorded }] }]
         : [{ name: "compatibility-baseline" }];
       break;
     case analytics:
@@ -238,7 +236,7 @@ export function liveTestCase(workflow, mode, inputs, times) {
       if (Boolean(worker) !== Boolean(version)) return undefined;
       requirements = [{ name: "queue-custody" }];
       if (worker) requirements.push({ name: "queue-published", bind: ["published_worker_sha256", "published_version_sha256"],
-        continueLease: true, runs: [{ workflow: queueExercise, conclusions: unsuccessful,
+        leaseContinuity: "required", runs: [{ workflow: queueExercise, conclusions: unsuccessful,
           artifacts: namedArtifacts("queue-staging-provider-evidence") }] });
       break;
     }
@@ -248,16 +246,17 @@ export function liveTestCase(workflow, mode, inputs, times) {
         return undefined;
       }
       requirements = [{ name: "queue-custody" }, mode === "continue"
-        ? { name: "queue-continuation", continueLease: true, bind: ["inspection_owner"], runs: [fixedQueue] }
+        ? { name: "queue-continuation", leaseContinuity: "required", bind: ["inspection_owner"], runs: [fixedQueue] }
         : { name: "queue-topology", bind: ["inspection_owner"], runs: [{ workflow: topology }] }];
       break;
-    case "application-persistence-baseline.yml":
+    case d1Baseline:
       if (mode === "bootstrap" ? retainedBaselineInputs.some(name => inputs[name]) : !retainedBaselineInputs.every(name => inputs[name])) {
         return undefined;
       }
-      return { job: mode, requirements: mode === "bootstrap"
-        ? [{ name: "d1-provisioning", bind: ["authority_sha256"] }]
-        : [{ name: "d1-retained-baseline", bind: ["authority_sha256", ...retainedBaselineInputs] }] };
+      requirements = mode === "bootstrap"
+        ? [{ name: "d1-provisioning", bind: authorityInputs }]
+        : [{ name: "d1-retained-baseline", bind: [...authorityInputs, ...retainedBaselineInputs] }];
+      break;
     case d1Exercise:
       requirements = d1Case(mode, inputs, times);
       break;
@@ -278,9 +277,9 @@ function deploymentTitle(mode, authority) {
 export function runHistories({ context, request, inputs }) {
   const { workflow, case: mode, revision } = context;
   const current = request.dispatch ? [{ id: request.dispatch.runId, revision }] : [];
-  if (workflow === d1Exercise) {
+  if (workflow === d1Baseline || workflow === d1Exercise) {
     const history = [{ workflow, query: { head_sha: revision }, expected: current }];
-    if (mode === "continue") history.push({ workflow,
+    if (workflow === d1Exercise && mode === "continue") history.push({ workflow,
       query: { branch: "main", created: ">=" + fixedD1[0].createdAt }, expected: [...fixedD1, ...current] });
     return history;
   }
@@ -297,8 +296,24 @@ export function runHistories({ context, request, inputs }) {
   return [];
 }
 
+export function approvalWindow({ context, inputs, now, endsAt }) {
+  if (context.environment === deployment && context.case !== "recover" && now + 15 * 60_000 > endsAt) {
+    return "too_late";
+  }
+  if (context.workflow !== d1Exercise || !inputs) return "open";
+  const epoch = Date.parse(inputs.scheduled_time_utc);
+  if (epoch - now < 20 * 60_000) return "too_late";
+  try {
+    // The soonest the protected job can start is after this review.
+    requireD1ScheduleWindow({ epoch }, { now, startedAt: now, arming: false });
+    return "open";
+  } catch {
+    return "early";
+  }
+}
+
 export function stagingConfigurationMatches(description, values, environment) {
-  const { context, now, startsAt, endsAt } = description;
+  const { context, startsAt, endsAt } = description;
   if (context.environment === queue) {
     const ids = [values.get("QUEUE_STAGING_PRIMARY_ID"), values.get("QUEUE_STAGING_DEAD_LETTER_ID")];
     return ids.every(value => typeof value === "string" && /^[0-9a-f]{32}$/u.test(value)) && ids[0] !== ids[1];
@@ -316,21 +331,34 @@ export function stagingConfigurationMatches(description, values, environment) {
       values.get("STAGING_DISPATCHER")?.toLowerCase() === description.stage.dispatcherLogin.toLowerCase() &&
       typeof reviewer === "string" && typeof configuredReviewer === "string" &&
       configuredReviewer.toLowerCase() === reviewer.toLowerCase() &&
-      values.get("STAGING_NATIVE_DEPLOYMENT_REVIEWED") === "true" &&
-      (context.case === "recover" || now + 15 * 60_000 <= endsAt);
+      values.get("STAGING_NATIVE_DEPLOYMENT_REVIEWED") === "true";
   }
-  if (context.environment === synthetic) {
+  if (context.environment === shared || context.environment === synthetic) {
+    const origin = values.get("DEPLOY_URL");
+    if (context.environment === shared) {
+      const target = URL.parse(origin ?? "");
+      const workersDev = /^test-deploy\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$/u;
+      if (target?.protocol === "https:" && target.port === "" && origin === target.origin &&
+          workersDev.test(target.hostname)) return true;
+    }
     try {
-      return !isAnalyticsWorkersDevHostname(requireAnalyticsStagingOrigin(values.get("DEPLOY_URL")).hostname);
+      return !isAnalyticsWorkersDevHostname(requireAnalyticsStagingOrigin(origin).hostname);
     } catch {
       return false;
     }
   }
   if (context.environment === integration) {
     try {
-      const usesAnalyticsOrigin = context.workflow === analytics && !description.inputs.observability_cleanup_run_id;
+      const usesAnalyticsOrigin = context.workflow === analytics && !description.inputs?.observability_cleanup_run_id;
       const check = usesAnalyticsOrigin ? requireAnalyticsStagingOrigin : requireObservabilityStagingOrigin;
-      check(values.get("DEPLOY_URL"));
+      const { hostname } = check(values.get("DEPLOY_URL"));
+      const validClarity = /^[a-z0-9]{8,32}$/u.test(values.get("MICROSOFT_CLARITY_PROJECT_ID") ?? "");
+      if (context.workflow === "clarity-certification.yml") return validClarity;
+      if (context.workflow === analytics && context.case === "exercise") {
+        return /^G-[A-Z0-9]{6,20}$/u.test(values.get("GOOGLE_ANALYTICS_MEASUREMENT_ID") ?? "") &&
+          /^[A-Za-z0-9_-]{16,128}$/u.test(values.get("GOOGLE_SEARCH_CONSOLE_VERIFICATION_TOKEN") ?? "") &&
+          (isAnalyticsWorkersDevHostname(hostname) || validClarity);
+      }
     } catch {
       return false;
     }
@@ -389,7 +417,7 @@ export const allowedStagingSlots = {
     variables: [],
   },
   [deployment]: {
-    secrets: ["STAGING_ACCOUNT_ID", "STAGING_ZONE_ID", "STAGING_ORIGIN", "STAGING_DATABASE_ID", "STAGING_PRIMARY_QUEUE_ID",
+    secrets: ["STAGING_ACCOUNT_ID", "STAGING_ORIGIN", "STAGING_DATABASE_ID", "STAGING_PRIMARY_QUEUE_ID",
       "STAGING_DEAD_LETTER_QUEUE_ID", "STAGING_CLOUDFLARE_READ_TOKEN", "STAGING_CLOUDFLARE_WRITE_TOKEN", ...access],
     variables: ["STAGING_WINDOW_START", "STAGING_WINDOW_END", "STAGING_FRESH_RESOURCES_SHA256", "STAGING_DISPATCHER",
       "STAGING_REVIEWER", "STAGING_NATIVE_DEPLOYMENT_REVIEWED"],

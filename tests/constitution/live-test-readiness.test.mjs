@@ -23,10 +23,12 @@ const actor = 120;
 const reviewer = 121;
 const workflowId = 300;
 const currentRunId = 1320;
-const d1HistoryPath = "actions/workflows/application-persistence-certification.yml/runs?event=workflow_dispatch&head_sha=" + revision + "&per_page=100";
+const revisionHistoryPath = workflow =>
+  "actions/workflows/" + workflow + "/runs?event=workflow_dispatch&head_sha=" + revision + "&per_page=100";
 const previousRunId = 47969037937;
 const expiry = new Date(Date.now() + 6 * 60 * 60_000).toISOString();
 const observed = new Date(Date.now() - 60_000).toISOString();
+const afterExercise = new Date(Date.parse(observed) + 1_000).toISOString();
 const startsAt = new Date(Date.now() - 5 * 60_000).toISOString().replace(/\.\d{3}Z$/u, "Z");
 const endsAt = new Date(Date.now() + 70 * 60_000).toISOString().replace(/\.\d{3}Z$/u, "Z");
 const activeStatuses = ["queued", "requested", "waiting", "in_progress", "pending"];
@@ -41,7 +43,7 @@ function run(id, workflow, overrides = {}) {
   return { id, path: ".github/workflows/" + workflow, workflow_id: workflowId, run_attempt: 1,
     actor: { id: actor, login: "initiator" }, event: "workflow_dispatch", head_branch: "main", head_sha: revision,
     repository: { full_name: repository }, head_repository: { full_name: repository },
-    created_at: observed, status: "completed", conclusion: "success", ...overrides };
+    created_at: observed, updated_at: overrides.created_at ?? observed, status: "completed", conclusion: "success", ...overrides };
 }
 
 function artifact(id, name, runId, head = priorRevision) {
@@ -142,13 +144,14 @@ async function fixture(t, workflow = diagnostic, runCase = "inspect", environmen
       artifact(16129525479, "web3forms-staging-closure", prior.id, fixedRevision),
     ])] });
   }
-  async function invoke() {
+  async function invoke({ now } = {}) {
     const files = [JSON.stringify(request), JSON.stringify(staging)];
     await Promise.all([writeFile(trace, ""), writeFile(snapshot, JSON.stringify(content)),
       writeFile(requestFile, files[0], { mode: 0o600 }), writeFile(stagingFile, files[1], { mode: 0o600 })]);
     let execution;
     try {
-      execution = await execute(process.execPath, [cli, "--request", requestFile, "--staging", stagingFile], {
+      const clock = now === undefined ? [] : ["--import", "data:text/javascript," + encodeURIComponent("Date.now = () => " + now)];
+      execution = await execute(process.execPath, [...clock, cli, "--request", requestFile, "--staging", stagingFile], {
         cwd: directory,
         env: { ...process.env, PATH: [bin, dirname(process.execPath), process.env.PATH].join(delimiter),
           READINESS_TEST_TRACE: trace, READINESS_TEST_GITHUB: snapshot },
@@ -200,6 +203,8 @@ function setPending(current, key, { status = "waiting", job = true, runAttempt =
   content["actions/runs?event=workflow_dispatch&status=" + status + "&per_page=100"] = {
     total_count: 1, workflow_runs: [active],
   };
+  const historyPath = revisionHistoryPath(request.workflow);
+  if (Object.hasOwn(content, historyPath)) content[historyPath] = { total_count: 1, workflow_runs: [active] };
   content["actions/runs/" + currentRunId + "/pending_deployments"] =
     status === "waiting" ? [{ environment: { id: matchingEnvironment ? metadata.id : 500, name: metadata.name },
       reviewers: metadata.protection_rules[0].reviewers }] : [];
@@ -309,6 +314,7 @@ const calendly = "booking-calendly-certification.yml";
 const observability = "observability-error-diagnostics-certification.yml";
 const queuedExercise = "background-job-delivery-certification.yml";
 const topology = "background-job-delivery-topology.yml";
+const d1Baseline = "application-persistence-baseline.yml";
 const d1Exercise = "application-persistence-certification.yml";
 const deploy = "deployment-cloudflare-certification.yml";
 const authority = "e".repeat(64);
@@ -316,7 +322,7 @@ const stageVersion = "f".repeat(64);
 const accessSlots = ["CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET"];
 const d1Slots = ["D1_STAGING_ACCOUNT_ID", "D1_STAGING_ORIGIN", "D1_WORKER_TOKEN", "D1_WORKER_READ_TOKEN",
   "D1_DATABASE_TOKEN", "D1_BASELINE_DEPLOYMENT_ID", "D1_BASELINE_VERSION_ID", "D1_STAGING_DATABASE_ID"];
-const deploySlots = ["STAGING_ACCOUNT_ID", "STAGING_ZONE_ID", "STAGING_ORIGIN", "STAGING_DATABASE_ID",
+const deploySlots = ["STAGING_ACCOUNT_ID", "STAGING_ORIGIN", "STAGING_DATABASE_ID",
   "STAGING_PRIMARY_QUEUE_ID", "STAGING_DEAD_LETTER_QUEUE_ID", "STAGING_CLOUDFLARE_READ_TOKEN",
   "STAGING_CLOUDFLARE_WRITE_TOKEN", ...accessSlots];
 
@@ -350,7 +356,9 @@ function addProof(current, name, files = [], inputs = []) {
   });
   current.stage.evidence[name] = proof({
     ...(records.length ? { runs: records } : {}),
-    inputDigests: Object.fromEntries(inputs.map(key => [key, hash(String(current.request.inputs[key]))])),
+    inputDigests: Object.fromEntries(inputs.map(key => [
+      key, hash(String(key === "expected_revision" ? current.request.inputs[key] ?? revision : current.request.inputs[key])),
+    ])),
   });
 }
 
@@ -364,7 +372,7 @@ function directReview(current) {
 const analyticsInputs = { analytics_exercise_run_id: "1200", analytics_cleanup_run_id: "1201" };
 const pairedAnalytics = [
   [1200, analytics, ["analytics-certification-worker-identity-" + priorRevision]],
-  [1201, analytics, ["analytics-certification-cleanup-receipt"]],
+  [1201, analytics, ["analytics-certification-cleanup-receipt"], { created_at: afterExercise }],
 ];
 const calendlyFixed = [47917238124, calendly, [
   { id: 16107973993, name: "booking-calendly-parked-worker-identity" },
@@ -397,7 +405,8 @@ const deploymentBaseline = [1202, deploy, ["deployment-1202-baseline-confirmatio
   display_title: "Cloudflare staging baseline " + authority }];
 const deploymentRecovery = { ...deploymentInputs, exercise_run_id: "1203", exercise_attempt_sha256: hash("attempt") };
 const obsOriginal = [1204, observability, ["observability-staging-worker-identity"], { conclusion: "failure" }];
-const obsCleanup = [1205, observability, ["observability-staging-recovery-evidence"], { conclusion: "failure" }];
+const obsCleanup = [1205, observability, ["observability-staging-recovery-evidence"],
+  { conclusion: "failure", created_at: afterExercise }];
 const obsRecoverInputs = { exercise_run_id: "1204", observability_cleanup_run_id: "1205" };
 const parkedVersion = "11111111-1111-1111-1111-111111111111";
 const queueInputs = { inspection_owner: "operator", job_retention_reviewed: true };
@@ -446,16 +455,16 @@ const admissions = [
   ], ["inspection_owner"]]]],
   ["background-job-delivery-continuation.yml", "continue", queue, queueInputs,
     [["queue-custody"], ["queue-continuation", [queueOriginal], ["inspection_owner"]]]],
-  ["application-persistence-baseline.yml", "bootstrap", d1, { authority_sha256: authority },
-    [["d1-provisioning", [], ["authority_sha256"]]]],
-  ["application-persistence-baseline.yml", "readback", d1, baselineInputs, [["d1-retained-baseline", [], Object.keys(baselineInputs)]]],
-  [d1Exercise, "exercise", d1, d1Inputs, [["d1-custody", [], Object.keys(d1Inputs)]]],
-  [d1Exercise, "continue", d1, retainedInputs, [["d1-custody", [], Object.keys(retainedInputs)],
+  [d1Baseline, "bootstrap", d1, { authority_sha256: authority },
+    [["d1-provisioning", [], ["authority_sha256", "expected_revision"]]]],
+  [d1Baseline, "readback", d1, baselineInputs, [["d1-retained-baseline", [], [...Object.keys(baselineInputs), "expected_revision"]]]],
+  [d1Exercise, "exercise", d1, d1Inputs, [["d1-custody", [], [...Object.keys(d1Inputs), "expected_revision"]]]],
+  [d1Exercise, "continue", d1, retainedInputs, [["d1-custody", [], [...Object.keys(retainedInputs), "expected_revision"]],
     ["d1-retained-migration", d1RetainedRuns]]],
-  [deploy, "baseline", deployment, { authority_sha256: authority }, [["deployment-authority", [], ["authority_sha256"]]]],
-  [deploy, "exercise", deployment, deploymentInputs, [["deployment-authority", [], ["authority_sha256"]],
+  [deploy, "baseline", deployment, { authority_sha256: authority }, [["deployment-authority", [], ["authority_sha256", "expected_revision"]]]],
+  [deploy, "exercise", deployment, deploymentInputs, [["deployment-authority", [], ["authority_sha256", "expected_revision"]],
     ["deployment-baseline", [deploymentBaseline], ["baseline_receipt_sha256"]]]],
-  [deploy, "recover", deployment, deploymentRecovery, [["deployment-authority", [], ["authority_sha256"]],
+  [deploy, "recover", deployment, deploymentRecovery, [["deployment-authority", [], ["authority_sha256", "expected_revision"]],
     ["deployment-baseline", [deploymentBaseline], ["baseline_receipt_sha256"]],
     ["deployment-recovery", [[1203, deploy, ["deployment-1203-deploy-intent"], { head_sha: revision, conclusion: "failure",
       display_title: "Cloudflare staging exercise " + authority }]],
@@ -474,8 +483,8 @@ async function admittedCase(t, row) {
   } else if (lane === integration && workflow !== diagnostic) {
     configureSlots(current, ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_DEPLOY_API_TOKEN", "CLOUDFLARE_WEB_ANALYTICS_API_TOKEN",
       "CALENDLY_TEST_URL", "BETTER_STACK_INGESTING_HOST", "BETTER_STACK_SOURCE_TOKEN", ...accessSlots],
-    { DEPLOY_URL: privateOrigin, GOOGLE_ANALYTICS_MEASUREMENT_ID: "G-fixture",
-      GOOGLE_SEARCH_CONSOLE_VERIFICATION_TOKEN: "site-fixture", MICROSOFT_CLARITY_PROJECT_ID: "project-fixture" });
+    { DEPLOY_URL: privateOrigin, GOOGLE_ANALYTICS_MEASUREMENT_ID: "G-DEMOAB1",
+      GOOGLE_SEARCH_CONSOLE_VERIFICATION_TOKEN: "staging_fixture_123", MICROSOFT_CLARITY_PROJECT_ID: "project1234" });
   } else if (lane === synthetic) {
     configureSlots(current, ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", ...accessSlots],
       { DEPLOY_URL: "https://synthetic-demo.example" });
@@ -491,12 +500,17 @@ async function admittedCase(t, row) {
       STAGING_NATIVE_DEPLOYMENT_REVIEWED: "true" });
   }
   for (const [name, runs, bind] of prerequisite) addProof(current, name, runs, bind);
+  if (mode === "continue" || (workflow === deploy && mode !== "baseline") ||
+      (workflow === topology && inputs.published_worker_sha256)) {
+    const runId = Number(inputs.exercise_run_id ?? inputs.baseline_run_id ?? inputs.retained_migration_run_id ?? queueOriginal[0]);
+    Object.assign(current.stage.lease, { state: "held", scopeSha256: scope, runId });
+  }
   const history = (name, filter, rows) => {
     const params = new URLSearchParams({ event: "workflow_dispatch", ...filter, per_page: "100" });
     current.content["actions/workflows/" + name + "/runs?" + params] = { total_count: rows.length, workflow_runs: rows };
   };
+  if ([d1Baseline, d1Exercise].includes(workflow)) history(workflow, { head_sha: revision }, []);
   if (workflow === d1Exercise) {
-    history(workflow, { head_sha: revision }, []);
     if (mode === "continue") history(workflow, { branch: "main", created: ">=2026-12-09T21:18:35Z" },
       [current.content["actions/runs/48407624954"], current.content["actions/runs/48427501816"]]);
   }
@@ -531,7 +545,7 @@ test("the real workflow inventory and all supported dispatch cases reach their o
       assert.equal(result.status, lane === shared ? "ready_for_dispatch_approval" : "ready_to_queue", JSON.stringify(result));
       assert.equal(result.environment, lane);
       if (file === "application-persistence-baseline.yml") assert.equal(result.job, mode);
-      assert.doesNotMatch(JSON.stringify(result), /eaeadadabbbbccccddddeeeeaaaabbbb|initiator|G-fixture/u);
+      assert.doesNotMatch(JSON.stringify(result), /eaeadadabbbbccccddddeeeeaaaabbbb|initiator|G-DEMOAB1|staging_fixture_123|project1234/u);
     });
   }
 });
@@ -542,12 +556,98 @@ test("the recorded compatibility posture is required for direct approval", async
   assert.ok((await current.invoke()).result.blockers.includes("protection_mismatch"));
 });
 
+test("synthetic and combined Deployment admit only an explicitly governed same-operator limitation", async t => {
+  for (const lane of [synthetic, deployment]) {
+    await t.test(lane, async child => {
+      const current = await admittedCase(child, admissions.find(row => row[2] === lane));
+      const { protection } = current.stage;
+      protection.reviewerId = actor;
+      protection.reviewerIds = [actor];
+      current.metadata.protection_rules[0].reviewers[0].reviewer = { id: actor, login: "initiator" };
+      if (lane === deployment) {
+        const reviewerSlot = current.variables.find(entry => entry.name === "STAGING_REVIEWER");
+        reviewerSlot.value = "initiator";
+        current.stage.variables[reviewerSlot.name] = hash(reviewerSlot.value);
+      }
+      assert.deepEqual((await current.invoke()).result.blockers, ["protection_mismatch"]);
+      protection.sameOperatorDecision = "owner-verified single-operator limitation";
+      assert.equal((await current.invoke()).result.status, "ready_to_queue");
+    });
+  }
+});
+
 test("the D1 readback needs all retained inputs and the selected job's read token only", async t => {
   const current = await admittedCase(t, admissions.find(row => row[1] === "readback"));
   configureSlots(current, ["D1_STAGING_ACCOUNT_ID", "D1_STAGING_ORIGIN", "D1_WORKER_READ_TOKEN"], {});
   assert.equal((await current.invoke()).result.status, "ready_to_queue");
   delete current.request.inputs.retained_version_sha256;
   assert.ok((await current.invoke()).result.blockers.includes("case_inputs_invalid"));
+});
+
+test("D1 baseline refuses a completed dispatch of either mode on the same revision", async t => {
+  for (const mode of ["bootstrap", "readback"]) {
+    await t.test(mode, async child => {
+      const current = await admittedCase(child, admissions.find(([workflow, testCase]) =>
+        workflow === d1Baseline && testCase === mode));
+      current.content[revisionHistoryPath(d1Baseline)] = {
+        total_count: 1, workflow_runs: [run(1305, d1Baseline)],
+      };
+      const { result } = await current.invoke();
+      assert.deepEqual(result.blockers, ["dispatch_history_unverified"]);
+    });
+  }
+});
+
+test("D1 and combined Deployment require authority evidence for current main even under a standing dispatch grant", async t => {
+  const authorityProofs = [
+    [d1Baseline, "bootstrap", "d1-provisioning"],
+    [d1Baseline, "readback", "d1-retained-baseline"],
+    [d1Exercise, "exercise", "d1-custody"],
+    [deploy, "baseline", "deployment-authority"],
+  ];
+  for (const [workflow, mode, evidence] of authorityProofs) {
+    await t.test(workflow + " " + mode, async child => {
+      const current = await admittedCase(child, admissions.find(row => row[0] === workflow && row[1] === mode));
+      current.stage.inputs = { [workflow]: { [mode]: current.request.inputs } };
+      current.request.inputs = {};
+      const { inputDigests } = current.stage.evidence[evidence];
+      inputDigests.expected_revision = hash(priorRevision);
+      const { result } = await current.invoke();
+      assert.deepEqual(result.blockers, ["prerequisite_unverified"]);
+      assert.deepEqual(result.missingPrerequisites, [evidence]);
+      inputDigests.expected_revision = hash(revision);
+      assert.equal((await current.invoke()).result.status, "ready_to_queue");
+    });
+  }
+});
+
+test("retained provider state requires the original held custody before queueing a continuation", async t => {
+  const continuations = [
+    ["background-job-delivery-continuation.yml", "continue", queueOriginal[0]],
+    [topology, "inspect", queueOriginal[0]],
+    [d1Exercise, "continue", d1RetainedRuns[0][0]],
+    [deploy, "exercise", deploymentBaseline[0]],
+    [deploy, "recover", Number(deploymentRecovery.exercise_run_id)],
+  ];
+  for (const [workflow, mode, predecessor] of continuations) {
+    await t.test(workflow + " " + mode, async child => {
+      const current = await admittedCase(child, admissions.find(row => row[0] === workflow && row[1] === mode &&
+        (workflow !== topology || row[3].published_worker_sha256)));
+      const { lease } = current.stage;
+      lease.state = "available";
+      delete lease.runId;
+      const { result } = await current.invoke();
+      assert.deepEqual(result.blockers, ["lease_unverified"]);
+      Object.assign(lease, { state: "held", scopeSha256: scope });
+      assert.deepEqual((await current.invoke()).result.blockers, ["lease_unverified"]);
+      if (workflow === d1Exercise) {
+        lease.runId = d1RetainedRuns[1][0];
+        assert.deepEqual((await current.invoke()).result.blockers, ["lease_unverified"]);
+      }
+      lease.runId = predecessor;
+      assert.equal((await current.invoke()).result.status, "ready_to_queue");
+    });
+  }
 });
 
 test("a retained Queue continuation may use its exact held custody while an unrelated claim blocks", async t => {
@@ -622,7 +722,7 @@ test("matrix qualification resolves every actual job label before native review"
   assert.equal(result.status, "awaiting_environment_review", JSON.stringify(result));
   assert.match(result.reviewKey, /^[a-f0-9]{64}$/u);
   jobs[1].conclusion = "failure";
-  assert.ok((await current.invoke()).result.blockers.includes("pending_review_unverified"));
+  assert.deepEqual((await current.invoke()).result.blockers, ["qualification_failed"]);
 });
 
 test("D1 bootstrap and readback share an environment but require the selected job", async t => {
@@ -654,9 +754,9 @@ test("preparation grant cannot be transferred to changed inputs, source, or an e
 test("D1 cannot consume the one-shot revision twice or admit another configured reviewer", async t => {
   const current = await admittedCase(t, admissions.find(row => row[0] === d1Exercise && row[1] === "exercise"));
   const past = run(1305, d1Exercise);
-  current.content[d1HistoryPath] = { total_count: 1, workflow_runs: [past] };
+  current.content[revisionHistoryPath(d1Exercise)] = { total_count: 1, workflow_runs: [past] };
   assert.ok((await current.invoke()).result.blockers.includes("dispatch_history_unverified"));
-  current.content[d1HistoryPath] = { total_count: 0, workflow_runs: [] };
+  current.content[revisionHistoryPath(d1Exercise)] = { total_count: 0, workflow_runs: [] };
   current.stage.protection.reviewerIds.push(920);
   current.metadata.protection_rules[0].reviewers.push({ type: "User", reviewer: { id: 920 } });
   assert.ok((await current.invoke()).result.blockers.includes("protection_mismatch"));
@@ -715,6 +815,14 @@ test("exactly verified config bytes still need supported origins and input synta
   assert.ok((await syntheticRun.invoke()).result.blockers.includes("case_inputs_invalid"));
 });
 
+test("combined staging refuses the retired custom-zone slot", async t => {
+  const current = await admittedCase(t, admissions.find(([workflow, mode]) => workflow === deploy && mode === "baseline"));
+  configureSlots(current, [...deploySlots, "STAGING_ZONE_ID"], Object.fromEntries(
+    current.variables.map(({ name, value }) => [name, value])));
+  const { result } = await current.invoke();
+  assert.deepEqual(result.blockers, ["slot_inventory_unexpected"]);
+});
+
 test("combined forward runs refuse fractional dates and too little containment time", async t => {
   const current = await admittedCase(t, admissions.find(row => row[0] === deploy && row[1] === "baseline"));
   const end = current.variables.find(item => item.name === "STAGING_WINDOW_END");
@@ -728,7 +836,7 @@ test("combined forward runs refuse fractional dates and too little containment t
   const params = new URLSearchParams({ event: "workflow_dispatch", head_sha: revision,
     created: startsAt + ".." + shortened, per_page: "100" });
   current.content["actions/workflows/" + deploy + "/runs?" + params] = { total_count: 0, workflow_runs: [] };
-  assert.ok((await current.invoke()).result.blockers.includes("staging_configuration_mismatch"));
+  assert.deepEqual((await current.invoke()).result.blockers, ["approval_window_unavailable"]);
 });
 
 test("missing run-specific inputs and lane evidence identify every known prerequisite before a prompt", async t => {
@@ -802,4 +910,169 @@ test("an expired setup record reports independent lease, slot, prerequisite and 
   assert.deepEqual(result.missingCredentials, ["CLOUDFLARE_DEPLOY_API_TOKEN"]);
   assert.deepEqual(result.missingPrerequisites, ["web3forms-closure"]);
   assert.equal(result.approvalKey, undefined);
+});
+
+test("D1 qualifies early and becomes reviewable inside the protected schedule window", async t => {
+  for (const [minutesAhead, expectedStatus] of [[75, "preparing"], [45, "awaiting_environment_review"]]) {
+    const current = await admittedCase(t, admissions.find(row => row[0] === d1Exercise && row[1] === "exercise"));
+    current.request.scope.endsAt = new Date(Date.now() + 120 * 60_000).toISOString();
+    const scheduled = new Date(Math.floor(Date.now() / 60_000 + minutesAhead) * 60_000).toISOString();
+    current.request.inputs.scheduled_time_utc = scheduled;
+    current.stage.dispatchGrants[0].inputDigests.scheduled_time_utc = hash(scheduled);
+    addProof(current, "d1-custody", [], [...Object.keys(d1Inputs), "expected_revision"]);
+    const { result: ready } = await current.invoke();
+    assert.equal(ready.status, "ready_to_queue", JSON.stringify(ready));
+    setPending(current, ready.approvalKey);
+    current.content["actions/runs/" + currentRunId + "/jobs?filter=latest&per_page=100"] = {
+      total_count: 2, jobs: [
+        { name: "qualify", status: "completed", conclusion: "success", run_attempt: 1 },
+        { name: "verify-and-deploy", status: "queued", conclusion: null, run_attempt: 1 },
+      ],
+    };
+    const { result } = await current.invoke();
+    assert.equal(result.status, expectedStatus, JSON.stringify(result));
+    assert.equal(Boolean(result.reviewKey), expectedStatus === "awaiting_environment_review");
+  }
+});
+
+test("an incomplete request reports independent staging blockers in the same response", async t => {
+  const current = await admittedCase(t, admissions.find(([workflow, mode]) => workflow === deploy && mode === "baseline"));
+  delete current.request.inputs.authority_sha256;
+  current.content[current.envPath] = { _http: 404 };
+  current.stage.setup.validUntil = observed;
+  current.stage.lease.validUntil = observed;
+  current.stage.dispatchGrants = [];
+  const { result } = await current.invoke();
+  assert.deepEqual(result.missingInputs, ["authority_sha256"]);
+  assert.deepEqual([...result.blockers].sort(), ["environment_missing", "inputs_invalid", "lease_unverified",
+    "preparatory_dispatch_unverified", "staging_record_unverified"]);
+  assert.equal(result.approvalKey, undefined);
+});
+
+test("compatibility refuses a nonpublic or non-root staging origin before direct approval", async t => {
+  const current = await admittedCase(t, admissions[0]);
+  for (const origin of ["http://test-deploy.demo.workers.dev", "https://test-deploy.demo.workers.dev/elsewhere",
+    "https://127.0.0.1", privateOrigin]) {
+    current.variables[0].value = origin;
+    current.stage.variables.DEPLOY_URL = hash(origin);
+    assert.deepEqual((await current.invoke()).result.blockers, ["staging_configuration_mismatch"]);
+  }
+});
+
+test("Clarity and Analytics refuse build settings rejected by their protected jobs", async t => {
+  const configurations = [
+    ["clarity-certification.yml", "MICROSOFT_CLARITY_PROJECT_ID", "project-fixture"],
+    [analytics, "GOOGLE_ANALYTICS_MEASUREMENT_ID", "G-fixture"],
+    [analytics, "GOOGLE_SEARCH_CONSOLE_VERIFICATION_TOKEN", "site-fixture"],
+  ];
+  for (const [workflow, variable, value, origin] of [
+    ...configurations, [analytics, "MICROSOFT_CLARITY_PROJECT_ID", "project-fixture", "https://staging-demo.example"],
+  ]) {
+    await t.test(workflow + " " + variable, async child => {
+      const current = await admittedCase(child, admissions.find(row => row[0] === workflow && row[1] === "exercise"));
+      if (origin) {
+        current.variables.find(entry => entry.name === "DEPLOY_URL").value = origin;
+        current.stage.variables.DEPLOY_URL = hash(origin);
+      }
+      const slot = current.variables.find(entry => entry.name === variable);
+      slot.value = value;
+      current.stage.variables[variable] = hash(value);
+      assert.deepEqual((await current.invoke()).result.blockers, ["staging_configuration_mismatch"]);
+    });
+  }
+});
+
+test("cleanup evidence must come from a dispatch after the original exercise completed", async t => {
+  for (const [workflow, mode, exerciseId, cleanupId] of [
+    [calendly, "exercise", 1200, 1201],
+    [observability, "reconcile", 1204, 1205],
+  ]) {
+    await t.test(workflow + " " + mode, async child => {
+      const current = await admittedCase(child, admissions.find(row => row[0] === workflow && row[1] === mode));
+      current.content["actions/runs/" + exerciseId].updated_at = observed;
+      current.content["actions/runs/" + cleanupId].created_at = observed;
+      const { result } = await current.invoke();
+      assert.deepEqual(result.blockers, ["prerequisite_unverified"]);
+    });
+  }
+});
+
+test("a failed matrix qualification reports the bound run even while another job is active", async t => {
+  const current = await admittedCase(t, admissions.find(row => row[0] === "clarity-certification.yml"));
+  const { result: ready } = await current.invoke();
+  setPending(current, ready.approvalKey, { status: "in_progress", job: false });
+  const jobs = [
+    { name: "Compiled CLI (contracts)", status: "completed", conclusion: "failure", run_attempt: 1 },
+    { name: "Compiled CLI (analytics)", status: "in_progress", conclusion: null, run_attempt: 1 },
+  ];
+  const inventory = { total_count: jobs.length, jobs };
+  current.content["actions/runs/" + currentRunId + "/jobs?filter=latest&per_page=100"] = inventory;
+  const { result } = await current.invoke();
+  assert.deepEqual(result.blockers, ["qualification_failed"]);
+  assert.equal(result.runUrl, "https://github.com/" + repository + "/actions/runs/" + currentRunId);
+  assert.equal(result.reviewUrl, undefined);
+  jobs[0].conclusion = "success";
+  jobs.push({ name: "verify-and-deploy", status: "completed", conclusion: "skipped", run_attempt: 1 });
+  inventory.total_count = jobs.length;
+  const { result: skipped } = await current.invoke();
+  assert.deepEqual(skipped.blockers, ["protected_job_skipped"]);
+  assert.equal(skipped.runUrl, result.runUrl);
+});
+
+test("a bound D1 run stays verifiable when its window for new approval has passed", async t => {
+  const current = await admittedCase(t, admissions.find(row => row[0] === d1Exercise && row[1] === "exercise"));
+  const { result: ready } = await current.invoke();
+  assert.equal(ready.status, "ready_to_queue");
+  const scheduledAt = Date.parse(current.request.inputs.scheduled_time_utc);
+  setPending(current, ready.approvalKey);
+  current.content["actions/runs/" + currentRunId + "/jobs?filter=latest&per_page=100"] = {
+    total_count: 2, jobs: [
+      { name: "qualify", status: "completed", conclusion: "success", run_attempt: 1 },
+      { name: "verify-and-deploy", status: "queued", conclusion: null, run_attempt: 1 },
+    ],
+  };
+  const late = await current.invoke({ now: scheduledAt - 10 * 60_000 });
+  assert.deepEqual(late.result.blockers, ["approval_window_unavailable"]);
+  assert.equal(late.result.reviewUrl, undefined);
+  const runUrl = "https://github.com/" + repository + "/actions/runs/" + currentRunId;
+  assert.equal(late.result.runUrl, runUrl);
+  const run = current.content["actions/runs/" + currentRunId];
+  Object.assign(run, { status: "completed", conclusion: "success" });
+  const completion = await current.invoke({ now: scheduledAt + 3 * 60_000 });
+  assert.deepEqual(completion.result.blockers, ["dispatch_completed"]);
+  assert.equal(completion.result.runUrl, runUrl);
+  const fresh = await admittedCase(t, admissions.find(row => row[0] === d1Exercise && row[1] === "exercise"));
+  assert.deepEqual((await fresh.invoke({ now: scheduledAt })).result.blockers, ["approval_window_unavailable"]);
+});
+
+test("combined Deployment retains a completed run link when the containment reserve closes", async t => {
+  const current = await admittedCase(t, admissions.find(row => row[0] === deploy && row[1] === "baseline"));
+  const { result: ready } = await current.invoke();
+  assert.equal(ready.status, "ready_to_queue");
+  setPending(current, ready.approvalKey);
+  const boundRun = current.content["actions/runs/" + currentRunId];
+  Object.assign(boundRun, { status: "completed", conclusion: "success", display_title: "Cloudflare staging baseline " + authority });
+  const query = new URLSearchParams({ event: "workflow_dispatch", head_sha: revision,
+    created: startsAt + ".." + endsAt, per_page: "100" });
+  current.content["actions/workflows/" + deploy + "/runs?" + query] = { total_count: 1, workflow_runs: [boundRun] };
+  const { result } = await current.invoke({ now: Date.parse(endsAt) - 60_000 });
+  assert.deepEqual(result.blockers, ["dispatch_completed"]);
+  assert.equal(result.runUrl, "https://github.com/" + repository + "/actions/runs/" + currentRunId);
+});
+
+test("combined Deployment refuses an unapproved or rerun predecessor", async t => {
+  const current = await admittedCase(t, admissions.find(row => row[0] === deploy && row[1] === "exercise"));
+  assert.equal((await current.invoke()).result.status, "ready_to_queue");
+  const baselinePath = "actions/runs/" + deploymentBaseline[0];
+  const approvalsPath = baselinePath + "/approvals";
+  const originalApprovals = current.content[approvalsPath];
+  current.content[approvalsPath] = [];
+  const unapproved = await current.invoke();
+  assert.deepEqual(unapproved.result.blockers, ["prerequisite_unverified"]);
+  assert.equal(unapproved.result.approvalKey, undefined);
+  current.content[approvalsPath] = originalApprovals;
+  current.content[baselinePath].run_attempt = 2;
+  const rerun = await current.invoke();
+  assert.deepEqual(rerun.result.blockers, ["prerequisite_unverified"]);
+  assert.equal(rerun.result.approvalKey, undefined);
 });

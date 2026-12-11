@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { allowedStagingSlots, liveTestCase, liveTestRoutes, requiredHostedSlots, stagingConfigurationMatches } from "./live-test-routes.mjs";
+import { allowedStagingSlots, approvalWindow, liveTestCase, liveTestRoutes, requiredHostedSlots, stagingConfigurationMatches } from "./live-test-routes.mjs";
 
 export const repository = "Egeria-Systems/egeria-scaffold";
 
@@ -137,25 +137,24 @@ export function describeRequest(request, staging, { definition, workflowSha256 }
     supplied.mode = request.case;
   }
   const inputs = normalInputs(definitions, supplied, revision);
-  if (!inputs) {
-    const missingInputs = Object.entries(definitions ?? {}).filter(([name, input]) =>
-      /^[a-z][a-z0-9_]*$/u.test(name) && name !== "expected_revision" && input?.required &&
-      (supplied[name] === "" || (supplied[name] === undefined && input.default === undefined))).map(([name]) => name);
-    return blocked(["inputs_invalid"], context, missingInputs.length ? { missingInputs } : {});
-  }
-  if (inputs.expected_revision !== revision) return blocked(["revision_changed"], context);
-  const selection = liveTestCase(request.workflow, request.case, inputs, { now, endsAt, revision });
-  if (!selection) return blocked(["case_inputs_invalid"], context);
-  const job = selection.job ?? workflow.jobs[0];
+  const missingInputs = inputs ? [] : Object.entries(definitions ?? {}).filter(([name, input]) =>
+    /^[a-z][a-z0-9_]*$/u.test(name) && name !== "expected_revision" && input?.required &&
+    (supplied[name] === "" || (supplied[name] === undefined && input.default === undefined))).map(([name]) => name);
+  if (inputs && inputs.expected_revision !== revision) return blocked(["revision_changed"], context);
+  const selection = inputs && liveTestCase(request.workflow, request.case, inputs, { now, endsAt, revision });
+  const job = workflow.jobs.length === 1 ? workflow.jobs[0] : request.case;
+  if (!workflow.jobs.includes(job)) return blocked(["workflow_contract_changed"], context);
   const needs = qualificationJobs(definition.jobs, definition.jobs[job]);
   const jobName = definition.jobs[job].name ?? job;
   if (!needs || typeof jobName !== "string" || jobName.includes("$" + "{{")) {
     return blocked(["workflow_contract_changed"], context);
   }
   return {
-    context: { ...context, case: request.case, job }, inputs, startsAt, endsAt, now, jobName, needs,
+    context: { ...context, case: request.case, job }, startsAt, endsAt, now, jobName, needs,
+    inputs: selection ? inputs : undefined, requirements: selection?.requirements ?? [],
+    inputBlocker: inputs ? (selection ? undefined : "case_inputs_invalid") : "inputs_invalid", missingInputs,
     alternativeJobs: workflow.jobs.filter(name => name !== job).map(name => definition.jobs[name].name ?? name),
-    references: slotReferences(definition, definition.jobs[job]), ...selection, request, stage,
+    references: slotReferences(definition, definition.jobs[job]), request, stage,
   };
 }
 
@@ -205,7 +204,8 @@ function admitsProtection(stage, environment, branches, lane) {
   if (accepted.preventSelfReview) return accepted.reviewerId !== stage.dispatcherId;
   if (!ids.includes(stage.dispatcherId)) return source(accepted.selfReviewDisposition);
   return accepted.reviewerId === stage.dispatcherId &&
-    ["test-deploy", "integration-test-deploy", "stateful-validation"].includes(lane) && source(accepted.sameOperatorDecision);
+    ["test-deploy", "integration-test-deploy", "stateful-validation", "synthetic-client-staging",
+      "deployment-certification-staging"].includes(lane) && source(accepted.sameOperatorDecision);
 }
 
 function credentialStatus(description, hosted, blockers) {
@@ -287,13 +287,17 @@ function permittedLease(description) {
       positiveId(lease.runId) && lease.runId === lease.dispatch?.runId &&
       lease.dispatch?.runId === request.dispatch?.runId && lease.dispatch?.approvalKey === request.dispatch?.approvalKey;
   }
-  if (lease.state === "available") return true;
+  const required = requirements.filter(requirement => requirement.leaseContinuity === "required");
+  if (lease.state === "available") return required.length === 0;
   if (lease.state !== "held" || lease.scopeSha256 !== request.scope.sha256) return false;
-  if (lease.runId === undefined) return true;
+  if (lease.runId === undefined) return required.length === 0;
   if (!positiveId(lease.runId)) return false;
-  return requirements.some(requirement => {
+  if (!description.inputs) return true;
+  const eligible = required.length > 0 ? required : requirements.filter(requirement => requirement.leaseContinuity);
+  return eligible.some(requirement => {
+    if (requirement.custodyRunId !== undefined && requirement.custodyRunId !== lease.runId) return false;
     const runs = proofFor(description, requirement.name)?.runs;
-    return requirement.continueLease && Array.isArray(runs) && runs.some(item => item?.id === lease.runId);
+    return Array.isArray(runs) && runs.some(item => item?.id === lease.runId);
   });
 }
 
@@ -392,6 +396,11 @@ function verifyPredecessor(expected, refs, description, host, reviewerLogin) {
   return matchingArtifacts(expected, refs, item, endsAt, refs.revision);
 }
 
+function cleanupFollowsExercise([exercise, cleanup], predecessors) {
+  return stamp(predecessors.get(cleanup.id)?.run?.created_at) >
+    stamp(predecessors.get(exercise.id)?.run?.updated_at);
+}
+
 function checkEvidence(description, predecessors, blockers, reviewerLogin) {
   const { stage, now, endsAt, requirements } = description;
   const missingPrerequisites = [];
@@ -402,7 +411,8 @@ function checkEvidence(description, predecessors, blockers, reviewerLogin) {
     if (!validProof(entry, stage, now, endsAt) ||
         bind.some(name => entry.inputDigests?.[name] !== fingerprint(String(description.inputs[name]))) ||
         (runs.length > 0 && (!Array.isArray(entry.runs) || entry.runs.length !== runs.length ||
-          runs.some((expected, index) => !verifyPredecessor(expected, entry.runs[index], description, predecessors, reviewerLogin))))) {
+          runs.some((expected, index) => !verifyPredecessor(expected, entry.runs[index], description, predecessors, reviewerLogin)) ||
+          (requirement.cleanupAfterExercise && !cleanupFollowsExercise(entry.runs, predecessors))))) {
       missingPrerequisites.push(requirement.name);
     } else {
       binding.push([requirement.name, entry.sha256, entry.runs ?? []]);
@@ -412,7 +422,7 @@ function checkEvidence(description, predecessors, blockers, reviewerLogin) {
   return { missingPrerequisites, binding };
 }
 
-function checkExistingDispatch(description, hosted, approvalKey) {
+function checkExistingDispatch(description, hosted, approvalKey, window) {
   const { request, startsAt, endsAt, stage, context, jobName, needs, alternativeJobs } = description;
   const id = request.dispatch.runId;
   const run = hosted.dispatch;
@@ -422,17 +432,24 @@ function checkExistingDispatch(description, hosted, approvalKey) {
         (run.actor?.login?.toLowerCase() !== stage.dispatcherLogin?.toLowerCase() ||
           !hosted.histories.some(({ rule }) => rule.title && run.display_title === rule.title))) ||
       !(stamp(run.created_at) >= startsAt && stamp(run.created_at) < endsAt)) return "dispatch_binding_unverified";
-  if (run.status === "completed") return "dispatch_completed";
   const jobs = completeInventory(hosted.jobs, "jobs");
+  const selected = jobs?.filter(job => job?.name === jobName) ?? [];
+  if (jobs?.some(job => needs.includes(job?.name) && job.run_attempt === 1 && job.status === "completed" &&
+      typeof job.conclusion === "string" && job.conclusion !== "success")) return "qualification_failed";
+  if (selected.some(job => job.run_attempt === 1 && job.status === "completed" && job.conclusion === "skipped")) {
+    return "protected_job_skipped";
+  }
+  if (run.status === "completed") return "dispatch_completed";
   if (!jobs) return "pending_review_unverified";
-  if (jobs.some(job => job?.name === jobName && job.run_attempt === 1 &&
-      ["in_progress", "completed"].includes(job.status))) return "dispatch_already_started";
+  if (selected.some(job => job.run_attempt === 1 && ["in_progress", "completed"].includes(job.status))) {
+    return "dispatch_already_started";
+  }
+  if (window === "too_late") return "approval_window_unavailable";
   if (["queued", "requested", "pending", "in_progress"].includes(run.status) && hosted.pending?.length === 0) {
     return "preparing";
   }
   const pending = hosted.pending?.[0];
   const pendingReviewers = reviewIds(pending?.reviewers);
-  const selected = jobs.filter(job => job?.name === jobName);
   const holding = job => job?.run_attempt === 1 && ["waiting", "queued", "pending"].includes(job.status);
   if (run.status !== "waiting" || hosted.pending?.length !== 1 ||
       pending?.environment?.id !== hosted.environment.id || pending?.environment?.name !== context.environment ||
@@ -441,7 +458,7 @@ function checkExistingDispatch(description, hosted, approvalKey) {
         job.status === "completed" && job.conclusion === "success")) ||
       selected.length !== 1 || !holding(selected[0]) ||
       jobs.some(job => alternativeJobs.includes(job?.name) && holding(job))) return "pending_review_unverified";
-  return "awaiting_environment_review";
+  return window === "open" ? "awaiting_environment_review" : "preparing";
 }
 
 function validHistory({ rule, inventory }, context) {
@@ -453,8 +470,9 @@ function validHistory({ rule, inventory }, context) {
 }
 
 export function evaluateReadiness(description, hosted) {
-  const { request, context, stage, now, endsAt, inputs } = description;
-  const blockers = [];
+  const { request, context, stage, now, endsAt, inputs, inputBlocker, missingInputs } = description;
+  const blockers = inputBlocker ? [inputBlocker] : [];
+  const inputDetails = missingInputs.length ? { missingInputs } : {};
   if (hosted.lastRevision !== context.revision) blockers.push("revision_changed");
   if (hosted.environment === null) blockers.push("environment_missing");
   else if (!hosted.environment) blockers.push("environment_unverified");
@@ -466,7 +484,7 @@ export function evaluateReadiness(description, hosted) {
     const missingPrerequisites = description.requirements.filter(requirement => !proofFor(description, requirement.name))
       .map(requirement => requirement.name);
     if (missingPrerequisites.length) blockers.push("prerequisite_unverified");
-    return blocked(blockers, context, missingPrerequisites.length ? { missingPrerequisites } : {});
+    return blocked(blockers, context, { ...inputDetails, ...(missingPrerequisites.length ? { missingPrerequisites } : {}) });
   }
   if (!validProof(stage.setup, stage, now, endsAt)) blockers.push("staging_record_unverified");
   if (hosted.environment && !admitsProtection(stage, hosted.environment, hosted.branches, context.environment)) {
@@ -479,20 +497,25 @@ export function evaluateReadiness(description, hosted) {
   const reviewerLogin = hosted.variables?.variables?.find?.(entry => entry?.name === "STAGING_REVIEWER")?.value;
   const prerequisite = checkEvidence(description, hosted.predecessors, blockers, reviewerLogin);
   const details = {
+    ...inputDetails,
     ...credentials.details,
     ...(prerequisite.missingPrerequisites.length ? { missingPrerequisites: prerequisite.missingPrerequisites } : {}),
   };
   const needsNativeReview = stage.protection?.reviewerId !== null;
   const grants = Array.isArray(stage.dispatchGrants) ? stage.dispatchGrants : [];
-  const inputDigests = Object.fromEntries(Object.entries(inputs)
+  const inputDigests = inputs && Object.fromEntries(Object.entries(inputs)
     .filter(([name]) => name !== "expected_revision" && name !== "mode")
     .map(([name, value]) => [name, fingerprint(String(value))]));
   const matches = grants.filter(grant => validProof(grant, stage, now, endsAt) &&
     grant.workflow === context.workflow && grant.case === context.case && grant.scopeSha256 === request.scope.sha256 &&
     grant.workflowSha256 === context.workflowSha256 && stamp(grant.startsAt) <= description.startsAt &&
-    record(grant.inputDigests) && scopeFingerprint(inputDigests) === scopeFingerprint(grant.inputDigests) &&
+    record(grant.inputDigests) && (!inputDigests || scopeFingerprint(inputDigests) === scopeFingerprint(grant.inputDigests)) &&
     grant.dispatcherId === stage.dispatcherId && (grant.revision === undefined || grant.revision === context.revision));
-  if (needsNativeReview && matches.length !== 1) blockers.push("preparatory_dispatch_unverified");
+  if (needsNativeReview && (matches.length === 0 || (inputs && matches.length !== 1))) {
+    blockers.push("preparatory_dispatch_unverified");
+  }
+  const window = approvalWindow(description);
+  if (!request.dispatch && window === "too_late") blockers.push("approval_window_unavailable");
   if (blockers.length) return blocked(blockers, context, details);
 
   const approvalKey = scopeFingerprint({
@@ -506,12 +529,14 @@ export function evaluateReadiness(description, hosted) {
     return { ...decision, status: needsNativeReview ? "ready_to_queue" : "ready_for_dispatch_approval" };
   }
   if (!needsNativeReview) return blocked(["dispatch_already_recorded"], context);
-  const status = checkExistingDispatch(description, hosted, approvalKey);
+  const status = checkExistingDispatch(description, hosted, approvalKey, window);
   const runUrl = "https://github.com/" + repository + "/actions/runs/" + request.dispatch.runId;
   if (status === "preparing") return { ...decision, status, runUrl };
   if (status === "awaiting_environment_review") return {
     ...decision, status, reviewUrl: runUrl,
     reviewKey: scopeFingerprint([approvalKey, request.dispatch.runId, 1, context.job, hosted.environment.id]),
   };
-  return blocked([status], context, ["dispatch_completed", "dispatch_already_started"].includes(status) ? { runUrl } : {});
+  const confirmedStatus = ["dispatch_completed", "dispatch_already_started", "qualification_failed",
+    "protected_job_skipped", "approval_window_unavailable"];
+  return blocked([status], context, confirmedStatus.includes(status) ? { runUrl } : {});
 }

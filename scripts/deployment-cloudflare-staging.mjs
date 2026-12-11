@@ -19,11 +19,12 @@ const runPattern = /^[1-9][0-9]{0,19}$/u;
 const resourcePattern = /^[a-f0-9]{32}$/u;
 const githubLogin = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/iu;
 const utcSecond = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u;
-const protectedDomain = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
+const accountSubdomainPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
+const ingressWrites = new Set(["close-inert", "enable-ingress", "close-ingress"]);
 const writesByMode = new Map([
   ["baseline", ["metadata", "publish-baseline"]],
-  ["exercise", ["deploy", "detach", "park"]],
-  ["recover", ["detach", "park"]],
+  ["exercise", ["close-inert", "deploy", "enable-ingress", "close-ingress", "detach", "park"]],
+  ["recover", ["close-ingress", "detach", "park"]],
 ]);
 const workerRules = [{ type: "Text", globs: ["**/.open-next/assets/BUILD_ID"], fallthrough: false }];
 const scriptPath = `/workers/scripts/${workerName}`;
@@ -129,15 +130,17 @@ function stagingHostname(origin) {
     requireStaging(false, "AUTHORITY_INVALID");
   }
   const { hostname } = parsed;
+  const [worker, accountSubdomain, suffix, tld, extra] = hostname.split(".");
   requireStaging(parsed.protocol === "https:" && parsed.origin === origin && parsed.port === "" &&
-    protectedDomain.test(hostname) && !/(^|\.)(workers\.dev|local|localhost|internal)$/u.test(hostname), "AUTHORITY_INVALID");
+    worker === workerName && accountSubdomainPattern.test(accountSubdomain ?? "") && suffix === "workers" &&
+    tld === "dev" && extra === undefined, "AUTHORITY_INVALID");
   return hostname;
 }
 
 export function stagingAuthorityFingerprint(input) {
-  const { accountId, zoneId, databaseId, primaryQueueId, deadLetterQueueId, origin,
+  const { accountId, databaseId, primaryQueueId, deadLetterQueueId, origin,
     windowStart, windowEnd, freshResourcesSha256, revision, dispatcher, reviewer, nativeDeploymentReviewed } = input;
-  const identifiers = [accountId, zoneId, primaryQueueId, deadLetterQueueId];
+  const identifiers = [accountId, primaryQueueId, deadLetterQueueId];
   requireStaging(identifiers.every(id => resourcePattern.test(id ?? "")) &&
     new Set(identifiers).size === identifiers.length && uuid.test(databaseId ?? "") &&
     revisionPattern.test(revision ?? "") && hashPattern.test(freshResourcesSha256 ?? "") &&
@@ -145,7 +148,7 @@ export function stagingAuthorityFingerprint(input) {
     utcSecond.test(windowStart ?? "") && utcSecond.test(windowEnd ?? "") &&
     Date.parse(windowStart) < Date.parse(windowEnd), "AUTHORITY_INVALID");
   stagingHostname(origin);
-  return fingerprint([1, revision, workerName, accountId, zoneId, origin, databaseId,
+  return fingerprint([2, revision, workerName, accountId, origin, databaseId,
     primaryQueueId, deadLetterQueueId, windowStart, windowEnd, freshResourcesSha256,
     dispatcher.toLowerCase(), reviewer.toLowerCase(), nativeDeployment]);
 }
@@ -176,7 +179,7 @@ export async function performStagingWrite({ run, operation, attempt, requirePubl
   try {
     await write();
   } catch (error) {
-    if (run.mode !== "baseline" || error?.message !== providerResponseUnconfirmed) throw error;
+    if (error?.message !== providerResponseUnconfirmed || (run.mode !== "baseline" && !ingressWrites.has(operation))) throw error;
   }
   return confirm();
 }
@@ -331,18 +334,10 @@ function completeCollection(items, info) {
       (info.total_pages === undefined || info.total_pages === 1 || (items.length === 0 && info.total_pages === 0))));
 }
 
-function routeTargetsHostname(pattern, hostname) {
-  const host = pattern.replace(/^https?:\/\//u, "").split("/", 1)[0].toLowerCase();
-  if (host === "*") return true;
-  if (host.startsWith("*")) return hostname.endsWith(host.slice(1));
-  return host === hostname;
-}
-
 export function stageCloudflare(authority, { readToken, writeToken, request = fetch, requestWrite = requestQueueControlOnce }) {
   const cloudflare = "https://api.cloudflare.com/client/v4";
   const account = `/accounts/${authority.accountId}`;
   const hostname = stagingHostname(authority.origin);
-  const domainPath = `/workers/domains?service=${workerName}`;
   const queues = "/queues/";
   const d1 = `/d1/database/${authority.databaseId}`;
   const versionTag = `deployment-certification-${stagingAuthorityFingerprint(authority)}`;
@@ -365,7 +360,8 @@ export function stageCloudflare(authority, { readToken, writeToken, request = fe
       const envelope = await readBoundedJson(response, url, signal);
       requireStaging(envelope?.success === true && (envelope.errors === undefined ||
         isDeepStrictEqual(envelope.errors, []) ||
-        (envelope.errors === null && (exactConsumer || path.startsWith(workerPath) || path.startsWith("/workers/domains?")))) &&
+        (envelope.errors === null && (exactConsumer || path.startsWith(workerPath) ||
+          path.startsWith("/workers/domains?") || path === "/workers/subdomain" || zoned))) &&
         (!exactConsumer || envelope.result_info === undefined),
       "PROVIDER_RESPONSE_UNCONFIRMED");
       return envelope;
@@ -380,21 +376,29 @@ export function stageCloudflare(authority, { readToken, writeToken, request = fe
     return result;
   }
 
-  async function verifyZonesAndDomain(hostExpected) {
-    const [routes, ownDomains, hostnameDomains] = await Promise.all([
-      readList(`/zones/${authority.zoneId}/workers/routes`, { zoned: true }),
-      readList(domainPath),
-      readList(`/workers/domains?hostname=${hostname}`),
+  async function verifyAccountIngress() {
+    const [zones, subdomain, domains] = await Promise.all([
+      readList(`/zones?account.id=${authority.accountId}&page=1&per_page=20`, { zoned: true }),
+      call("/workers/subdomain"),
+      readList(`/workers/domains?service=${workerName}`),
     ]);
-    requireStaging(routes.every(route => route?.script !== workerName && typeof route?.pattern === "string" &&
-      !routeTargetsHostname(route.pattern, hostname)), "INGRESS_UNCONFIRMED");
-    const match = domain => resourcePattern.test(domain?.id ?? "") && domain.hostname === hostname &&
-      domain.service === workerName && domain.zone_id === authority.zoneId &&
-      domain.enabled === true && domain.previews_enabled === false;
-    requireStaging(hostExpected ?
-      (ownDomains.length === 1 && hostnameDomains.length === 1 && ownDomains.every(match) && hostnameDomains.every(match) &&
-        ownDomains[0].id === hostnameDomains[0].id) :
-      ownDomains.length === 0 && hostnameDomains.length === 0, "INGRESS_UNCONFIRMED");
+    const label = subdomain.result?.subdomain;
+    requireStaging(zones.length === 0 && domains.length === 0 && accountSubdomainPattern.test(label ?? "") &&
+      hostname === `${workerName}.${label}.workers.dev`, "INGRESS_UNCONFIRMED");
+  }
+
+  function workerIngress(result, workerId) {
+    const route = result?.subdomain;
+    requireStaging(result?.id === workerId && result.name === workerName && route?.url === authority.origin &&
+      typeof route.enabled === "boolean" && typeof route.previews_enabled === "boolean", "INGRESS_UNCONFIRMED");
+    return { workerId, enabled: route.enabled, previewsEnabled: route.previews_enabled };
+  }
+
+  async function observeIngress(workerId) {
+    requireStaging(resourcePattern.test(workerId ?? ""), "INGRESS_UNCONFIRMED");
+    await verifyAccountIngress();
+    const { result } = await call(`${workerPath}/${workerId}`);
+    return workerIngress(result, workerId);
   }
 
   async function findWorker() {
@@ -430,11 +434,11 @@ export function stageCloudflare(authority, { readToken, writeToken, request = fe
     return topology;
   }
 
-  async function verifyMetadata(workerId, deployed) {
+  async function verifyMetadata(workerId, deployed, routeEnabled) {
     const { result } = await call(`${workerPath}/${workerId}`);
+    const route = workerIngress(result, workerId);
     const references = result?.references;
-    requireStaging(result?.id === workerId && result.name === workerName &&
-      result.subdomain?.enabled === false && result.subdomain.previews_enabled === false &&
+    requireStaging(route.enabled === routeEnabled && !route.previewsEnabled &&
       result.logpush === false && (deployed ? Number.isFinite(Date.parse(result.deployed_on)) : result.deployed_on === null) &&
       isDeepStrictEqual(result.tail_consumers, []) && isDeepStrictEqual(references?.workers, []) &&
       isDeepStrictEqual(references.dispatch_namespace_outbounds, []) &&
@@ -453,6 +457,12 @@ export function stageCloudflare(authority, { readToken, writeToken, request = fe
         (index === 0 || Date.parse(deployment.created_on) < Date.parse(deployments[index - 1].created_on))),
     "DEPLOYMENT_UNCONFIRMED");
     return { deploymentId: active.id, versionId };
+  }
+
+  async function requireClosedRollout({ workerId, deploymentId, versionId }) {
+    const [ingress, active] = await Promise.all([observeIngress(workerId), activeVersion()]);
+    requireStaging(!ingress.enabled && !ingress.previewsEnabled &&
+      active.deploymentId === deploymentId && active.versionId === versionId, "INGRESS_UNCONFIRMED");
   }
 
   async function readScriptVersion(versionId) {
@@ -482,13 +492,13 @@ export function stageCloudflare(authority, { readToken, writeToken, request = fe
     return result.annotations?.["workers/tag"] ?? scriptVersion?.annotations?.["workers/tag"] ?? null;
   }
 
-  async function observe(hostExpected, baselineVersion) {
-    await verifyZonesAndDomain(hostExpected);
+  async function observe(baselineVersion, { routeEnabled = false } = {}) {
+    await verifyAccountIngress();
     const workerId = await findWorker();
     requireStaging(workerId !== null, "WORKER_IDENTITY_UNCONFIRMED");
     const active = await activeVersion();
-    const settings = await verifyMetadata(workerId, true);
-    const isBaseline = !hostExpected || active.versionId === baselineVersion;
+    const settings = await verifyMetadata(workerId, true, routeEnabled);
+    const isBaseline = baselineVersion === undefined || active.versionId === baselineVersion;
     const [secrets, schedules, tag, queues] = await Promise.all([
       readList(`${scriptPath}/secrets`),
       call(`${scriptPath}/schedules`, { collection: true }),
@@ -504,7 +514,7 @@ export function stageCloudflare(authority, { readToken, writeToken, request = fe
   }
 
   async function verifyBeforeMetadata() {
-    await verifyZonesAndDomain(false);
+    await verifyAccountIngress();
     requireStaging(await findWorker() === null, "WORKER_ABSENCE_UNCONFIRMED");
     const [queues] = await Promise.all([readQueues(), requireNoApplicationData()]);
     requireStaging(idleQueues(queues), "BASELINE_UNCONFIRMED");
@@ -512,19 +522,23 @@ export function stageCloudflare(authority, { readToken, writeToken, request = fe
   }
 
   async function verifyBeforeBaseline() {
-    await verifyZonesAndDomain(false);
+    await verifyAccountIngress();
     const workerId = await findWorker();
     requireStaging(workerId !== null, "WORKER_IDENTITY_UNCONFIRMED");
-    const settings = await verifyMetadata(workerId, false);
+    const settings = await verifyMetadata(workerId, false, false);
     requireRetainedSettings(settings, settings);
     const versions = await readList(`${workerPath}/${workerId}/versions?page=1&per_page=100`);
     requireStaging(versions.length === 0, "BASELINE_UNCONFIRMED");
     return { workerId, settings };
   }
 
-  async function recoverBaseline(workerSha256, versionSha256) {
+  async function recoverBaselineWorker(workerSha256) {
     const workerId = await findWorker();
     requireStaging(workerId !== null && sha256(workerId) === workerSha256, "BASELINE_UNCONFIRMED");
+    return workerId;
+  }
+
+  async function recoverBaselineVersion(workerId, versionSha256) {
     const versions = await readList(`${workerPath}/${workerId}/versions?page=1&per_page=100`);
     const known = versions.filter(version => uuid.test(version?.id ?? "") && sha256(version.id) === versionSha256);
     requireStaging(known.length === 1, "BASELINE_UNCONFIRMED");
@@ -533,7 +547,8 @@ export function stageCloudflare(authority, { readToken, writeToken, request = fe
   }
 
   return {
-    observe, verifyBeforeMetadata, verifyBeforeBaseline, recoverBaseline,
+    observe, observeIngress, requireClosedRollout, verifyBeforeMetadata, verifyBeforeBaseline,
+    recoverBaselineWorker, recoverBaselineVersion,
     createWorker: () => call(workerPath, { method: "POST", write: true,
       body: { name: workerName, subdomain: disabledUrls, observability: stagingObservability } }),
     publishInert: workerId => call(`${workerPath}/${workerId}/versions?deploy=true`, {
@@ -541,6 +556,12 @@ export function stageCloudflare(authority, { readToken, writeToken, request = fe
       body: { annotations: { "workers/tag": versionTag }, compatibility_date: "2026-08-04",
         main_module: inertModule.name, modules: [inertModule], bindings: [], cache_options: { enabled: false } },
     }),
+    setIngress(workerId, enabled) {
+      requireStaging(resourcePattern.test(workerId ?? "") && typeof enabled === "boolean", "INGRESS_UNCONFIRMED");
+      return call(`${workerPath}/${workerId}`, { method: "PATCH", write: true,
+        body: { subdomain: { enabled, previews_enabled: false } },
+      });
+    },
     detach: consumerId => call(`${queuePaths[0]}/consumers/${consumerId}`, { method: "DELETE", write: true }),
     park: baselineVersion => call(`${scriptPath}/deployments`, {
       method: "POST", write: true, body: { strategy: "percentage", versions: [{ version_id: baselineVersion, percentage: 100 }] },
@@ -591,7 +612,6 @@ function readAuthority(env, revision) {
   return bindStagingAuthority({
     revision,
     accountId: env.STAGING_ACCOUNT_ID,
-    zoneId: env.STAGING_ZONE_ID,
     databaseId: env.STAGING_DATABASE_ID,
     primaryQueueId: env.STAGING_PRIMARY_QUEUE_ID,
     deadLetterQueueId: env.STAGING_DEAD_LETTER_QUEUE_ID,
@@ -729,7 +749,7 @@ function readBoundReceipt(path, expected) {
   return JSON.parse(bytes.toString("utf8"));
 }
 
-async function previousBaseline(context, env, authority, provider) {
+async function previousBaseline(context, env, authority, provider, { workerOnly = false } = {}) {
   const value = await requireGithubRun(env.BASELINE_RUN_ID, "baseline", context, authority, env.GH_TOKEN, true);
   requireStaging(value.conclusion === "success", "PREDECESSOR_INVALID");
   requireNamedArtifact(await readRunArtifacts(env.BASELINE_RUN_ID, env.GH_TOKEN), env.BASELINE_RUN_ID, "baseline-confirmation");
@@ -739,8 +759,10 @@ async function previousBaseline(context, env, authority, provider) {
     baseline.operation === "publish-baseline" && hashPattern.test(baseline.worker ?? "") &&
     hashPattern.test(baseline.version ?? "") && hashPattern.test(baseline.deployment ?? ""), "PREDECESSOR_INVALID");
   requireRetainedSettings(baseline.settings, baseline.settings);
-  const versionId = await provider.recoverBaseline(baseline.worker, baseline.version);
-  return { ...baseline, versionId };
+  const workerId = await provider.recoverBaselineWorker(baseline.worker);
+  if (workerOnly) return { ...baseline, workerId };
+  const versionId = await provider.recoverBaselineVersion(workerId, baseline.version);
+  return { ...baseline, workerId, versionId };
 }
 
 async function exerciseEvidence(context, env, authority, verifyPublished = false) {
@@ -845,23 +867,26 @@ function runNative(executable, args, cwd, message, extraEnvironment = {}, timeou
   }
 }
 
-function requireLiveMain(revision) {
-  const live = runNative("git", ["ls-remote", "--exit-code", "origin", "refs/heads/main"], repository, "MAIN_UNCONFIRMED");
+function requireLiveMain(revision, timeout) {
+  const live = runNative("git", ["ls-remote", "--exit-code", "origin", "refs/heads/main"], repository, "MAIN_UNCONFIRMED", {}, timeout);
   requireStaging(live === `${revision}\trefs/heads/main`, "MAIN_CHANGED");
 }
 
 export async function verifyStagingIngress(origin, expectation, env, request = fetch) {
+  stagingHostname(origin);
   const paths = ["/", "/api/health"];
+  const probeHeaders = { "User-Agent": "Egeria-Deployment-Certification/1.0" };
+  const refusalStatuses = expectation === undefined ? [401, 403, 404] : [401, 403];
   for (const path of paths) {
-    const anonymous = await request(new URL(path, origin), { redirect: "error", signal: AbortSignal.timeout(10_000) });
+    const anonymous = await request(new URL(path, origin), { headers: probeHeaders, redirect: "error", signal: AbortSignal.timeout(10_000) });
     await anonymous.body?.cancel();
-    requireStaging([401, 403].includes(anonymous.status), "ANONYMOUS_ACCESS_UNCONFIRMED");
+    requireStaging(refusalStatuses.includes(anonymous.status), "ANONYMOUS_ACCESS_UNCONFIRMED");
   }
   if (expectation === undefined) return;
   const clientId = env.CF_ACCESS_CLIENT_ID;
   const secret = env.CF_ACCESS_CLIENT_SECRET;
   requireStaging(/^[!-~]{8,512}$/u.test(clientId ?? "") && /^[!-~]{8,512}$/u.test(secret ?? ""), "ACCESS_INVALID");
-  const headers = { "CF-Access-Client-Id": clientId, "CF-Access-Client-Secret": secret };
+  const headers = { ...probeHeaders, "CF-Access-Client-Id": clientId, "CF-Access-Client-Secret": secret };
   if (expectation === "inert") {
     for (const path of paths) {
       const response = await request(new URL(path, origin), { redirect: "error", signal: AbortSignal.timeout(10_000), headers });
@@ -899,12 +924,45 @@ async function requirePublishedAttempt(context, operation, expectedDigest, env) 
     sha256(readFileBytes(context.receipt(`${operation}-attempt`))) === expectedDigest, "ATTEMPT_NOT_PUBLISHED");
 }
 
+async function publishedConfirmation(context, env, operation) {
+  const { run } = context;
+  const receipt = optionalReceipt(context.receipt(`${operation}-confirmation`));
+  const attempt = optionalReceipt(context.receipt(`${operation}-attempt`));
+  requireStaging(receipt?.schemaVersion === 1 && receipt.revision === run.revision && receipt.runId === run.runId &&
+    receipt.approval === run.approval && receipt.operation === operation && attempt !== undefined &&
+    receipt.intent === fingerprint(attempt), "PREDECESSOR_INVALID");
+  requireNamedArtifact(await readRunArtifacts(run.runId, env.GH_TOKEN), run.runId, `${operation}-confirmation`);
+  return receipt;
+}
+
+function matchesRollout(receipt, state) {
+  return receipt.worker === sha256(state.workerId) && receipt.version === sha256(state.versionId) &&
+    receipt.deployment === sha256(state.deploymentId);
+}
+
+function requireActiveRelease(attempt, confirmation, state, baseline) {
+  requireStaging(confirmation !== undefined && matchesRollout(confirmation, state) &&
+    findAuthorizedCandidate(attempt, confirmation, state) === state.versionId &&
+    state.queues.primaryProducer && state.queues.deadLetterProducer && requireOriginalConsumer(state.queues, confirmation) !== "absent",
+  "RELEASE_UNCONFIRMED");
+  requireRetainedSettings(baseline.settings, state.settings);
+}
+
+async function requireFinalRouteClosure(context, env, workerId) {
+  if (optionalReceipt(context.receipt("close-ingress-attempt")) === undefined) return;
+  const closed = await publishedConfirmation(context, env, "close-ingress");
+  requireStaging(closed.worker === sha256(workerId) && closed.enabled === false && closed.previewsEnabled === false,
+    "CLOSURE_UNCONFIRMED");
+}
+
 async function stageOperation(context, command, operation, authority, env) {
   const { run, web } = context;
   const provider = stageCloudflare(authority, { readToken: env.STAGING_CLOUDFLARE_READ_TOKEN,
     writeToken: env.STAGING_CLOUDFLARE_WRITE_TOKEN });
   let baseline;
-  if (run.mode !== "baseline") baseline = await previousBaseline(context, env, authority, provider);
+  if (run.mode !== "baseline") {
+    baseline = await previousBaseline(context, env, authority, provider, { workerOnly: operation === "close-ingress" });
+  }
   let state;
   let priorState;
   let eligible = true;
@@ -918,18 +976,39 @@ async function stageOperation(context, command, operation, authority, env) {
         isDeepStrictEqual(metadata.settings, prior.settings), "BASELINE_UNCONFIRMED");
       return prior;
     }
-    state = await provider.observe(true, baseline.versionId);
+    if (operation === "close-ingress") {
+      const { artifacts } = await exerciseEvidence(context, env, authority, true);
+      const ingress = await provider.observeIngress(baseline.workerId);
+      eligible = ingress.enabled || ingress.previewsEnabled;
+      if (eligible && artifacts) {
+        requireStaging(!artifacts.some(artifact => artifact?.name === `deployment-${env.EXERCISE_RUN_ID}-close-ingress-intent`),
+          "RECOVERY_ATTEMPT_ALREADY_PUBLISHED");
+      }
+      return ingress;
+    }
+    state = await provider.observe(baseline.versionId, { routeEnabled: operation === "close-inert" });
     requireStaging(sha256(state.workerId) === baseline.worker, "BASELINE_UNCONFIRMED");
-    if (operation === "deploy") {
-      requireStaging(state.versionId === baseline.versionId && sha256(state.deploymentId) === baseline.deployment &&
-        idleQueues(state.queues), "DEPLOY_BASELINE_UNCONFIRMED");
+    if (operation === "close-inert" || operation === "deploy") {
+      requireStaging(matchesRollout(baseline, state) && idleQueues(state.queues), "DEPLOY_BASELINE_UNCONFIRMED");
       requireRetainedSettings(baseline.settings, state.settings);
       requireStaging(state.settings.tags === baseline.settings.tags, "SETTINGS_UNCONFIRMED");
-      await verifyStagingIngress(authority.origin, "inert", env);
+      if (operation === "close-inert") {
+        await verifyStagingIngress(authority.origin, "inert", env);
+        return state;
+      }
+      const closed = await publishedConfirmation(context, env, "close-inert");
+      requireStaging(matchesRollout(closed, state) && closed.enabled === false && closed.previewsEnabled === false,
+        "INGRESS_UNCONFIRMED");
       return { state, build: { ...approvedDeploymentInputs(context), baselineWorker: baseline.worker,
-        baselineVersion: baseline.version, baselineDeployment: baseline.deployment } };
+        baselineVersion: baseline.version, baselineDeployment: baseline.deployment, inertClosure: fingerprint(closed) } };
     }
     const { attempt, confirmation, artifacts, deploymentStarted } = await exerciseEvidence(context, env, authority, true);
+    if (operation === "enable-ingress") {
+      await publishedConfirmation(context, env, "deploy");
+      requireActiveRelease(attempt, confirmation, state, baseline);
+      return state;
+    }
+    await requireFinalRouteClosure(context, env, state.workerId);
     const candidateVersion = findAuthorizedCandidate(attempt, confirmation, state);
     const consumer = requireOriginalConsumer(state.queues, confirmation);
     requireStaging(consumer === "absent" || confirmation !== undefined || candidateVersion !== undefined || deploymentStarted,
@@ -973,9 +1052,14 @@ async function stageOperation(context, command, operation, authority, env) {
       return priorState;
     },
     async write() {
-      if (operation === "deploy" || run.mode === "baseline") {
+      if (operation === "deploy" || operation === "enable-ingress" || run.mode === "baseline") {
         const jobs = await githubJson(`actions/runs/${run.runId}/attempts/1/jobs?per_page=2`, env.GH_TOKEN);
         requireLiveMain(run.revision);
+        if (operation === "deploy" || operation === "enable-ingress") {
+          await provider.requireClosedRollout(state);
+          // Bound the final revision check so the provider observation stays recent.
+          requireLiveMain(run.revision, 15_000);
+        }
         readAuthority(env, run.revision);
         requireForwardStagingBudget(run, authority.windowEnd, jobs);
       }
@@ -986,6 +1070,8 @@ async function stageOperation(context, command, operation, authority, env) {
       } else if (operation === "publish-baseline") {
         const { result } = await provider.publishInert(priorState.workerId);
         candidateVersion = readBaselineResponseId(operation, result);
+      } else if (ingressWrites.has(operation)) {
+        await provider.setIngress(priorState.workerId, operation === "enable-ingress");
       } else if (operation === "deploy") {
         const gracePeriodSeconds = 5;
         const output = runNative("timeout", ["--kill-after", `${gracePeriodSeconds}s`,
@@ -1011,13 +1097,24 @@ async function stageOperation(context, command, operation, authority, env) {
           providerResponseUnconfirmed: createdWorkerId === undefined });
         return;
       }
-      const observed = await provider.observe(operation !== "publish-baseline", baseline?.versionId);
+      if (operation === "close-ingress") {
+        const ingress = await provider.observeIngress(baseline.workerId);
+        requireStaging(!ingress.enabled && !ingress.previewsEnabled, "CLOSURE_UNCONFIRMED");
+        writeJson(context.receipt("close-ingress-confirmation"), { schemaVersion: 1, ...run, operation,
+          worker: baseline.worker, intent: fingerprint(attempt), enabled: false, previewsEnabled: false });
+        return;
+      }
+      const observed = await provider.observe(baseline?.versionId, { routeEnabled: operation === "enable-ingress" });
       if (operation === "publish-baseline") {
         requireStaging(observed.workerId === priorState.workerId && (candidateVersion === undefined ||
           observed.versionId === candidateVersion) && idleQueues(observed.queues) && isDeepStrictEqual(observed.settings, priorState.settings),
         "BASELINE_UNCONFIRMED");
         writeJson(context.receipt("baseline-confirmation"), { ...receiptIdentity(run, operation, observed, attempt),
           settings: observed.settings, providerResponseUnconfirmed: candidateVersion === undefined });
+      } else if (ingressWrites.has(operation)) {
+        requireStaging(isDeepStrictEqual(observed, state), "INGRESS_UNCONFIRMED");
+        writeJson(context.receipt(`${operation}-confirmation`), { ...receiptIdentity(run, operation, observed, attempt),
+          enabled: operation === "enable-ingress", previewsEnabled: false });
       } else if (operation === "deploy") {
         requireRetainedSettings(baseline.settings, observed.settings);
         requireStaging(observed.versionId === candidateVersion && observed.versionId !== baseline.versionId &&
@@ -1082,19 +1179,20 @@ export async function deploymentStagingCommand([command, operation, ...extra], e
   requireStaging(operation === undefined, "COMMAND_INVALID");
   const provider = stageCloudflare(authority, { readToken: env.STAGING_CLOUDFLARE_READ_TOKEN });
   const baseline = await previousBaseline(context, env, authority, provider);
-  const state = await provider.observe(true, baseline.versionId);
+  const state = await provider.observe(baseline.versionId, { routeEnabled: command === "readiness" });
   requireStaging(sha256(state.workerId) === baseline.worker, "BASELINE_UNCONFIRMED");
   if (command === "readiness" && run.mode === "exercise") {
-    const { attempt, confirmation } = await exerciseEvidence(context, env, authority);
-    requireStaging(confirmation !== undefined && findAuthorizedCandidate(attempt, confirmation, state) === state.versionId &&
-      state.queues.primaryProducer && state.queues.deadLetterProducer && requireOriginalConsumer(state.queues, confirmation) !== "absent",
-    "RELEASE_UNCONFIRMED");
-    requireRetainedSettings(baseline.settings, state.settings);
+    const { attempt, confirmation } = await exerciseEvidence(context, env, authority, true);
+    const enabled = await publishedConfirmation(context, env, "enable-ingress");
+    requireStaging(matchesRollout(enabled, state) && enabled.enabled === true && enabled.previewsEnabled === false,
+      "INGRESS_UNCONFIRMED");
+    requireActiveRelease(attempt, confirmation, state, baseline);
     await verifyStagingIngress(authority.origin, state.versionId, env);
     return;
   }
   requireStaging(command === "closure" && idleQueues(state.queues) &&
     state.versionId === baseline.versionId, "CLOSURE_UNCONFIRMED");
+  await requireFinalRouteClosure(context, env, state.workerId);
   const { artifacts } = await exerciseEvidence(context, env, authority, true);
   const rollout = requireClosureDeployment(baseline, state.deploymentId, await observedParks(context, env, artifacts));
   requireRetainedSettings(baseline.settings, state.settings);

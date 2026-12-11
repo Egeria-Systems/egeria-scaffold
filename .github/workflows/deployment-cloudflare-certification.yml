@@ -67,7 +67,6 @@ jobs:
       EXERCISE_PARK_CONFIRMATION_SHA256: ${{ inputs.exercise_park_confirmation_sha256 }}
       EXERCISE_EFFECTS_SHA256: ${{ inputs.exercise_effects_sha256 }}
       STAGING_ACCOUNT_ID: ${{ secrets.STAGING_ACCOUNT_ID }}
-      STAGING_ZONE_ID: ${{ secrets.STAGING_ZONE_ID }}
       STAGING_ORIGIN: ${{ secrets.STAGING_ORIGIN }}
       STAGING_DATABASE_ID: ${{ secrets.STAGING_DATABASE_ID }}
       STAGING_PRIMARY_QUEUE_ID: ${{ secrets.STAGING_PRIMARY_QUEUE_ID }}
@@ -259,14 +258,52 @@ jobs:
           pnpm --dir "$web" run check:prepared-artifact record staging "$EXPECTED_REVISION" "--builder-generated=$GENERATED_REVISION"
           pnpm --dir "$web" run check:prepared-artifact verify staging "$EXPECTED_REVISION" "--builder-generated=$GENERATED_REVISION"
           pnpm --dir "$web" run browser:install:ci
-      - name: Inspect the exact deployment inputs and record intent
-        id: plan-deploy
+
+      - name: Record intent for the authenticated inert route
+        id: plan-close-inert
         if: inputs.mode == 'exercise'
         env:
           GH_TOKEN: ${{ github.token }}
           STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: node scripts/deployment-cloudflare-staging.mjs attest close-inert
+      - name: Publish immutable intent for the authenticated inert route
+        id: close-inert-attempt
+        if: steps.plan-close-inert.outputs.needed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: deployment-${{ github.run_id }}-close-inert-intent
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/close-inert-attempt.json
+          if-no-files-found: error
+      - name: Apply and independently verify the authenticated inert route
+        id: close-inert
+        if: steps.close-inert-attempt.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
+          STAGING_CLOUDFLARE_WRITE_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_WRITE_TOKEN }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          ATTEMPT_ARTIFACT_ID: ${{ steps.close-inert-attempt.outputs.artifact-id }}
+          ATTEMPT_ARCHIVE_DIGEST: ${{ steps.close-inert-attempt.outputs.artifact-digest }}
+          ATTEMPT_RECEIPT_SHA256: ${{ steps.plan-close-inert.outputs.digest }}
+        run: node scripts/deployment-cloudflare-staging.mjs apply close-inert
+      - name: Publish confirmation for the authenticated inert route
+        id: close-inert-confirmation
+        if: steps.close-inert.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: deployment-${{ github.run_id }}-close-inert-confirmation
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/close-inert-confirmation.json
+          if-no-files-found: error
+
+      - name: Inspect the exact deployment inputs and record intent
+        id: plan-deploy
+        if: steps.close-inert-confirmation.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
         run: node scripts/deployment-cloudflare-staging.mjs attest deploy
       - name: Publish the immutable deployment intent
         id: deploy-attempt
@@ -282,30 +319,75 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
           STAGING_CLOUDFLARE_WRITE_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_WRITE_TOKEN }}
-          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
-          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           ATTEMPT_ARTIFACT_ID: ${{ steps.deploy-attempt.outputs.artifact-id }}
           ATTEMPT_ARCHIVE_DIGEST: ${{ steps.deploy-attempt.outputs.artifact-digest }}
           ATTEMPT_RECEIPT_SHA256: ${{ steps.plan-deploy.outputs.digest }}
         run: node scripts/deployment-cloudflare-staging.mjs apply deploy
       - name: Publish the exact candidate confirmation
+        id: deploy-confirmation
         if: steps.deploy-attempt.outcome == 'success'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: deployment-${{ github.run_id }}-deploy-confirmation
           path: ${{ runner.temp }}/deployment-cloudflare-certification/deploy-confirmation.json
           if-no-files-found: error
+
+      - name: Record intent for the confirmed candidate route
+        id: plan-enable-ingress
+        if: steps.deploy-confirmation.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
+          DEPLOY_ATTEMPT_ARTIFACT_ID: ${{ steps.deploy-attempt.outputs.artifact-id }}
+          DEPLOY_ATTEMPT_ARCHIVE_DIGEST: ${{ steps.deploy-attempt.outputs.artifact-digest }}
+          DEPLOY_ATTEMPT_RECEIPT_SHA256: ${{ steps.plan-deploy.outputs.digest }}
+        run: node scripts/deployment-cloudflare-staging.mjs attest enable-ingress
+      - name: Publish immutable intent for the confirmed candidate route
+        id: enable-ingress-attempt
+        if: steps.plan-enable-ingress.outputs.needed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: deployment-${{ github.run_id }}-enable-ingress-intent
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/enable-ingress-attempt.json
+          if-no-files-found: error
+      - name: Apply and independently verify the confirmed candidate route
+        id: enable-ingress
+        if: steps.enable-ingress-attempt.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
+          STAGING_CLOUDFLARE_WRITE_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_WRITE_TOKEN }}
+          DEPLOY_ATTEMPT_ARTIFACT_ID: ${{ steps.deploy-attempt.outputs.artifact-id }}
+          DEPLOY_ATTEMPT_ARCHIVE_DIGEST: ${{ steps.deploy-attempt.outputs.artifact-digest }}
+          DEPLOY_ATTEMPT_RECEIPT_SHA256: ${{ steps.plan-deploy.outputs.digest }}
+          ATTEMPT_ARTIFACT_ID: ${{ steps.enable-ingress-attempt.outputs.artifact-id }}
+          ATTEMPT_ARCHIVE_DIGEST: ${{ steps.enable-ingress-attempt.outputs.artifact-digest }}
+          ATTEMPT_RECEIPT_SHA256: ${{ steps.plan-enable-ingress.outputs.digest }}
+        run: node scripts/deployment-cloudflare-staging.mjs apply enable-ingress
+      - name: Publish confirmation for the confirmed candidate route
+        id: enable-ingress-confirmation
+        if: steps.enable-ingress.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: deployment-${{ github.run_id }}-enable-ingress-confirmation
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/enable-ingress-confirmation.json
+          if-no-files-found: error
+
       - name: Verify exact protected release readiness
-        if: steps.deploy-attempt.outcome == 'success'
+        id: ready
+        if: steps.enable-ingress-confirmation.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          DEPLOY_ATTEMPT_ARTIFACT_ID: ${{ steps.deploy-attempt.outputs.artifact-id }}
+          DEPLOY_ATTEMPT_ARCHIVE_DIGEST: ${{ steps.deploy-attempt.outputs.artifact-digest }}
+          DEPLOY_ATTEMPT_RECEIPT_SHA256: ${{ steps.plan-deploy.outputs.digest }}
         run: node scripts/deployment-cloudflare-staging.mjs readiness
       - name: Observe the read-only authenticated Chromium journey
         id: browser
-        if: steps.deploy-attempt.outcome == 'success'
+        if: steps.ready.outcome == 'success'
         timeout-minutes: 3
         env:
           APPLICATION_ENVIRONMENT: staging
@@ -332,11 +414,55 @@ jobs:
           STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          DEPLOY_ATTEMPT_ARTIFACT_ID: ${{ steps.deploy-attempt.outputs.artifact-id }}
+          DEPLOY_ATTEMPT_ARCHIVE_DIGEST: ${{ steps.deploy-attempt.outputs.artifact-digest }}
+          DEPLOY_ATTEMPT_RECEIPT_SHA256: ${{ steps.plan-deploy.outputs.digest }}
         run: node scripts/deployment-cloudflare-staging.mjs readiness
+
+      - name: Record intent for the approved staging route
+        id: plan-close-ingress
+        if: ${{ !cancelled() && steps.admit.outcome == 'success' && (inputs.mode == 'recover' || steps.deploy-attempt.outcome == 'success') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
+          DEPLOY_ATTEMPT_ARTIFACT_ID: ${{ steps.deploy-attempt.outputs.artifact-id }}
+          DEPLOY_ATTEMPT_ARCHIVE_DIGEST: ${{ steps.deploy-attempt.outputs.artifact-digest }}
+          DEPLOY_ATTEMPT_RECEIPT_SHA256: ${{ steps.plan-deploy.outputs.digest }}
+        run: node scripts/deployment-cloudflare-staging.mjs attest close-ingress
+      - name: Publish immutable intent for the approved staging route
+        id: close-ingress-attempt
+        if: ${{ !cancelled() && steps.plan-close-ingress.outputs.needed == 'true' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: deployment-${{ github.run_id }}-close-ingress-intent
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/close-ingress-attempt.json
+          if-no-files-found: error
+      - name: Apply and independently verify the approved staging route
+        id: close-ingress
+        if: ${{ !cancelled() && steps.close-ingress-attempt.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
+          STAGING_CLOUDFLARE_WRITE_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_WRITE_TOKEN }}
+          DEPLOY_ATTEMPT_ARTIFACT_ID: ${{ steps.deploy-attempt.outputs.artifact-id }}
+          DEPLOY_ATTEMPT_ARCHIVE_DIGEST: ${{ steps.deploy-attempt.outputs.artifact-digest }}
+          DEPLOY_ATTEMPT_RECEIPT_SHA256: ${{ steps.plan-deploy.outputs.digest }}
+          ATTEMPT_ARTIFACT_ID: ${{ steps.close-ingress-attempt.outputs.artifact-id }}
+          ATTEMPT_ARCHIVE_DIGEST: ${{ steps.close-ingress-attempt.outputs.artifact-digest }}
+          ATTEMPT_RECEIPT_SHA256: ${{ steps.plan-close-ingress.outputs.digest }}
+        run: node scripts/deployment-cloudflare-staging.mjs apply close-ingress
+      - name: Publish confirmation for the approved staging route
+        id: close-ingress-confirmation
+        if: ${{ !cancelled() && steps.close-ingress.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: deployment-${{ github.run_id }}-close-ingress-confirmation
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/close-ingress-confirmation.json
+          if-no-files-found: error
 
       - name: Reconcile prior effects and record any consumer detach intent
         id: plan-detach
-        if: ${{ !cancelled() && steps.admit.outcome == 'success' && (inputs.mode == 'recover' || steps.deploy-attempt.outcome == 'success') }}
+        if: ${{ !cancelled() && steps.plan-close-ingress.outcome == 'success' && (steps.plan-close-ingress.outputs.needed == 'false' || steps.close-ingress-confirmation.outcome == 'success') }}
         env:
           GH_TOKEN: ${{ github.token }}
           STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}

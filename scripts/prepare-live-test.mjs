@@ -100,13 +100,14 @@ async function prepare(args) {
   const description = describeRequest(request, staging, source, revision, Date.now());
   if (description.status === "blocked") return description;
   const environmentPath = "environments/" + description.context.environment;
+  const historyRules = description.inputs ? runHistories(description) : [];
   const [workflow, environment, inventories, predecessors, dispatch, histories] = await Promise.all([
     get("actions/workflows/" + request.workflow),
     get(environmentPath),
     Promise.all(activeStatuses.map(status => get("actions/runs?event=workflow_dispatch&status=" + status + "&per_page=100"))),
     readPredecessors(description),
-    readDispatch(request.dispatch?.runId),
-    Promise.all(runHistories(description).map(async rule => {
+    readDispatch(description.inputs ? request.dispatch?.runId : undefined),
+    Promise.all(historyRules.map(async rule => {
       const params = new URLSearchParams({ event: "workflow_dispatch", ...rule.query, per_page: "100" });
       const inventory = await get("actions/workflows/" + rule.workflow + "/runs?" + params);
       return { rule, inventory };
