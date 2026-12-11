@@ -378,13 +378,12 @@ export function stageCloudflare(authority, { readToken, writeToken, request = fe
 
   async function verifyAccountIngress() {
     const [zones, subdomain, domains] = await Promise.all([
-      call(`/zones?account.id=${authority.accountId}&page=1&per_page=20`, { zoned: true, collection: true }),
+      readList(`/zones?account.id=${authority.accountId}&page=1&per_page=20`, { zoned: true }),
       call("/workers/subdomain"),
       readList(`/workers/domains?service=${workerName}`),
     ]);
     const label = subdomain.result?.subdomain;
-    requireStaging(completeCollection(zones.result, zones.result_info) && zones.result_info?.total_count === 0 &&
-      zones.result.length === 0 && domains.length === 0 && accountSubdomainPattern.test(label ?? "") &&
+    requireStaging(zones.length === 0 && domains.length === 0 && accountSubdomainPattern.test(label ?? "") &&
       hostname === `${workerName}.${label}.workers.dev`, "INGRESS_UNCONFIRMED");
   }
 
@@ -533,18 +532,23 @@ export function stageCloudflare(authority, { readToken, writeToken, request = fe
     return { workerId, settings };
   }
 
-  async function recoverBaseline(workerSha256, versionSha256) {
+  async function recoverBaselineWorker(workerSha256) {
     const workerId = await findWorker();
     requireStaging(workerId !== null && sha256(workerId) === workerSha256, "BASELINE_UNCONFIRMED");
+    return workerId;
+  }
+
+  async function recoverBaselineVersion(workerId, versionSha256) {
     const versions = await readList(`${workerPath}/${workerId}/versions?page=1&per_page=100`);
     const known = versions.filter(version => uuid.test(version?.id ?? "") && sha256(version.id) === versionSha256);
     requireStaging(known.length === 1, "BASELINE_UNCONFIRMED");
     await requireInertVersion(workerId, known[0].id);
-    return { workerId, versionId: known[0].id };
+    return known[0].id;
   }
 
   return {
-    observe, observeIngress, requireClosedRollout, verifyBeforeMetadata, verifyBeforeBaseline, recoverBaseline,
+    observe, observeIngress, requireClosedRollout, verifyBeforeMetadata, verifyBeforeBaseline,
+    recoverBaselineWorker, recoverBaselineVersion,
     createWorker: () => call(workerPath, { method: "POST", write: true,
       body: { name: workerName, subdomain: disabledUrls, observability: stagingObservability } }),
     publishInert: workerId => call(`${workerPath}/${workerId}/versions?deploy=true`, {
@@ -745,7 +749,7 @@ function readBoundReceipt(path, expected) {
   return JSON.parse(bytes.toString("utf8"));
 }
 
-async function previousBaseline(context, env, authority, provider) {
+async function previousBaseline(context, env, authority, provider, { workerOnly = false } = {}) {
   const value = await requireGithubRun(env.BASELINE_RUN_ID, "baseline", context, authority, env.GH_TOKEN, true);
   requireStaging(value.conclusion === "success", "PREDECESSOR_INVALID");
   requireNamedArtifact(await readRunArtifacts(env.BASELINE_RUN_ID, env.GH_TOKEN), env.BASELINE_RUN_ID, "baseline-confirmation");
@@ -755,7 +759,10 @@ async function previousBaseline(context, env, authority, provider) {
     baseline.operation === "publish-baseline" && hashPattern.test(baseline.worker ?? "") &&
     hashPattern.test(baseline.version ?? "") && hashPattern.test(baseline.deployment ?? ""), "PREDECESSOR_INVALID");
   requireRetainedSettings(baseline.settings, baseline.settings);
-  return { ...baseline, ...await provider.recoverBaseline(baseline.worker, baseline.version) };
+  const workerId = await provider.recoverBaselineWorker(baseline.worker);
+  if (workerOnly) return { ...baseline, workerId };
+  const versionId = await provider.recoverBaselineVersion(workerId, baseline.version);
+  return { ...baseline, workerId, versionId };
 }
 
 async function exerciseEvidence(context, env, authority, verifyPublished = false) {
@@ -860,8 +867,8 @@ function runNative(executable, args, cwd, message, extraEnvironment = {}, timeou
   }
 }
 
-function requireLiveMain(revision) {
-  const live = runNative("git", ["ls-remote", "--exit-code", "origin", "refs/heads/main"], repository, "MAIN_UNCONFIRMED");
+function requireLiveMain(revision, timeout) {
+  const live = runNative("git", ["ls-remote", "--exit-code", "origin", "refs/heads/main"], repository, "MAIN_UNCONFIRMED", {}, timeout);
   requireStaging(live === `${revision}\trefs/heads/main`, "MAIN_CHANGED");
 }
 
@@ -953,7 +960,9 @@ async function stageOperation(context, command, operation, authority, env) {
   const provider = stageCloudflare(authority, { readToken: env.STAGING_CLOUDFLARE_READ_TOKEN,
     writeToken: env.STAGING_CLOUDFLARE_WRITE_TOKEN });
   let baseline;
-  if (run.mode !== "baseline") baseline = await previousBaseline(context, env, authority, provider);
+  if (run.mode !== "baseline") {
+    baseline = await previousBaseline(context, env, authority, provider, { workerOnly: operation === "close-ingress" });
+  }
   let state;
   let priorState;
   let eligible = true;
@@ -1048,6 +1057,8 @@ async function stageOperation(context, command, operation, authority, env) {
         requireLiveMain(run.revision);
         if (operation === "deploy" || operation === "enable-ingress") {
           await provider.requireClosedRollout(state);
+          // Bound the final revision check so the provider observation stays recent.
+          requireLiveMain(run.revision, 15_000);
         }
         readAuthority(env, run.revision);
         requireForwardStagingBudget(run, authority.windowEnd, jobs);

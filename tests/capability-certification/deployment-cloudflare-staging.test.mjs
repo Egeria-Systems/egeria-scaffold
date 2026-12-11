@@ -421,9 +421,14 @@ test("the protected workflow requires dispatch and saves each write intent befor
     const apply = workflow.indexOf(`apply ${operation}`);
     assert.ok(plan >= 0 && plan < publish && publish < apply, `missing durable admission for ${operation}`);
   }
-  assert.ok(workflow.indexOf("id: close-inert-confirmation") < workflow.indexOf("attest deploy"));
-  assert.ok(workflow.indexOf("id: enable-ingress-confirmation") < workflow.indexOf("id: browser"));
-  assert.ok(workflow.indexOf("id: close-ingress-confirmation") < workflow.indexOf("attest detach"));
+  for (const [confirmation, nextStep] of [
+    ["close-inert-confirmation", "attest deploy"],
+    ["enable-ingress-confirmation", "id: browser"],
+    ["close-ingress-confirmation", "attest detach"],
+  ]) {
+    const publish = workflow.indexOf(`id: ${confirmation}`);
+    assert.ok(publish >= 0 && publish < workflow.indexOf(nextStep), `missing required confirmation before ${nextStep}`);
+  }
 });
 
 function stagedBindings() {
@@ -459,7 +464,7 @@ function observedStagingProvider() {
   const script = `/workers/scripts/${stagingWorkerName}`;
   const database = `/d1/database/${stagingDatabaseId}`;
   const zonesPath = `/client/v4/zones?account.id=${stagingAuthorityInput.accountId}&page=1&per_page=20`;
-  const zoneInfo = { page: 1, per_page: 20, count: 0, total_count: 0 };
+  const zonePagination = { info: { page: 1, per_page: 20, count: 0, total_count: 0 }, headers: {} };
   const embeddedConsumer = { consumer_id: consumerId, type: "worker", script: stagingWorkerName, dead_letter_queue: deadLetterQueueName,
     settings: { batch_size: 10, max_wait_time_ms: 5000, max_retries: 3, retry_delay: 5 } };
   const exactConsumer = { ...embeddedConsumer, queue_id: primaryQueueId, queue_name: primaryQueueName };
@@ -493,10 +498,11 @@ function observedStagingProvider() {
     if (key.endsWith("/query")) assert.match(JSON.parse(options.body).sql, /^SELECT name FROM sqlite_schema /u);
     else if (key.endsWith("/peek")) assert.deepEqual(JSON.parse(options.body), { batch_size: 1 });
     else assert.equal(options.method, "GET");
-    return Response.json({ success: true, result: resultByPath.get(key),
-      ...(key === zonesPath ? { result_info: zoneInfo } : {}) });
+    const body = { success: true, result: resultByPath.get(key) };
+    if (key === zonesPath) return Response.json({ ...body, result_info: zonePagination.info }, { headers: zonePagination.headers });
+    return Response.json(body);
   };
-  return { workerId, account, worker, script, zonesPath, zoneInfo, exactConsumer, resultByPath, request };
+  return { workerId, account, worker, script, zonesPath, zonePagination, exactConsumer, resultByPath, request };
 }
 
 test("observes candidate identity and bindings without fetching modules or writing provider data", async () => {
@@ -517,15 +523,21 @@ test("observes candidate identity and bindings without fetching modules or writi
 
 test("ingress admission requires the authoritative account origin and a complete empty zone inventory", async () => {
   const { stageCloudflare } = await entryPoint();
-  const { workerId, account, worker, zonesPath, zoneInfo, resultByPath, request } = observedStagingProvider();
+  const { workerId, account, worker, zonesPath, zonePagination, resultByPath, request } = observedStagingProvider();
   const provider = stageCloudflare(stagingAuthorityInput, { readToken: "synthetic-read-token", request });
   assert.equal((await provider.observeIngress("1".repeat(32))).workerId, workerId);
   resultByPath.set(`${account}/workers/subdomain`, { subdomain: "another-account" });
   await assert.rejects(provider.observeIngress(workerId), /DEPLOYMENT_STAGING_INGRESS_UNCONFIRMED/u);
   resultByPath.set(`${account}/workers/subdomain`, { subdomain: "staging-account" });
-  zoneInfo.total_count = 1;
-  await assert.rejects(provider.observeIngress(workerId), /DEPLOYMENT_STAGING_INGRESS_UNCONFIRMED/u);
-  zoneInfo.total_count = 0;
+  zonePagination.info.total_count = 1;
+  await assert.rejects(provider.observeIngress(workerId), /DEPLOYMENT_STAGING_PROVIDER_PAGINATION_UNCONFIRMED/u);
+  delete zonePagination.info.total_count;
+  assert.equal((await provider.observeIngress(workerId)).workerId, workerId);
+  delete zonePagination.info;
+  assert.equal((await provider.observeIngress(workerId)).workerId, workerId);
+  zonePagination.headers.link = "</client/v4/zones?page=2>; rel=next";
+  await assert.rejects(provider.observeIngress(workerId), /DEPLOYMENT_STAGING_PROVIDER_RESPONSE_UNCONFIRMED/u);
+  delete zonePagination.headers.link;
   resultByPath.set(zonesPath, [{ id: "c".repeat(32) }]);
   await assert.rejects(provider.observeIngress(workerId), /DEPLOYMENT_STAGING_INGRESS_UNCONFIRMED/u);
   resultByPath.set(zonesPath, []);
@@ -582,9 +594,13 @@ test("the staging command enforces recovery evidence and forward write deadlines
       workflow_run: { id: 12345, head_sha: revision } }],
   ]);
   let protectedRelease = "inert";
+  let beforeProviderRead = () => {};
   context.mock.method(globalThis, "fetch", async (url, options) => {
     const target = new URL(url);
-    if (target.hostname === "api.cloudflare.com") return request(url, options);
+    if (target.hostname === "api.cloudflare.com") {
+      beforeProviderRead();
+      return request(url, options);
+    }
     if (target.origin === authority.origin) {
       if (!options.headers?.["CF-Access-Client-Id"]) return new Response(null, { status: 403 });
       if (protectedRelease === "inert") return new Response(null, { status: 404 });
@@ -712,12 +728,13 @@ test("the staging command enforces recovery evidence and forward write deadlines
     await writeFile(resolve(directoryName, "generated.json"), JSON.stringify({ revision, generatedRevision: revision, lock: digest(lock) }));
     const candidateDeployment = "6aa21000-0000-4000-8000-000000000008";
     let nativeCalls = 0;
+    let liveRevision = revision;
     let changeDuringMain = () => {};
     const localCommands = check.mock.method(childProcess, "execFileSync", (program, args) => {
       if (program === "git") {
         assert.deepEqual(args, ["ls-remote", "--exit-code", "origin", "refs/heads/main"]);
         changeDuringMain();
-        return `${revision}\trefs/heads/main\n`;
+        return `${liveRevision}\trefs/heads/main\n`;
       }
       if (program === "node") return "";
       if (program === "pnpm") return "4.148.0";
@@ -776,8 +793,16 @@ test("the staging command enforces recovery evidence and forward write deadlines
       /DEPLOYMENT_STAGING_INGRESS_UNCONFIRMED/u);
     await assert.rejects(readFile(resolve(directoryName, "enable-ingress-started.json")), { code: "ENOENT" });
     assert.deepEqual(toggles, [false]);
-    changeDuringMain = () => {};
     metadata.subdomain.enabled = false;
+    changeDuringMain = () => {
+      beforeProviderRead = () => { liveRevision = "f".repeat(40); };
+    };
+    await assert.rejects(deploymentStagingCommand(["apply", "enable-ingress"], enable), /DEPLOYMENT_STAGING_MAIN_CHANGED/u);
+    await assert.rejects(readFile(resolve(directoryName, "enable-ingress-started.json")), { code: "ENOENT" });
+    assert.deepEqual(toggles, [false]);
+    beforeProviderRead = () => {};
+    changeDuringMain = () => {};
+    liveRevision = revision;
     await deploymentStagingCommand(["apply", "enable-ingress"], enable);
     protectedRelease = candidateVersion;
     await assert.rejects(deploymentStagingCommand(["readiness"], afterDeploy), /DEPLOYMENT_STAGING_ARTIFACTS_UNCONFIRMED/u);
@@ -789,10 +814,21 @@ test("the staging command enforces recovery evidence and forward write deadlines
     await assert.rejects(deploymentStagingCommand(["attest", "detach"], afterDeploy), /DEPLOYMENT_STAGING_WORKER_METADATA_UNCONFIRMED/u);
 
     resultByPath.set(deployments, { deployments: [] });
+    const inertPath = `${account}${worker}/versions/${baselineVersion}?include=modules`;
+    resultByPath.delete(inertPath);
+    check.after(() => resultByPath.set(inertPath, inert));
+    const workersPath = `${account}/workers/workers?page=1&per_page=100`;
+    const exactWorker = resultByPath.get(workersPath);
+    resultByPath.set(workersPath, [{ name: stagingWorkerName, id: "b".repeat(32) }]);
+    await assert.rejects(deploymentStagingCommand(["attest", "close-ingress"], afterDeploy),
+      /DEPLOYMENT_STAGING_BASELINE_UNCONFIRMED/u);
+    resultByPath.set(workersPath, exactWorker);
     const close = await attest("close-ingress", "12354", afterDeploy);
     await deploymentStagingCommand(["apply", "close-ingress"], close);
     assert.deepEqual(toggles, [false, true, false]);
     assert.equal(JSON.parse(await readFile(resolve(directoryName, "close-ingress-confirmation.json"), "utf8")).enabled, false);
+    await assert.rejects(deploymentStagingCommand(["attest", "park"], afterDeploy),
+      /DEPLOYMENT_STAGING_PROVIDER_RESPONSE_UNCONFIRMED/u);
   });
 
   await context.test("the final main lookup cannot spend the runner containment reserve", async check => {
