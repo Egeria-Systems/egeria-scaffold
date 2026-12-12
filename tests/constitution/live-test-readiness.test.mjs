@@ -96,7 +96,8 @@ async function fixture(t, workflow = diagnostic, runCase = "inspect", environmen
     'if (args.slice(0, -1).join(" ") !== "api --hostname github.com --method GET" || !path.startsWith(repo)) process.exit(99);',
     'const fixture = JSON.parse(fs.readFileSync(process.env.READINESS_TEST_GITHUB, "utf8"));',
     'const selector = path.slice(repo.length);',
-    'const calls = fs.readFileSync(process.env.READINESS_TEST_TRACE, "utf8").trim().split("\\n").map(JSON.parse);',
+    // Another fixture process may still be appending the last trace record.
+    'const calls = fs.readFileSync(process.env.READINESS_TEST_TRACE, "utf8").split("\\n").slice(0, -1).map(JSON.parse);',
     'const count = calls.filter(call => call.at(-1) === path).length;',
     'const answer = fixture[selector];',
     'if (answer?._http) { process.stderr.write("gh: raw-private-error (HTTP " + answer._http + ")\\n"); process.exit(1); }',
