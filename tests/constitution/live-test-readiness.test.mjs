@@ -13,6 +13,7 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const cli = join(root, "scripts", "prepare-live-test.mjs");
 const repository = "Egeria-Systems/egeria-scaffold";
 const diagnostic = "clarity-staging-preflight-diagnostic.yml";
+const clarityExercise = "clarity-certification.yml";
 const integration = "integration-test-deploy";
 const revision = "a".repeat(40);
 const priorRevision = "b".repeat(40);
@@ -25,7 +26,15 @@ const workflowId = 300;
 const currentRunId = 1320;
 const revisionHistoryPath = workflow =>
   "actions/workflows/" + workflow + "/runs?event=workflow_dispatch&head_sha=" + revision + "&per_page=100";
-const previousRunId = 47969037937;
+const previousRunId = 48718096362;
+const oldClarityRevision = "ab78b37782e19f942f1f0ce79a59414ac1de61e5";
+const closureEvidence = "clarity-closure";
+const clarityFixed = [previousRunId, clarityExercise, [
+  { id: 16542354228, name: "clarity-staging-parked-worker-identity",
+    metadata: { digest: "sha256:7b3f27d7986ebb98f0cec59e427df1cbcf32b1afd22a6740e988cd4b3c993092" } },
+  { id: 16544033693, name: "clarity-staging-closure",
+    metadata: { digest: "sha256:e6b0872cb05d9c8a6d56db10e66f178562d7feeae09850c7f98b9294895c8b74" } },
+], { head_sha: oldClarityRevision, conclusion: "failure" }];
 const expiry = new Date(Date.now() + 6 * 60 * 60_000).toISOString();
 const observed = new Date(Date.now() - 60_000).toISOString();
 const afterExercise = new Date(Date.parse(observed) + 1_000).toISOString();
@@ -139,14 +148,7 @@ async function fixture(t, workflow = diagnostic, runCase = "inspect", environmen
   for (const status of activeStatuses) {
     content["actions/runs?event=workflow_dispatch&status=" + status + "&per_page=100"] = { total_count: 0, workflow_runs: [] };
   }
-  if (workflow === diagnostic) {
-    const fixedRevision = "e54ab959bfa9397e1ae18ad1839b1abcdd6800cd";
-    const prior = run(previousRunId, "web3forms-certification.yml", { head_sha: fixedRevision });
-    stage.evidence["web3forms-closure"] = proof({ runs: [bindRun(content, prior, [
-      artifact(16129555254, "web3forms-staging-parked-worker-identity", prior.id, fixedRevision),
-      artifact(16129525479, "web3forms-staging-closure", prior.id, fixedRevision),
-    ])] });
-  }
+  if (workflow === diagnostic) addProof({ content, stage, request }, closureEvidence, [clarityFixed]);
   async function invoke({ now } = {}) {
     const files = [JSON.stringify(request), JSON.stringify(staging)];
     await Promise.all([writeFile(trace, ""), writeFile(snapshot, JSON.stringify(content)),
@@ -368,7 +370,7 @@ test("missing environment, rotated token and expired evidence block launch with 
   assert.equal(missing.result.approvalKey, undefined);
   current.content[current.envPath] = current.metadata;
   current.secrets[1].updated_at = new Date().toISOString();
-  current.stage.evidence["web3forms-closure"].validUntil = observed;
+  current.stage.evidence[closureEvidence].validUntil = observed;
   const stale = await current.invoke();
   assert.deepEqual(stale.result.blockers.sort(), ["credential_metadata_unverified", "prerequisite_unverified"]);
   assert.equal(stale.result.approvalKey, undefined);
@@ -507,10 +509,6 @@ const calendlyFixed = [47917238124, calendly, [
   { id: 16107973993, name: "booking-calendly-parked-worker-identity" },
   { id: 16107762964, name: "booking-calendly-staging-closure" },
 ], { head_sha: "80b0ae1cc489160694f57ce92223db3bf8fb37a9" }];
-const clarityFixed = [previousRunId, "web3forms-certification.yml", [
-  { id: 16129555254, name: "web3forms-staging-parked-worker-identity" },
-  { id: 16129525479, name: "web3forms-staging-closure" },
-], { head_sha: "e54ab959bfa9397e1ae18ad1839b1abcdd6800cd" }];
 
 const schedule = new Date(Math.floor(Date.now() / 60_000 + 45) * 60_000).toISOString();
 const d1Inputs = { authority_sha256: authority, scheduled_time_utc: schedule, recovery_timestamp_utc: observed,
@@ -572,7 +570,7 @@ const admissions = [
     ], { head_sha: "46bb563a465263915ed492207952743aa7f366a2", conclusion: "failure" }],
   ]], ["calendly-event"]]],
   ["web3forms-certification.yml", "exercise", integration, {}, [["calendly-closure", [calendlyFixed]], ["web3forms-form"]]],
-  ["clarity-certification.yml", "exercise", integration, {}, [["web3forms-closure", [clarityFixed]], ["clarity-settings"]]],
+  [clarityExercise, "exercise", integration, {}, [[closureEvidence, [clarityFixed]], ["clarity-settings"]]],
   [diagnostic, "inspect", integration, {}, []],
   ["synthetic-client-journey.yml", "exercise", synthetic, { cloudflare_web_analytics_site_token: "eaeadadabbbbccccddddeeeeaaaabbbb" },
     [["synthetic-target", [], ["cloudflare_web_analytics_site_token"]]]],
@@ -992,10 +990,10 @@ test("missing run-specific inputs and lane evidence identify every known prerequ
   assert.deepEqual((await current.invoke()).result.missingInputs.sort(), Object.keys(d1Inputs).sort());
   const diagnosticRun = await fixture(t);
   delete diagnosticRun.stage.setup;
-  delete diagnosticRun.stage.evidence["web3forms-closure"];
+  delete diagnosticRun.stage.evidence[closureEvidence];
   delete diagnosticRun.stage.lease;
   const { result } = await diagnosticRun.invoke();
-  assert.deepEqual(result.missingPrerequisites, ["web3forms-closure"]);
+  assert.deepEqual(result.missingPrerequisites, [closureEvidence]);
   assert.ok(result.blockers.includes("staging_record_unverified"));
   assert.ok(result.blockers.includes("lease_unverified"));
   assert.equal(result.approvalKey, undefined);
@@ -1023,8 +1021,8 @@ test("combined exercise inherits only its exact held baseline and selected revie
 });
 
 test("a predecessor proof includes the digest available for its hosted artifact", async t => {
-  const current = await fixture(t);
-  const [predecessor] = current.stage.evidence["web3forms-closure"].runs;
+  const current = await admittedCase(t, admissions.find(row => row[0] === "web3forms-certification.yml"));
+  const [predecessor] = current.stage.evidence["calendly-closure"].runs;
   const [reference] = predecessor.artifacts;
   delete reference.digest;
   const missing = await current.invoke();
@@ -1033,6 +1031,64 @@ test("a predecessor proof includes the digest available for its hosted artifact"
   const inventory = current.content["actions/runs/" + predecessor.id + "/artifacts?per_page=100"];
   delete inventory.artifacts.find(entry => entry.id === reference.id).digest;
   assert.equal((await current.invoke()).result.status, "ready_to_queue");
+});
+
+test("both Clarity routes admit the retained closure and refuse unpinned predecessor evidence", async t => {
+  const exercise = admissions.find(row => row[0] === clarityExercise);
+  const inspection = admissions.find(row => row[0] === diagnostic);
+  const cases = [
+    ["stale Web3Forms receipt", current => addProof(current, closureEvidence, [[47969037937,
+      "web3forms-certification.yml", [
+        { id: 16129555254, name: "web3forms-staging-parked-worker-identity" },
+        { id: 16129525479, name: "web3forms-staging-closure" },
+      ], { head_sha: "e54ab959bfa9397e1ae18ad1839b1abcdd6800cd" }]])],
+    ["wrong attempt", (_current, { hostedRun }) => { hostedRun.run_attempt = 2; }],
+    ["wrong conclusion", (_current, { hostedRun, recordedRun }) => {
+      hostedRun.conclusion = recordedRun.conclusion = "success";
+    }],
+    ["missing hosted and recorded digests", (_current, { inventory, recordedRun }) => {
+      delete inventory.artifacts[0].digest;
+      delete recordedRun.artifacts[0].digest;
+    }],
+    ["changed hosted and recorded digests", (_current, { inventory, recordedRun }) => {
+      inventory.artifacts[1].digest = recordedRun.artifacts[1].digest = "sha256:" + hash("substitute");
+    }],
+    ["ambiguous archive", (_current, { inventory }) => {
+      inventory.artifacts.push({ ...inventory.artifacts[0], id: 98765 });
+      inventory.total_count++;
+    }],
+    ["artifact identifier reused under another name", (_current, { inventory }) => {
+      inventory.artifacts.push({ ...inventory.artifacts[0], name: "unrelated-receipt" });
+      inventory.total_count++;
+    }],
+    ["non-ancestral predecessor", current => {
+      current.content["compare/" + oldClarityRevision + "..." + revision + "?per_page=1"].behind_by = 1;
+    }],
+  ];
+  const state = current => ({
+    hostedRun: current.content["actions/runs/" + previousRunId],
+    inventory: current.content["actions/runs/" + previousRunId + "/artifacts?per_page=100"],
+    recordedRun: current.stage.evidence[closureEvidence].runs[0],
+  });
+  for (const route of [exercise, inspection]) {
+    await t.test(route[1], async t => {
+      const current = await admittedCase(t, route);
+      const { inventory } = state(current);
+      inventory.artifacts.push(artifact(98765, "clarity-staging-traffic-checkpoint", previousRunId, oldClarityRevision));
+      inventory.total_count++;
+      const accepted = await current.invoke();
+      assert.equal(accepted.result.status, "ready_to_queue", JSON.stringify(accepted.result));
+      for (const [name, change] of cases) {
+        await t.test(name, async t => {
+          const candidate = await admittedCase(t, route);
+          change(candidate, state(candidate));
+          const refused = await candidate.invoke();
+          assert.equal(refused.result.status, "blocked");
+          assert.deepEqual(refused.result.missingPrerequisites, [closureEvidence]);
+        });
+      }
+    });
+  }
 });
 
 test("paired Analytics evidence includes the selected shared artifact digest", async t => {
@@ -1069,7 +1125,7 @@ test("an expired setup record reports independent lease, slot, prerequisite and 
   current.stage.lease.validUntil = observed;
   current.stage.secrets.CLOUDFLARE_DEPLOY_API_TOKEN.validUntil = observed;
   current.stage.variables.DEPLOY_URL = stageVersion;
-  current.stage.evidence["web3forms-closure"].validUntil = observed;
+  current.stage.evidence[closureEvidence].validUntil = observed;
   current.stage.dispatchGrants = [];
   const { result } = await current.invoke();
   assert.deepEqual([...result.blockers].sort(), [
@@ -1077,7 +1133,7 @@ test("an expired setup record reports independent lease, slot, prerequisite and 
     "configuration_metadata_unverified", "prerequisite_unverified", "preparatory_dispatch_unverified",
   ].sort());
   assert.deepEqual(result.missingCredentials, ["CLOUDFLARE_DEPLOY_API_TOKEN"]);
-  assert.deepEqual(result.missingPrerequisites, ["web3forms-closure"]);
+  assert.deepEqual(result.missingPrerequisites, [closureEvidence]);
   assert.equal(result.approvalKey, undefined);
 });
 
