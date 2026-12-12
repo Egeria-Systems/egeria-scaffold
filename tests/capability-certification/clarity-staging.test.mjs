@@ -179,7 +179,7 @@ const safeReceipt = {
   persistedDenial: { attempts: 0, cookieCount: 0, preference: "denied" },
   grant: {
     preference: "granted", adStorageDenied: true,
-    tagStatus: 200, collectionStatus: 204,
+    tagStatus: 200, sdkStatus: 200, collectionStatus: 204,
     cookies: [{ name: "_clck", scope: "account-site", path: "/" }],
   },
   withdrawal: { attempts: 0, cookieCount: 0, preference: "denied", blockedBeforeReload: 0 },
@@ -193,6 +193,8 @@ test("accepts only a redacted bounded consent and transport receipt for its exac
     { persistedDenial: { ...safeReceipt.persistedDenial, cookieCount: 1 } },
     { grant: { ...safeReceipt.grant, adStorageDenied: false } },
     { grant: { ...safeReceipt.grant, tagStatus: 101 } },
+    { grant: { ...safeReceipt.grant, sdkStatus: undefined } },
+    { grant: { ...safeReceipt.grant, sdkStatus: 302 } },
     { grant: { ...safeReceipt.grant, collectionStatus: 101 } },
     { grant: { ...safeReceipt.grant, collectionStatus: 302 } },
     { grant: { ...safeReceipt.grant, cookies: [] } },
@@ -209,7 +211,7 @@ test("accepts only a redacted bounded consent and transport receipt for its exac
 test("controlled preview proves cleanup of both host and account-site cookie scopes", () => {
   const controlled = {
     ...safeReceipt, mode: "controlled",
-    grant: { ...safeReceipt.grant, cookies: [
+    grant: { preference: "granted", adStorageDenied: true, tagStatus: 200, collectionStatus: 204, cookies: [
       { name: "_clck", scope: "exact-host", path: "/" },
       { name: "_clsk", scope: "account-site", path: "/" },
     ] },
@@ -222,16 +224,18 @@ test("controlled preview proves cleanup of both host and account-site cookie sco
 test("failed live runs retain only bounded provider lane dispositions and refusal counts", () => {
   const checkpoint = {
     mode: "live",
-    lanes: { tag: 200, collection: "unconfirmed" },
+    lanes: { tag: 200, sdk: 200, collection: "unconfirmed" },
     refusals: { applicationMethod: 1, applicationDiagnostic: 7, unsupportedRoute: 1, consentOrWindow: 0, budget: 0, providerTransport: 1 },
   };
   assert.deepEqual(readClarityTrafficCheckpoint(checkpoint), checkpoint);
-  assert.deepEqual(readClarityTrafficCheckpoint({ ...checkpoint, lanes: { tag: 200, collection: 307 } }).lanes,
-    { tag: 200, collection: 307 });
+  assert.deepEqual(readClarityTrafficCheckpoint({ ...checkpoint, lanes: { tag: 200, sdk: 200, collection: 307 } }).lanes,
+    { tag: 200, sdk: 200, collection: 307 });
   for (const changes of [
     { mode: "controlled" },
     { lanes: { ...checkpoint.lanes, body: "private" } },
-    { lanes: { tag: "not-attempted", collection: 200 } },
+    { lanes: { tag: "not-attempted", sdk: 200, collection: "not-attempted" } },
+    { lanes: { tag: 200, sdk: 404, collection: 200 } },
+    { lanes: { tag: 200, collection: "not-attempted" } },
     { lanes: { ...checkpoint.lanes, collection: 700 } },
     { refusals: { ...checkpoint.refusals, unsupportedRoute: 17 } },
     { headers: { cookie: "private" } },
@@ -248,7 +252,7 @@ test("the checkpoint command emits closed-schema failure evidence without exposi
   await mkdir(directory, { mode: 0o700 });
   const file = join(directory, "browser-result.json.checkpoint");
   const checkpoint = {
-    mode: "live", lanes: { tag: 200, collection: "unconfirmed" },
+    mode: "live", lanes: { tag: 200, sdk: 200, collection: "unconfirmed" },
     refusals: { applicationMethod: 0, applicationDiagnostic: 0, unsupportedRoute: 0, consentOrWindow: 0, budget: 0, providerTransport: 1 },
   };
   const runCommand = () => spawnSync(process.execPath, ["scripts/clarity-staging.mjs", "browser-checkpoint"], {
@@ -257,12 +261,12 @@ test("the checkpoint command emits closed-schema failure evidence without exposi
       GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_RUN_ATTEMPT: "1", GITHUB_SHA: revision,
       EXPECTED_REVISION: revision, DEPLOY_URL: origin },
   });
-  const tagUpgrade = { ...checkpoint, lanes: { tag: 101, collection: "not-attempted" } };
-  const admitted = [checkpoint, tagUpgrade, { ...checkpoint, lanes: { tag: 200, collection: 101 } }];
+  const tagUpgrade = { ...checkpoint, lanes: { tag: 101, sdk: "not-attempted", collection: "not-attempted" } };
+  const admitted = [checkpoint, tagUpgrade, { ...checkpoint, lanes: { tag: 200, sdk: 200, collection: 101 } }];
   const rejected = [
-    { ...checkpoint, lanes: { tag: 200, collection: 103 } },
+    { ...checkpoint, lanes: { tag: 200, sdk: 200, collection: 103 } },
     { ...tagUpgrade, responseBody: "private" },
-    { ...tagUpgrade, lanes: { tag: 101, collection: 101 } },
+    { ...tagUpgrade, lanes: { tag: 101, sdk: 101, collection: "not-attempted" } },
   ];
   const output = [];
   for (const value of [...admitted, ...rejected]) {

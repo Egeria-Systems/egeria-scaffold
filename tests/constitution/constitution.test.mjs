@@ -3047,13 +3047,13 @@ test("Clarity keeps sanitized provider evidence through protected receipt public
   const browser = {
     mode: "live", freshDenial: { ...denial, preference: "absent" }, persistedDenial: denial,
     grant: {
-      preference: "granted", adStorageDenied: true, tagStatus: 200, collectionStatus: 204,
+      preference: "granted", adStorageDenied: true, tagStatus: 200, sdkStatus: 200, collectionStatus: 204,
       cookies: [{ name: "_clck", scope: "exact-host", path: "/" }],
     },
     withdrawal: { ...denial, blockedBeforeReload: 0 },
   };
   const checkpoint = {
-    mode: "live", lanes: { tag: 200, collection: 204 },
+    mode: "live", lanes: { tag: 200, sdk: 200, collection: 204 },
     refusals: { applicationMethod: 0, applicationDiagnostic: 0, unsupportedRoute: 0, consentOrWindow: 0, budget: 0, providerTransport: 0 },
   };
   const revision = "5".repeat(40);
@@ -3093,11 +3093,16 @@ test("Clarity streams only the exact pending markers and propagates browser fail
   const pnpm = join(directory, "pnpm");
   const resultPath = join(directory, "browser-result.json");
   const privateLog = join(directory, "browser.log");
-  const markers = ["Clarity provider tag request unconfirmed", "Clarity provider collection request unconfirmed"];
+  const markers = [
+    "Clarity provider tag request unconfirmed",
+    "Clarity provider sdk request unconfirmed",
+    "Clarity provider collection request unconfirmed",
+  ];
   const expectedOutput = markers.join("\n") + "\n";
   await writeFile(pnpm, String.raw`#!/bin/bash
     printf '%s\n' 'private-runner-value' 'Clarity provider tag request unconfirmed' \
-      'Clarity provider tag request unconfirmed private-runner-value' 'Clarity provider collection request unconfirmed'
+      'Clarity provider tag request unconfirmed private-runner-value' 'Clarity provider sdk request unconfirmed' \
+      'Clarity provider sdk request unconfirmed private-runner-value' 'Clarity provider collection request unconfirmed'
     printf '%s\n' 'private-browser-stderr' >&2
     exit "$BROWSER_TEST_EXIT"
   `, { mode: 0o700 });

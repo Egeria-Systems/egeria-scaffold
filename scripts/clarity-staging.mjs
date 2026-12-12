@@ -99,7 +99,7 @@ function denial(preference) {
 export function readClarityBrowserReceipt(value, mode) {
   const { grant, withdrawal } = value ?? {};
   if (!["controlled", "live"].includes(mode) || value?.mode !== mode || grant?.tagStatus !== 200 ||
-      !successfulStatus(grant.collectionStatus) || !Array.isArray(grant.cookies) ||
+      (mode === "live" && grant.sdkStatus !== 200) || !successfulStatus(grant.collectionStatus) || !Array.isArray(grant.cookies) ||
       grant.cookies.length < 1 || grant.cookies.length > 4 ||
       !Number.isSafeInteger(withdrawal?.blockedBeforeReload) ||
       withdrawal.blockedBeforeReload < 0 || withdrawal.blockedBeforeReload > 16) {
@@ -122,7 +122,11 @@ export function readClarityBrowserReceipt(value, mode) {
     mode,
     freshDenial: denial("absent"),
     persistedDenial: denial("denied"),
-    grant: { preference: "granted", adStorageDenied: true, tagStatus: 200, collectionStatus: grant.collectionStatus, cookies },
+    grant: {
+      preference: "granted", adStorageDenied: true, tagStatus: 200,
+      ...(mode === "live" ? { sdkStatus: 200 } : {}),
+      collectionStatus: grant.collectionStatus, cookies,
+    },
     withdrawal: { ...denial("denied"), blockedBeforeReload: withdrawal.blockedBeforeReload },
   };
   if (!isDeepStrictEqual(value, safeReceipt)) throw stagingError("BROWSER_INVALID");
@@ -133,16 +137,17 @@ export function readClarityTrafficCheckpoint(value) {
   const refusalKinds = ["applicationMethod", "applicationDiagnostic", "unsupportedRoute", "consentOrWindow", "budget", "providerTransport"];
   const validDisposition = (status) => status === "not-attempted" || status === "unconfirmed" || status === 101 ||
     (Number.isInteger(status) && status >= 200 && status <= 599);
-  const { tag, collection } = value?.lanes ?? {};
-  if (value?.mode !== "live" || !validDisposition(tag) || !validDisposition(collection) ||
-      (collection !== "not-attempted" && tag !== 200)) throw stagingError("CHECKPOINT_INVALID");
+  const { tag, sdk, collection } = value?.lanes ?? {};
+  if (value?.mode !== "live" || ![tag, sdk, collection].every(validDisposition) ||
+      (sdk !== "not-attempted" && tag !== 200) ||
+      (collection !== "not-attempted" && sdk !== 200)) throw stagingError("CHECKPOINT_INVALID");
 
   const refusals = Object.fromEntries(refusalKinds.map((kind) => {
     const count = value.refusals?.[kind];
     if (!Number.isSafeInteger(count) || count < 0 || count > 16) throw stagingError("CHECKPOINT_INVALID");
     return [kind, count];
   }));
-  const checkpoint = { mode: "live", lanes: { tag, collection }, refusals };
+  const checkpoint = { mode: "live", lanes: { tag, sdk, collection }, refusals };
   if (!isDeepStrictEqual(value, checkpoint)) throw stagingError("CHECKPOINT_INVALID");
   return checkpoint;
 }
