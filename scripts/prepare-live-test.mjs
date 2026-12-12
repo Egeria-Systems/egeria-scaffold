@@ -101,19 +101,19 @@ async function prepare(args) {
   if (description.status === "blocked") return description;
   const environmentPath = "environments/" + description.context.environment;
   const historyRules = description.inputs ? runHistories(description) : [];
-  const [workflow, inventories, predecessors, histories] = await Promise.all([
-    get("actions/workflows/" + request.workflow),
-    Promise.all(activeStatuses.map(status => get("actions/runs?event=workflow_dispatch&status=" + status + "&per_page=100"))),
-    readPredecessors(description),
-    Promise.all(historyRules.map(async rule => {
-      const params = new URLSearchParams({ event: "workflow_dispatch", ...rule.query, per_page: "100" });
-      const inventory = await get("actions/workflows/" + rule.workflow + "/runs?" + params);
-      return { rule, inventory };
-    })),
-  ]);
 
   async function evaluateSnapshot() {
-    const environment = await get(environmentPath);
+    const [workflow, environment, inventories, predecessors, histories] = await Promise.all([
+      get("actions/workflows/" + request.workflow),
+      get(environmentPath),
+      Promise.all(activeStatuses.map(status => get("actions/runs?event=workflow_dispatch&status=" + status + "&per_page=100"))),
+      readPredecessors(description),
+      Promise.all(historyRules.map(async rule => {
+        const params = new URLSearchParams({ event: "workflow_dispatch", ...rule.query, per_page: "100" });
+        const inventory = await get("actions/workflows/" + rule.workflow + "/runs?" + params);
+        return { rule, inventory };
+      })),
+    ]);
     const [branches, secrets, variables] = environment ? await Promise.all([
       get(environmentPath + "/deployment-branch-policies?per_page=100"),
       get(environmentPath + "/secrets?per_page=100"),

@@ -328,6 +328,24 @@ test("pending review rechecks the current environment and branch protections", a
   }
 });
 
+test("pending review rechecks the lane inventory for a new sibling run", async t => {
+  const current = await fixture(t);
+  const { result: ready } = await current.invoke();
+  setPending(current, ready.approvalKey);
+  const path = "actions/runs?event=workflow_dispatch&status=in_progress&per_page=100";
+  current.content[path] = {
+    _after: "actions/runs/" + currentRunId,
+    prior: current.content[path],
+    current: { total_count: 1, workflow_runs: [
+      run(currentRunId + 1, "booking-calendly-certification.yml", { status: "in_progress", conclusion: null }),
+    ] },
+  };
+  const { result } = await current.invoke();
+  assert.deepEqual(result.blockers, ["staging_busy"]);
+  assert.equal(result.reviewKey, undefined);
+  assert.equal(result.reviewUrl, undefined);
+});
+
 test("a run cancelled during the final credential check keeps its monitoring link", async t => {
   const current = await fixture(t);
   const { result: ready } = await current.invoke();
@@ -1168,6 +1186,30 @@ test("a failed matrix qualification reports the bound run even while another job
   const { result: skipped } = await current.invoke();
   assert.deepEqual(skipped.blockers, ["protected_job_skipped"]);
   assert.equal(skipped.runUrl, result.runUrl);
+});
+
+test("pending D1 review rechecks the single dispatch for its revision", async t => {
+  const current = await admittedCase(t, admissions.find(row => row[0] === d1Exercise && row[1] === "exercise"));
+  const { result: ready } = await current.invoke();
+  setPending(current, ready.approvalKey);
+  const runPath = "actions/runs/" + currentRunId;
+  current.content[runPath + "/jobs?filter=latest&per_page=100"] = {
+    total_count: 2, jobs: [
+      { name: "qualify", status: "completed", conclusion: "success", run_attempt: 1 },
+      { name: "verify-and-deploy", status: "queued", conclusion: null, run_attempt: 1 },
+    ],
+  };
+  const historyPath = revisionHistoryPath(d1Exercise);
+  current.content[historyPath] = {
+    _after: runPath,
+    prior: current.content[historyPath],
+    current: { total_count: 2, workflow_runs: [current.content[runPath],
+      run(currentRunId + 1, d1Exercise, { conclusion: "cancelled" })] },
+  };
+  const { result } = await current.invoke();
+  assert.deepEqual(result.blockers, ["dispatch_history_unverified"]);
+  assert.equal(result.reviewKey, undefined);
+  assert.equal(result.reviewUrl, undefined);
 });
 
 test("a bound D1 run stays verifiable when its window for new approval has passed", async t => {
