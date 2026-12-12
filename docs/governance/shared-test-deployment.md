@@ -24,6 +24,8 @@ Choose the owning procedure for the workflow and mode. Each procedure defines th
 
 ## Prepare a live run
 
+Use the [scoped Git and GitHub delivery approval](review-and-contribution.md#git-and-github-delivery-for-live-tests-and-certifications) for related source work in the current thread or a handoff.
+
 Use the existing owner runbook and lease record for the workflow in the [index](#live-workflow-index). The orchestrator maintains one private staging index across runs and worktrees. Populate or refresh it from the owner's verified staging records, installed credential metadata and approved dispositions. Keep the same lane while the resources, controls, custody and evidence remain eligible. Update only the expired or changed entries. Keep credentials in the approved secret store. Keep the index and individual requests in durable Git-ignored private storage. Record the absolute index and active handoff paths in the existing owner runbook so another worktree or orchestrator can recover the same records.
 
 Run readiness locally with the repository's pinned Node and installed dependencies, using the existing GitHub sign-in with authorized metadata access.

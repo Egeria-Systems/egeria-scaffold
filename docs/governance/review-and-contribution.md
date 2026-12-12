@@ -117,6 +117,8 @@ Admission must pass for a builder candidate. The clean-checkout command validate
 
 Apply this protocol to every repository-governed non-production live test against a deployed target or a live provider's test resource. It covers compatibility and smoke tests, protected capability and synthetic journeys, and their diagnostics, continuations and recovery operations. The [live workflow index](shared-test-deployment.md#live-workflow-index) routes the repository's current workflows to their owning procedures. Source-plan approval, production operations, publication and certification outcome acceptance follow their own gates.
 
+Use the [Git and GitHub delivery approval](#git-and-github-delivery-for-live-tests-and-certifications) for the related repository work.
+
 Use the [readiness check](shared-test-deployment.md#prepare-a-live-run) before asking for launch approval. It reuses current staging, ownership, credential-expiry and disposition records, checks the latest eligible revision, and reports remaining setup blockers together. Where preparatory dispatch is already authorized, follow the exact first attempt to its pending GitHub environment review before asking for the one run decision. Checks that need protected credentials run in their authorized job or owner path.
 
 One explicit human decision may authorize a non-production live test and its individually listed external actions. Before approval, record the exact revision, workflow, environment, provider account and resources, synthetic data, credential scopes, spend limit, time window, permitted attempts, and required evidence. List the actual effects, including any dispatch, corrective writes, containment, restart or continuation, cleanup, and deletion. Give each action an owner, a verifiable target and preconditions, and an observable result. When a temporary resource does not yet exist, bind its approved account, type, and creation parameters and capture its exact identity from the provider at creation. Approval expires with the recorded window or admission limits.
@@ -152,6 +154,14 @@ A dedicated branch and isolated worktree are required when implementation become
 ### Commit and push authorization
 
 For work on this builder repository, the user or another agent acting under the user's delegated authority may preapprove in-scope commits and pushes to the task branch. The user's request for automatic delivery, to create a pull request, or to address pull-request review comments preapproves the commits and pushes needed to fulfill that request. Proceed on that authority within its scope and follow the applicable review and verification requirements.
+
+### Git and GitHub delivery for live tests and certifications
+
+Apply this policy in every repository-governed live-test and certification thread, including worker, review, and follow-up threads. One source-delivery decision covers the routine Git and GitHub steps for the approved changes. An explicit request to open or update a pull request authorizes the routine steps needed for that delivery. A live-run approval may include source delivery when it explicitly covers both scopes.
+
+Record the repository, approved change scope, task branch, target branch, and requested pull request action in the existing handoff. When work continues in another thread, the authorized owner reuses the recorded decision. Carry out the necessary ref and diff checks, stage and commit the reviewed changes, push to the approved task branch, and open or update the authorized pull request. Verify the published head and follow its checks and review status under the same decision.
+
+Use the [publication procedure](#publishing-a-builder-pull-request-for-review) to verify the delivery and account for automatic effects. Follow the [verified-final-diff gate](#gate-3-verified-final-diff-approval) and [live-run approval requirements](#live-run-approval-and-recovery) for their separate decisions. Use existing command and tool permissions. Raise a new approval only for a material scope change, a separately gated action, or an actual permission request that prevents progress.
 
 ## Accepted-baseline reconciliation
 
