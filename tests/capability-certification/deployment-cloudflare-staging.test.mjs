@@ -956,8 +956,11 @@ test("closure reconciliation binds the original run and restores only a verified
       const inventory = (id, names) => ({ total_count: names.length, artifacts: names.map(name => ({
         name: `deployment-${id}-${name}`, expired: false, digest: archive })) });
       const review = [{ state: "approved", environments: [{ name: "deployment-certification-staging" }], user: { login: original.reviewer } }];
+      const comparisonPath = `compare/${revision}...${replacement.revision}?per_page=1`;
+      const ancestry = { status: "ahead", merge_base_commit: { sha: revision }, behind_by: 0 };
       const github = new Map([
-        [`compare/${revision}...${replacement.revision}?per_page=1`, { status: "ahead", merge_base_commit: { sha: revision }, behind_by: 0 }],
+        [comparisonPath, { ...ancestry, files: [{ patch: "x".repeat(65_536) }] }],
+        [`${comparisonPath}&page=2`, ancestry],
         [`actions/runs/${baselineRunId}`, previousRun(baselineRunId, "baseline", "success")],
         [`actions/runs/${exercise.runId}`, previousRun(exercise.runId, "exercise", "failure")],
         [`actions/runs/${baselineRunId}/approvals`, review], [`actions/runs/${exercise.runId}/approvals`, review],
@@ -975,9 +978,11 @@ test("closure reconciliation binds the original run and restores only a verified
       let liveRevision = replacement.revision;
       let mainChecked = false;
       let rolloutReadsAfterMain = 0;
+      let providerReads = 0;
       check.mock.method(globalThis, "fetch", async (url, options) => {
         const target = new URL(url);
         if (target.hostname === "api.cloudflare.com") {
+          providerReads++;
           assert.equal(options.headers.Authorization, "Bearer synthetic-read-token");
           if (scenario === "main drift" && mainChecked && target.pathname.endsWith("/deployments") && ++rolloutReadsAfterMain === 4) {
             liveRevision = "f".repeat(40);
@@ -1045,6 +1050,10 @@ test("closure reconciliation binds the original run and restores only a verified
         history.workflow_runs.push({ ...currentRun, id: "12361" });
         history.total_count++;
         await assert.rejects(deploymentStagingCommand(["admit"], env), /DISPATCH_INVALID/u);
+        github.set(`${comparisonPath}&page=2`, { status: "diverged", merge_base_commit: { sha: "f".repeat(40) }, behind_by: 1 });
+        await assert.rejects(deploymentStagingCommand(["attest", "restore-inert"], env), /PREDECESSOR_INVALID/u);
+        assert.equal(providerReads, 0);
+        github.set(`${comparisonPath}&page=2`, ancestry);
         await deploymentStagingCommand(["attest", "restore-inert"], env);
         await deploymentStagingCommand(["closure"], env);
         assert.equal((await read("closure")).rollout, "audited-park");
