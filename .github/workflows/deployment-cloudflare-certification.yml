@@ -8,7 +8,7 @@ on:
         description: Approved staging operation
         required: true
         type: choice
-        options: [baseline, exercise, recover]
+        options: [baseline, exercise, recover, reconcile]
       expected_revision:
         description: Exact approved main revision
         required: true
@@ -38,6 +38,9 @@ on:
       exercise_effects_sha256:
         description: SHA-256 of the original effect accounting when it proves deployment started
         type: string
+      reconciliation_scope:
+        description: Reviewed JSON with the original revision, authority, window and cleanup proof digests
+        type: string
 
 permissions:
   contents: read
@@ -66,6 +69,7 @@ jobs:
       EXERCISE_CONFIRMATION_SHA256: ${{ inputs.exercise_confirmation_sha256 }}
       EXERCISE_PARK_CONFIRMATION_SHA256: ${{ inputs.exercise_park_confirmation_sha256 }}
       EXERCISE_EFFECTS_SHA256: ${{ inputs.exercise_effects_sha256 }}
+      RECONCILIATION_SCOPE: ${{ inputs.reconciliation_scope }}
       STAGING_ACCOUNT_ID: ${{ secrets.STAGING_ACCOUNT_ID }}
       STAGING_ORIGIN: ${{ secrets.STAGING_ORIGIN }}
       STAGING_DATABASE_ID: ${{ secrets.STAGING_DATABASE_ID }}
@@ -109,7 +113,7 @@ jobs:
           name: deployment-${{ inputs.baseline_run_id }}-baseline-confirmation
           path: ${{ runner.temp }}/deployment-cloudflare-certification
       - name: Read the original deploy intent
-        if: inputs.mode == 'recover'
+        if: inputs.mode == 'recover' || inputs.mode == 'reconcile'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           github-token: ${{ github.token }}
@@ -117,7 +121,7 @@ jobs:
           name: deployment-${{ inputs.exercise_run_id }}-deploy-intent
           path: ${{ runner.temp }}/deployment-cloudflare-certification
       - name: Read the reviewed deploy confirmation
-        if: inputs.mode == 'recover' && inputs.exercise_confirmation_sha256 != ''
+        if: (inputs.mode == 'recover' || inputs.mode == 'reconcile') && inputs.exercise_confirmation_sha256 != ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           github-token: ${{ github.token }}
@@ -133,13 +137,82 @@ jobs:
           name: deployment-${{ inputs.exercise_run_id }}-park-confirmation
           path: ${{ runner.temp }}/deployment-cloudflare-certification/original-park
       - name: Read the reviewed effect accounting for the original exercise
-        if: inputs.mode == 'recover' && inputs.exercise_effects_sha256 != ''
+        if: (inputs.mode == 'recover' || inputs.mode == 'reconcile') && inputs.exercise_effects_sha256 != ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.exercise_run_id }}
           name: deployment-${{ inputs.exercise_run_id }}-effects
           path: ${{ runner.temp }}/deployment-cloudflare-certification/original-effects
+
+      - name: Read the original confirmed ingress closure
+        if: inputs.mode == 'reconcile'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.exercise_run_id }}
+          name: deployment-${{ inputs.exercise_run_id }}-close-ingress-confirmation
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/original-close
+      - name: Read the original confirmed consumer detach
+        if: inputs.mode == 'reconcile'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.exercise_run_id }}
+          name: deployment-${{ inputs.exercise_run_id }}-detach-confirmation
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/original-detach
+      - name: Read the original park intent
+        if: inputs.mode == 'reconcile'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.exercise_run_id }}
+          name: deployment-${{ inputs.exercise_run_id }}-park-intent
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/original-park
+
+      - name: Prepare the binding-free inert deployment without provider credentials
+        if: inputs.mode == 'reconcile'
+        run: node scripts/deployment-cloudflare-staging.mjs prepare-inert
+      - name: Reconcile original closure evidence and record any restoration intent
+        id: plan-restore-inert
+        if: inputs.mode == 'reconcile'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
+        run: node scripts/deployment-cloudflare-staging.mjs attest restore-inert
+      - name: Install the pinned native toolchain only for inert restoration
+        if: steps.plan-restore-inert.outputs.needed == 'true'
+        run: |
+          project="$RUNNER_TEMP/deployment-cloudflare-certification/project"
+          cp -R fixtures/generated/app-persistence-jobs-email-recovery-composition-0.3.0-next-16.4.5 "$project"
+          pnpm --dir "$project" install --frozen-lockfile --ignore-scripts
+      - name: Publish the immutable inert restoration intent
+        id: restore-inert-attempt
+        if: steps.plan-restore-inert.outputs.needed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: deployment-${{ github.run_id }}-restore-inert-intent
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/restore-inert-attempt.json
+          if-no-files-found: error
+      - name: Restore and verify only the closed inert Worker
+        id: restore-inert
+        if: steps.restore-inert-attempt.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
+          STAGING_CLOUDFLARE_WRITE_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_WRITE_TOKEN }}
+          ATTEMPT_ARTIFACT_ID: ${{ steps.restore-inert-attempt.outputs.artifact-id }}
+          ATTEMPT_ARCHIVE_DIGEST: ${{ steps.restore-inert-attempt.outputs.artifact-digest }}
+          ATTEMPT_RECEIPT_SHA256: ${{ steps.plan-restore-inert.outputs.digest }}
+        run: node scripts/deployment-cloudflare-staging.mjs apply restore-inert
+      - name: Publish the exact inert restoration confirmation
+        id: restore-inert-confirmation
+        if: steps.restore-inert.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: deployment-${{ github.run_id }}-restore-inert-confirmation
+          path: ${{ runner.temp }}/deployment-cloudflare-certification/restore-inert-confirmation.json
+          if-no-files-found: error
 
       - name: Inspect headless Worker absence and record intent
         id: plan-metadata
@@ -540,7 +613,10 @@ jobs:
           if-no-files-found: error
       - name: Verify closed ingress, idle topology and empty D1
         id: closure
-        if: ${{ !cancelled() && steps.plan-detach.outcome == 'success' }}
+        if: >-
+          ${{ !cancelled() && (steps.plan-detach.outcome == 'success' ||
+          (steps.plan-restore-inert.outcome == 'success' && (steps.plan-restore-inert.outputs.needed == 'false' ||
+          steps.restore-inert-confirmation.outcome == 'success'))) }}
         env:
           GH_TOKEN: ${{ github.token }}
           STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
