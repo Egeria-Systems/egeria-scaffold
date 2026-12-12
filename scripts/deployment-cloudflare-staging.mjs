@@ -1029,7 +1029,8 @@ async function reconciliationEvidence(context, env, authority, provider) {
   const { scope } = authority;
   const originalAuthority = originalStagingAuthority(authority, scope);
   const original = { ...context, run: { ...context.run, mode: "recover", revision: scope.originalRevision, approval: scope.originalApproval } };
-  const compare = await githubJson(`compare/${scope.originalRevision}...${context.run.revision}?per_page=1`, env.GH_TOKEN);
+  // GitHub retains ancestry metadata on later pages and includes file patches only on the first page.
+  const compare = await githubJson(`compare/${scope.originalRevision}...${context.run.revision}?per_page=1&page=2`, env.GH_TOKEN);
   requireStaging(compare?.status === "ahead" && compare.merge_base_commit?.sha === scope.originalRevision &&
     compare.behind_by === 0, "PREDECESSOR_INVALID");
   const baseline = await previousBaseline(original, env, originalAuthority, provider);
