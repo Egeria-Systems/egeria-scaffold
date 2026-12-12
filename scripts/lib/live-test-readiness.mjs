@@ -322,6 +322,11 @@ export function evidenceRuns(description) {
   });
 }
 
+function artifactDigestMatches(hosted, recorded) {
+  if (hosted === undefined || hosted === null) return recorded === undefined;
+  return typeof recorded === "string" && /^sha256:[a-f0-9]{64}$/u.test(recorded) && hosted === recorded;
+}
+
 function matchingArtifacts(expected, refs, host, validUntil, revision) {
   const sharedNames = (expected.sharedArtifacts ?? []).map(name => name(revision));
   const required = [...(expected.artifacts ?? []), ...sharedNames.map(name => ({ name }))];
@@ -350,7 +355,7 @@ function matchingArtifacts(expected, refs, host, validUntil, revision) {
         const selected = expected.selectSharedArtifact(host.sharedArtifacts?.get(ref.name),
           { id: refs.id, head_sha: revision }, ref.name, ref.id);
         return stamp(selected.expires_at) >= validUntil &&
-          (ref.digest === undefined || (/^sha256:[a-f0-9]{64}$/u.test(ref.digest) && selected.digest === ref.digest));
+          artifactDigestMatches(selected.digest, ref.digest);
       } catch {
         return false;
       }
@@ -362,7 +367,7 @@ function matchingArtifacts(expected, refs, host, validUntil, revision) {
     return matching?.length === 1 && artifact.id === ref.id && artifact.expired === false &&
       stamp(artifact.expires_at) >= validUntil && (shared || artifact.workflow_run?.id === refs.id) &&
       artifact.workflow_run.head_sha === revision && artifact.workflow_run.head_branch === "main" &&
-      (ref.digest === undefined || (artifact.digest === ref.digest && /^sha256:[a-f0-9]{64}$/u.test(ref.digest)));
+      artifactDigestMatches(artifact.digest, ref.digest);
   });
 }
 
@@ -538,7 +543,8 @@ export function evaluateReadiness(description, hosted) {
   });
   const decision = { ...context, approvalKey, expiresAt: request.scope.endsAt };
   if (!request.dispatch) {
-    return { ...decision, status: needsNativeReview ? "ready_to_queue" : "ready_for_dispatch_approval" };
+    return { ...decision, inputsSha256: scopeFingerprint(inputs),
+      status: needsNativeReview ? "ready_to_queue" : "ready_for_dispatch_approval" };
   }
   if (!needsNativeReview) return blocked(["dispatch_already_recorded"], context);
   const status = checkExistingDispatch(description, hosted, approvalKey, window);

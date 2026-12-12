@@ -174,7 +174,7 @@ async function fixture(t, workflow = diagnostic, runCase = "inspect", environmen
     }
     const result = JSON.parse(execution.stdout);
     const publicKeys = new Set(["status", "workflow", "environment", "revision", "workflowSha256", "case", "job",
-      "approvalKey", "reviewKey", "expiresAt", "runUrl", "reviewUrl", "blockers", "missingInputs", "missingPrerequisites",
+      "approvalKey", "reviewKey", "inputsSha256", "expiresAt", "runUrl", "reviewUrl", "blockers", "missingInputs", "missingPrerequisites",
       "missingCredentials", "missingVariables"]);
     assert.ok(Object.keys(result).every(key => publicKeys.has(key)));
     assert.equal(execution.code ?? 0, result.status === "blocked" ? 1 : 0);
@@ -301,6 +301,26 @@ test("pending review refreshes credential and configuration metadata after readi
     current.content[path] = { _after: "actions/runs/" + currentRunId, prior, current: changed };
     const { result } = await current.invoke();
     assert.deepEqual(result.blockers, [blocker]);
+    assert.equal(result.approvalKey, undefined);
+    assert.equal(result.reviewKey, undefined);
+    assert.equal(result.reviewUrl, undefined);
+    current.content[path] = prior;
+  }
+});
+
+test("pending review rechecks the current environment and branch protections", async t => {
+  const current = await fixture(t);
+  const { result: ready } = await current.invoke();
+  setPending(current, ready.approvalKey);
+  for (const [path, changed] of [
+    [current.envPath, { ...current.metadata, can_admins_bypass: true }],
+    [current.envPath + "/deployment-branch-policies?per_page=100",
+      { total_count: 1, branch_policies: [{ type: "branch", name: "*" }] }],
+  ]) {
+    const prior = current.content[path];
+    current.content[path] = { _after: "actions/runs/" + currentRunId, prior, current: changed };
+    const { result } = await current.invoke();
+    assert.deepEqual(result.blockers, ["protection_mismatch"]);
     assert.equal(result.approvalKey, undefined);
     assert.equal(result.reviewKey, undefined);
     assert.equal(result.reviewUrl, undefined);
@@ -753,9 +773,12 @@ test("a retained Queue continuation may use its exact held custody while an unre
 
 test("reusable predecessor inputs can be inherited without repinning the revision", async t => {
   const current = await admittedCase(t, admissions.find(row => row[0] === calendly));
-  current.stage.inputs = { [calendly]: { exercise: { ...current.request.inputs, expected_revision: priorRevision } } };
-  current.request.inputs = {};
-  assert.equal((await current.invoke()).result.status, "ready_to_queue");
+  const inherited = { ...current.request.inputs };
+  current.stage.inputs = { [calendly]: { exercise: { ...inherited, expected_revision: priorRevision } } };
+  current.request.inputs = { calendly_closed_run_id: "" };
+  const { result } = await current.invoke();
+  assert.equal(result.status, "ready_to_queue");
+  assert.equal(result.inputsSha256, submittedInputsDigest({ ...inherited, expected_revision: revision }));
   current.request.inputs.calendly_closed_run_id = "1206";
   assert.ok((await current.invoke()).result.blockers.includes("case_inputs_invalid"));
 });
@@ -979,6 +1002,28 @@ test("combined exercise inherits only its exact held baseline and selected revie
   reviewerSlot.value = "different-reviewer";
   current.stage.variables[reviewerSlot.name] = hash(reviewerSlot.value);
   assert.ok((await current.invoke()).result.blockers.includes("staging_configuration_mismatch"));
+});
+
+test("a predecessor proof includes the digest available for its hosted artifact", async t => {
+  const current = await fixture(t);
+  const [predecessor] = current.stage.evidence["web3forms-closure"].runs;
+  const [reference] = predecessor.artifacts;
+  delete reference.digest;
+  const missing = await current.invoke();
+  assert.deepEqual(missing.result.blockers, ["prerequisite_unverified"]);
+
+  const inventory = current.content["actions/runs/" + predecessor.id + "/artifacts?per_page=100"];
+  delete inventory.artifacts.find(entry => entry.id === reference.id).digest;
+  assert.equal((await current.invoke()).result.status, "ready_to_queue");
+});
+
+test("paired Analytics evidence includes the selected shared artifact digest", async t => {
+  const current = await admittedCase(t, admissions.find(row => row[0] === observability && row[3].analytics_exercise_run_id));
+  const [predecessor] = current.stage.evidence["analytics-closure"].runs;
+  const name = "analytics-certification-worker-identity-" + priorRevision;
+  const reference = predecessor.artifacts.find(entry => entry.name === name);
+  delete reference.digest;
+  assert.deepEqual((await current.invoke()).result.blockers, ["prerequisite_unverified"]);
 });
 
 test("paired Analytics evidence refuses a repository-wide replacement from another run", async t => {

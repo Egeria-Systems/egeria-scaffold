@@ -83,14 +83,6 @@ async function readDispatch(id) {
   return { dispatch: await get(path), pending, jobs };
 }
 
-async function readEnvironmentSlots(environmentPath) {
-  const [secrets, variables] = await Promise.all([
-    get(environmentPath + "/secrets?per_page=100"),
-    get(environmentPath + "/variables?per_page=100"),
-  ]);
-  return { secrets, variables };
-}
-
 async function prepare(args) {
   if (args.length !== 4 || args[0] !== "--request" || args[2] !== "--staging") return blocked(["usage_invalid"]);
   let request, staging;
@@ -109,9 +101,8 @@ async function prepare(args) {
   if (description.status === "blocked") return description;
   const environmentPath = "environments/" + description.context.environment;
   const historyRules = description.inputs ? runHistories(description) : [];
-  const [workflow, environment, inventories, predecessors, histories] = await Promise.all([
+  const [workflow, inventories, predecessors, histories] = await Promise.all([
     get("actions/workflows/" + request.workflow),
-    get(environmentPath),
     Promise.all(activeStatuses.map(status => get("actions/runs?event=workflow_dispatch&status=" + status + "&per_page=100"))),
     readPredecessors(description),
     Promise.all(historyRules.map(async rule => {
@@ -120,26 +111,25 @@ async function prepare(args) {
       return { rule, inventory };
     })),
   ]);
-  const [branches, slots] = environment ? await Promise.all([
-    get(environmentPath + "/deployment-branch-policies?per_page=100"),
-    readEnvironmentSlots(environmentPath),
-  ]) : [];
 
-  async function evaluateWithSlots(currentSlots) {
+  async function evaluateSnapshot() {
+    const environment = await get(environmentPath);
+    const [branches, secrets, variables] = environment ? await Promise.all([
+      get(environmentPath + "/deployment-branch-policies?per_page=100"),
+      get(environmentPath + "/secrets?per_page=100"),
+      get(environmentPath + "/variables?per_page=100"),
+    ]) : [];
     const dispatch = await readDispatch(description.inputs ? request.dispatch?.runId : undefined);
     const lastRevision = currentRevision(await get("git/ref/heads/main"));
     const finalDescription = describeRequest(request, staging, source, revision, Date.now());
     if (finalDescription.status === "blocked") return finalDescription;
     return evaluateReadiness(finalDescription, {
-      workflow, environment, branches, inventories, predecessors, histories, lastRevision, ...currentSlots, ...dispatch,
+      workflow, environment, branches, secrets, variables, inventories, predecessors, histories, lastRevision, ...dispatch,
     });
   }
 
-  const result = await evaluateWithSlots(slots);
-  if (result.status === "awaiting_environment_review") {
-    return evaluateWithSlots(await readEnvironmentSlots(environmentPath));
-  }
-  return result;
+  const result = await evaluateSnapshot();
+  return result.status === "awaiting_environment_review" ? evaluateSnapshot() : result;
 }
 
 let result;
