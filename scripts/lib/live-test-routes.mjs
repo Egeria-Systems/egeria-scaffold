@@ -1,7 +1,8 @@
 import { requireD1ScheduleWindow } from "../application-persistence-staging.mjs";
 import { requireQueueContinuationArtifacts } from "../background-job-delivery-staging-predecessor.mjs";
 import { clarityStagingPredecessor } from "../clarity-staging.mjs";
-import { requireOriginalDeployArtifacts, requireStagingReview } from "../deployment-cloudflare-staging.mjs";
+import { parseStagingReconciliationScope, reconciliationArtifactNames, requireOriginalDeployArtifacts,
+  requireReconciliationArtifacts, requireStagingReview } from "../deployment-cloudflare-staging.mjs";
 import { requireObservabilityStagingOrigin, selectObservabilityStagingArtifact } from "../observability-staging-worker.mjs";
 import { isAnalyticsWorkersDevHostname, requireAnalyticsStagingOrigin } from "./analytics-staging-origin.mjs";
 
@@ -38,7 +39,7 @@ export const liveTestRoutes = new Map([
   ["background-job-delivery-continuation.yml", queue, ["continue-and-close"], ["continue"]],
   [d1Baseline, d1, ["bootstrap", "readback"], ["bootstrap", "readback"]],
   [d1Exercise, d1, [deployJob], ["exercise", "continue"]],
-  [combined, deployment, ["staging"], ["baseline", "exercise", "recover"], true],
+  [combined, deployment, ["staging"], ["baseline", "exercise", "recover", "reconcile"], true],
 ].map(([workflow, environment, jobs, cases, workflowMode = false]) => [workflow, { environment, jobs, cases, workflowMode }]));
 
 export const activeStatuses = ["queued", "requested", "waiting", "in_progress", "pending"];
@@ -192,24 +193,43 @@ function deploymentCase(mode, inputs, revision) {
   if (mode === "baseline" ? baseline || inputs.baseline_receipt_sha256 : !baseline || !inputs.baseline_receipt_sha256) {
     return undefined;
   }
-  if (mode === "recover" ? !(exercise > baseline && inputs.exercise_attempt_sha256) : exercise || exerciseFields.length) {
+  const continuation = mode === "recover" || mode === "reconcile";
+  if (continuation ? !(exercise > baseline && inputs.exercise_attempt_sha256) : exercise || exerciseFields.length) {
+    return undefined;
+  }
+  let priorRevision = revision;
+  let priorApproval = inputs.authority_sha256;
+  if (mode === "reconcile") {
+    if (!inputs.exercise_confirmation_sha256 || !inputs.exercise_effects_sha256 || inputs.exercise_park_confirmation_sha256) return undefined;
+    try {
+      const scope = parseStagingReconciliationScope(inputs.reconciliation_scope);
+      if (scope.originalRevision === revision) return undefined;
+      priorRevision = scope.originalRevision;
+      priorApproval = scope.originalApproval;
+      exerciseFields.push("reconciliation_scope");
+    } catch {
+      return undefined;
+    }
+  } else if (inputs.reconciliation_scope) {
     return undefined;
   }
   const requirements = [{ name: "deployment-authority", bind: authorityInputs }];
   if (baseline) requirements.push({ name: "deployment-baseline", bind: ["baseline_receipt_sha256"], leaseContinuity: mode === "exercise" ? "required" : undefined,
-    runs: [{ workflow: combined, id: baseline, revision, title: deploymentTitle("baseline", inputs.authority_sha256),
+    runs: [{ workflow: combined, id: baseline, revision: priorRevision, title: deploymentTitle("baseline", priorApproval),
       validateReview: requireStagingReview,
       artifacts: namedArtifacts("deployment-" + baseline + "-baseline-confirmation") }] });
   if (exercise) {
-    const names = ["deploy-intent"];
-    if (inputs.exercise_confirmation_sha256) names.push("deploy-confirmation");
-    if (inputs.exercise_park_confirmation_sha256) names.push("park-confirmation");
-    if (inputs.exercise_effects_sha256) names.push("effects");
+    const reconcile = mode === "reconcile";
+    const names = reconcile ? reconciliationArtifactNames : ["deploy-intent",
+      ...(inputs.exercise_confirmation_sha256 ? ["deploy-confirmation"] : []),
+      ...(inputs.exercise_park_confirmation_sha256 ? ["park-confirmation"] : []),
+      ...(inputs.exercise_effects_sha256 ? ["effects"] : [])];
     requirements.push({ name: "deployment-recovery", bind: exerciseFields, leaseContinuity: "required",
-      runs: [{ workflow: combined, id: exercise, revision, conclusions: recorded,
-        title: deploymentTitle("exercise", inputs.authority_sha256), validateReview: requireStagingReview,
+      runs: [{ workflow: combined, id: exercise, revision: priorRevision, conclusions: reconcile ? ["failure"] : recorded,
+        title: deploymentTitle("exercise", priorApproval), validateReview: requireStagingReview,
         artifacts: namedArtifacts(...names.map(name => "deployment-" + exercise + "-" + name)),
-        validateArtifactInventory: artifacts => requireOriginalDeployArtifacts(artifacts, String(exercise), inputs.exercise_confirmation_sha256),
+        validateArtifactInventory: artifacts => reconcile ? requireReconciliationArtifacts(artifacts, String(exercise)) :
+          requireOriginalDeployArtifacts(artifacts, String(exercise), inputs.exercise_confirmation_sha256),
       }] });
   }
   return requirements;

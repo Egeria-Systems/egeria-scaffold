@@ -531,6 +531,14 @@ const deploymentInputs = { authority_sha256: authority, baseline_run_id: "1202",
 const deploymentBaseline = [1202, deploy, ["deployment-1202-baseline-confirmation"], { head_sha: revision,
   display_title: "Cloudflare staging baseline " + authority }];
 const deploymentRecovery = { ...deploymentInputs, exercise_run_id: "1203", exercise_attempt_sha256: hash("attempt") };
+const originalDeploymentAuthority = hash("original-deployment-authority");
+const deploymentReconciliation = { ...deploymentRecovery, exercise_confirmation_sha256: hash("confirmation"),
+  exercise_effects_sha256: hash("effects"), reconciliation_scope: JSON.stringify({ originalRevision: priorRevision,
+    originalApproval: originalDeploymentAuthority, originalWindowStart: startsAt, originalWindowEnd: endsAt,
+    parkedDeploymentSha256: hash("parked-deployment"), closeIngressSha256: hash("closed"), detachSha256: hash("detached"),
+    parkIntentSha256: hash("park-intent") }) };
+const reconciliationArtifacts = ["deploy-intent", "deploy-confirmation", "effects", "close-ingress-confirmation", "detach-confirmation", "park-intent"]
+  .map(name => "deployment-1203-" + name);
 const obsOriginal = [1204, observability, ["observability-staging-worker-identity"], { conclusion: "failure" }];
 const obsCleanup = [1205, observability, ["observability-staging-recovery-evidence"],
   { conclusion: "failure", created_at: afterExercise }];
@@ -596,6 +604,14 @@ const admissions = [
     ["deployment-recovery", [[1203, deploy, ["deployment-1203-deploy-intent"], { head_sha: revision, conclusion: "failure",
       display_title: "Cloudflare staging exercise " + authority }]],
       ["exercise_attempt_sha256"]]]],
+  [deploy, "reconcile", deployment, deploymentReconciliation, [
+    ["deployment-authority", [], ["authority_sha256", "expected_revision"]],
+    ["deployment-baseline", [[1202, deploy, ["deployment-1202-baseline-confirmation"],
+      { display_title: "Cloudflare staging baseline " + originalDeploymentAuthority }]], ["baseline_receipt_sha256"]],
+    ["deployment-recovery", [[1203, deploy, reconciliationArtifacts,
+      { conclusion: "failure", display_title: "Cloudflare staging exercise " + originalDeploymentAuthority }]],
+    ["exercise_attempt_sha256", "exercise_confirmation_sha256", "exercise_effects_sha256", "reconciliation_scope"]],
+  ]],
 ];
 
 async function admittedCase(t, row) {
@@ -647,7 +663,7 @@ async function admittedCase(t, row) {
   }
   if (workflow === deploy) {
     history(workflow, { head_sha: revision, created: startsAt + ".." + endsAt },
-      [current.content["actions/runs/1202"], current.content["actions/runs/1203"]].filter(Boolean));
+      mode === "reconcile" ? [] : [current.content["actions/runs/1202"], current.content["actions/runs/1203"]].filter(Boolean));
   }
   return current;
 }
@@ -681,6 +697,54 @@ test("the recorded compatibility posture is required for direct approval", async
   const current = await admittedCase(t, admissions[0]);
   current.stage.protection.allowDirectApproval = false;
   assert.ok((await current.invoke()).result.blockers.includes("protection_mismatch"));
+});
+
+test("Deployment reconciliation requires the exact original cleanup receipts and earlier source revision", async t => {
+  const candidate = admissions.find(row => row[0] === deploy && row[1] === "reconcile");
+  const current = await admittedCase(t, candidate);
+  const predecessor = current.content["actions/runs/1203"];
+  const inventory = current.content["actions/runs/1203/artifacts?per_page=100"];
+  const park = inventory.artifacts.find(artifact => artifact.name.endsWith("-park-intent"));
+  assert.ok(park);
+  const refused = async () => {
+    const { result } = await current.invoke();
+    assert.deepEqual(result.blockers, ["prerequisite_unverified"]);
+    assert.deepEqual(result.missingPrerequisites, ["deployment-recovery"]);
+  };
+  predecessor.head_sha = revision;
+  await refused();
+  predecessor.head_sha = priorRevision;
+  inventory.artifacts.splice(inventory.artifacts.indexOf(park), 1);
+  inventory.total_count--;
+  await refused();
+  inventory.artifacts.push(park, { ...park, id: park.id + 100, name: "deployment-1203-park-confirmation" });
+  inventory.total_count += 2;
+  await refused();
+  inventory.artifacts.pop();
+  inventory.total_count--;
+  assert.equal((await current.invoke()).result.status, "ready_to_queue");
+
+  const originalScope = JSON.parse(current.request.inputs.reconciliation_scope);
+  for (const field of ["originalWindowStart", "originalWindowEnd"]) {
+    const malformed = JSON.stringify({ ...originalScope, [field]: [originalScope[field]] });
+    current.request.inputs.reconciliation_scope = malformed;
+    current.stage.evidence["deployment-recovery"].inputDigests.reconciliation_scope = hash(malformed);
+    current.stage.dispatchGrants[0].inputDigests.reconciliation_scope = hash(malformed);
+    const { result } = await current.invoke();
+    assert.deepEqual(result.blockers, ["case_inputs_invalid"]);
+  }
+});
+
+test("the read-only Deployment closure path has no registry install dependency", async () => {
+  const { createRequire } = await import("node:module");
+  const require = createRequire(join(root, "packages/builder-core/package.json"));
+  const workflow = require("yaml").parse(await readFile(join(root, ".github/workflows", deploy), "utf8"));
+  const steps = workflow.jobs.staging.steps;
+  const plan = steps.findIndex(step => step.id === "plan-restore-inert");
+  const install = steps.findIndex(step => step.run?.includes("install --frozen-lockfile --ignore-scripts"));
+  const publish = steps.findIndex(step => step.id === "restore-inert-attempt");
+  assert.ok(plan < install && install < publish, "inspect without using the package registry");
+  assert.equal(steps[install].if, "steps.plan-restore-inert.outputs.needed == 'true'");
 });
 
 test("synthetic and combined Deployment admit only an explicitly governed same-operator limitation", async t => {
@@ -755,6 +819,7 @@ test("retained provider state requires the original held custody before queueing
     [d1Exercise, "continue", d1RetainedRuns[0][0]],
     [deploy, "exercise", deploymentBaseline[0]],
     [deploy, "recover", Number(deploymentRecovery.exercise_run_id)],
+    [deploy, "reconcile", Number(deploymentReconciliation.exercise_run_id)],
   ];
   for (const [workflow, mode, predecessor] of continuations) {
     await t.test(workflow + " " + mode, async child => {
