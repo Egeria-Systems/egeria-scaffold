@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import {
+  createClarityStagingWorker,
   readClarityBrowserReceipt,
   readClarityStagingPredecessor,
   readClarityTrafficCheckpoint,
@@ -13,19 +14,27 @@ import {
 
 const repository = "Egeria-Systems/egeria-scaffold";
 const predecessor = {
-  id: 47969037937,
-  path: ".github/workflows/web3forms-certification.yml",
+  id: 48718096362,
+  path: ".github/workflows/clarity-certification.yml",
   event: "workflow_dispatch",
   head_branch: "main",
   run_attempt: 1,
   status: "completed",
-  conclusion: "success",
-  head_sha: "e54ab959bfa9397e1ae18ad1839b1abcdd6800cd",
+  workflow_id: 445402330, conclusion: "failure",
+  head_sha: "ab78b37782e19f942f1f0ce79a59414ac1de61e5",
   repository: { full_name: repository },
   head_repository: { full_name: repository },
 };
 const origin = "https://integration-test-deploy.sample-stage.workers.dev";
 const revision = "5".repeat(40);
+const protectedSteps = [
+  "Deploy closed Worker", "Upload parked Worker identity", "Open protected Worker route",
+  "Verify protected readiness", "Test protected Clarity journey", "Close protected Worker route",
+  "Verify closed anonymous access", "Upload staging closure evidence", "Report protected traffic checkpoint",
+].map((name, index) => ({
+  name, number: 18 + index + Number(index >= 5) + Number(index >= 8), status: "completed",
+  conclusion: index === 4 ? "failure" : "success",
+}));
 const parked = {
   headSha: predecessor.head_sha,
   environment: "integration-test-deploy",
@@ -42,32 +51,42 @@ const closure = {
   workerSecretCount: 0, anonymousStatus: 403,
 };
 
-function evidenceFixture({ run = predecessor, closed = closure, ancestor = true } = {}) {
+function evidenceFixture({ run = predecessor, closed = closure, ancestor = true, changeJobs = result => result } = {}) {
   const downloads = [];
   return {
     downloads,
     async readRun(id) {
-      assert.equal(id, "47969037937");
+      assert.equal(id, "48718096362");
       return run;
     },
     async requireAncestor(head) {
       assert.equal(head, predecessor.head_sha);
       return ancestor;
     },
-    async readArtifact(run, name, member, revisionNamed, id) {
-      downloads.push([name, member, revisionNamed, id]);
+    async readAttemptJobs(runId, attempt) {
+      assert.equal(runId, predecessor.id);
+      assert.equal(attempt, 1);
+      return changeJobs({ total_count: 1, jobs: [{ id: 149772291262, name: "verify-and-deploy",
+        run_id: predecessor.id, run_attempt: 1, head_sha: predecessor.head_sha,
+        status: "completed", conclusion: "failure", steps: protectedSteps,
+      }] });
+    },
+    async readArtifact(run, name, member, revisionNamed, id, digest) {
+      downloads.push([name, member, revisionNamed, id, digest]);
       assert.deepEqual(run, predecessor);
-      return name === "web3forms-staging-parked-worker-identity" ? parked : closed;
+      return name === "clarity-staging-parked-worker-identity" ? parked : closed;
     },
   };
 }
 
-test("admits the closed Web3Forms deployment using both mandatory artifact IDs", async () => {
+test("admits the verified closed Clarity deployment using both mandatory archive digests", async () => {
   const evidence = evidenceFixture();
   assert.deepEqual(await readClarityStagingPredecessor({ origin, revision }, evidence), parked);
   assert.deepEqual(evidence.downloads, [
-    ["web3forms-staging-parked-worker-identity", "worker-identity.json", false, 16129555254],
-    ["web3forms-staging-closure", "closure-receipt.json", false, 16129525479],
+    ["clarity-staging-parked-worker-identity", "worker-identity.json", false, 16542354228,
+      "7b3f27d7986ebb98f0cec59e427df1cbcf32b1afd22a6740e988cd4b3c993092"],
+    ["clarity-staging-closure", "closure-receipt.json", false, 16544033693,
+      "e6b0872cb05d9c8a6d56db10e66f178562d7feeae09850c7f98b9294895c8b74"],
   ]);
 });
 
@@ -77,7 +96,8 @@ test("rejects another run, revision, workflow or attempt before obtaining an arc
     { head_sha: revision },
     { path: ".github/workflows/booking-calendly-certification.yml" },
     { run_attempt: 2 },
-    { conclusion: "failure" },
+    { conclusion: "success" },
+    { workflow_id: 17 },
     { head_branch: "a-test-branch" },
     { head_repository: { full_name: "example/another-repository" } },
   ];
@@ -89,6 +109,24 @@ test("rejects another run, revision, workflow or attempt before obtaining an arc
   for (const [candidate, ancestor] of [[predecessor.head_sha, true], [revision, false]]) {
     const evidence = evidenceFixture({ ancestor });
     await assert.rejects(readClarityStagingPredecessor({ origin, revision: candidate }, evidence), { code: "CLARITY_STAGING_PREDECESSOR_INVALID" });
+    assert.deepEqual(evidence.downloads, []);
+  }
+});
+
+test("rejects incomplete or ambiguous protected job evidence before either archive", async () => {
+  const rejects = [
+    result => ({ ...result, total_count: 2 }),
+    result => ({ ...result, total_count: 2, jobs: [...result.jobs, result.jobs[0]] }),
+    result => ({ ...result, jobs: [{ ...result.jobs[0], id: 149772291263 }] }),
+    result => ({ ...result, jobs: [{ ...result.jobs[0], run_attempt: 2 }] }),
+    result => ({ ...result, jobs: [{ ...result.jobs[0], steps: protectedSteps.slice(0, -1) }] }),
+    result => ({ ...result, jobs: [{ ...result.jobs[0], steps: [...protectedSteps, protectedSteps[4]] }] }),
+    result => ({ ...result, jobs: [{ ...result.jobs[0], steps: protectedSteps.map(step =>
+      step.name === "Verify closed anonymous access" ? { ...step, conclusion: "failure" } : step) }] }),
+  ];
+  for (const changeJobs of rejects) {
+    const evidence = evidenceFixture({ changeJobs });
+    await assert.rejects(readClarityStagingPredecessor({ origin, revision }, evidence), { code: "CLARITY_STAGING_PREDECESSOR_INVALID" });
     assert.deepEqual(evidence.downloads, []);
   }
 });
@@ -106,6 +144,33 @@ test("an open, replaced, secret-bearing or anonymously accessible Worker cannot 
     await assert.rejects(readClarityStagingPredecessor({ origin, revision }, evidenceFixture({ closed: { ...closure, ...delta } })),
       { code: "CLARITY_STAGING_PREDECESSOR_INVALID" });
   }
+});
+
+test("deployment recording uses the same parked predecessor binding before checking its replacement", async () => {
+  const current = { name: "integration-test-deploy", deploymentId: "33333333-3333-4333-8333-333333333333",
+    versionId: "44444444-4444-4444-8444-444444444444" };
+  const seen = [];
+  const worker = createClarityStagingWorker({
+    origin, revision, accountId: "1".repeat(32), deploymentToken: "synthetic",
+    controlPlaneFetch: async (url, { method = "GET" }) => {
+      assert.equal(method, "GET");
+      const path = new URL(url).pathname;
+      seen.push(path);
+      const result = path.endsWith("/deployments") ? { deployments: [{
+        id: current.deploymentId, created_on: "2026-12-11T16:30:00Z",
+        versions: [{ version_id: current.versionId, percentage: 100 }],
+      }] } : path.endsWith("/workers/subdomain") ? { subdomain: "sample-stage" }
+        : path.endsWith("/subdomain") ? { enabled: false, previews_enabled: false } : [];
+      return Response.json({ success: true, result });
+    },
+  });
+  const deployOutput = "Current Version ID: " + current.versionId;
+  const obsolete = { ...parked, headSha: "e54ab959bfa9397e1ae18ad1839b1abcdd6800cd" };
+  await assert.rejects(worker.record(obsolete, deployOutput), { code: "OBSERVABILITY_STAGING_WORKER_INVALID" });
+  await assert.rejects(worker.verifyClosed(obsolete), { code: "OBSERVABILITY_STAGING_WORKER_INVALID" });
+  assert.deepEqual(seen, []);
+  assert.deepEqual(await worker.record(parked, deployOutput), { ...parked, headSha: revision, worker: current });
+  assert.equal(seen.length, 7);
 });
 
 const safeReceipt = {

@@ -15,11 +15,26 @@ import {
 const repository = "Egeria-Systems/egeria-scaffold";
 const workerName = "integration-test-deploy";
 const predecessor = {
-  id: "47969037937",
-  revision: "e54ab959bfa9397e1ae18ad1839b1abcdd6800cd",
-  parkedArtifactId: 16129555254,
-  closureArtifactId: 16129525479,
+  id: 48718096362,
+  workflowId: 445402330,
+  jobId: 149772291262,
+  revision: "ab78b37782e19f942f1f0ce79a59414ac1de61e5",
+  parkedArtifactId: 16542354228,
+  parkedDigest: "7b3f27d7986ebb98f0cec59e427df1cbcf32b1afd22a6740e988cd4b3c993092",
+  closureArtifactId: 16544033693,
+  closureDigest: "e6b0872cb05d9c8a6d56db10e66f178562d7feeae09850c7f98b9294895c8b74",
 };
+const requiredProtectedSteps = [
+  ["Deploy closed Worker", 18, "success"],
+  ["Upload parked Worker identity", 19, "success"],
+  ["Open protected Worker route", 20, "success"],
+  ["Verify protected readiness", 21, "success"],
+  ["Test protected Clarity journey", 22, "failure"],
+  ["Close protected Worker route", 24, "success"],
+  ["Verify closed anonymous access", 25, "success"],
+  ["Upload staging closure evidence", 26, "success"],
+  ["Report protected traffic checkpoint", 28, "success"],
+];
 const revisionPattern = /^[0-9a-f]{40}$/u;
 
 function stagingError(reason) {
@@ -27,21 +42,41 @@ function stagingError(reason) {
   return Object.assign(new Error(code), { code });
 }
 
+function requireProtectedClosure(result, run) {
+  const jobs = result?.jobs;
+  if (!Array.isArray(jobs) || result.total_count !== jobs.length) throw stagingError("PREDECESSOR_INVALID");
+  const protectedJobs = jobs.filter(job => job?.name === "verify-and-deploy" || job?.id === predecessor.jobId);
+  const job = protectedJobs[0];
+  if (protectedJobs.length !== 1 || job.id !== predecessor.jobId || job.name !== "verify-and-deploy" ||
+      job.run_id !== run.id || job.run_attempt !== 1 || job.head_sha !== run.head_sha ||
+      job.status !== "completed" || job.conclusion !== "failure" || !Array.isArray(job.steps)) {
+    throw stagingError("PREDECESSOR_INVALID");
+  }
+  for (const [name, number, conclusion] of requiredProtectedSteps) {
+    const matching = job.steps.filter(step => step?.name === name || step?.number === number);
+    const step = matching[0];
+    if (matching.length !== 1 || step.name !== name || step.number !== number ||
+        step.status !== "completed" || step.conclusion !== conclusion) throw stagingError("PREDECESSOR_INVALID");
+  }
+}
+
 export async function readClarityStagingPredecessor({ origin, revision }, evidence) {
   const { hostname } = requireObservabilityStagingOrigin(origin);
   try {
-    const run = await evidence.readRun(predecessor.id);
-    if (run?.id !== Number(predecessor.id) || run.path !== ".github/workflows/web3forms-certification.yml" ||
+    const run = await evidence.readRun(String(predecessor.id));
+    if (run?.id !== predecessor.id || run.workflow_id !== predecessor.workflowId ||
+        run.path !== ".github/workflows/clarity-certification.yml" ||
         run.head_branch !== "main" || run.event !== "workflow_dispatch" || run.run_attempt !== 1 ||
-        run.status !== "completed" || run.conclusion !== "success" || run.head_sha !== predecessor.revision ||
+        run.status !== "completed" || run.conclusion !== "failure" || run.head_sha !== predecessor.revision ||
         run.repository?.full_name !== repository || run.head_repository?.full_name !== repository ||
         !revisionPattern.test(revision ?? "") || run.head_sha === revision || !await evidence.requireAncestor(run.head_sha)) {
       throw stagingError("PREDECESSOR_INVALID");
     }
-    const parked = await evidence.readArtifact(run, "web3forms-staging-parked-worker-identity", "worker-identity.json",
-      false, predecessor.parkedArtifactId);
-    const closure = await evidence.readArtifact(run, "web3forms-staging-closure", "closure-receipt.json",
-      false, predecessor.closureArtifactId);
+    requireProtectedClosure(await evidence.readAttemptJobs(run.id, 1), run);
+    const parked = await evidence.readArtifact(run, "clarity-staging-parked-worker-identity", "worker-identity.json",
+      false, predecessor.parkedArtifactId, predecessor.parkedDigest);
+    const closure = await evidence.readArtifact(run, "clarity-staging-closure", "closure-receipt.json",
+      false, predecessor.closureArtifactId, predecessor.closureDigest);
     const identity = requireObservabilityStagingIdentity(parked, hostname, run.head_sha);
     const closed = requireObservabilityStagingIdentity(closure, hostname, run.head_sha);
     if (!isDeepStrictEqual(identity, closed) || closure.workersDevEnabled !== false ||
@@ -118,7 +153,7 @@ export function createClarityStagingWorker({ origin, revision, accountId, deploy
   const worker = createObservabilityStagingWorker({ origin, revision, accountId, deploymentToken, controlPlaneFetch });
 
   async function verifyClosed(previous) {
-    await worker.preflight(previous);
+    await worker.preflight(requireObservabilityStagingIdentity(previous, hostname, predecessor.revision));
     await verifyCalendlyAnonymousDenial(origin, anonymousFetch);
   }
 

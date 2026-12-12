@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -391,6 +392,67 @@ test("the GitHub evidence adapter refuses a replaced exact-ID artifact before re
   const evidence = readGitHubEvidence("synthetic-read-token", tmpdir());
   await assert.rejects(evidence.readArtifact(run, name, "closure-receipt.json", false, 123), predecessorError);
   assert.deepEqual(requested, [listUrl]);
+});
+
+test("the GitHub evidence adapter addresses one complete exact run attempt", async (context) => {
+  const expected = "https://api.github.com/repos/Egeria-Systems/egeria-scaffold/actions/runs/201/attempts/1/jobs?per_page=100";
+  let result = { total_count: 1, jobs: [{ id: 301 }] };
+  let calls = 0;
+  context.mock.method(globalThis, "fetch", async (url, options) => {
+    calls++;
+    assert.equal(url, expected);
+    assert.equal(options.headers.Authorization, "Bearer synthetic-read-token");
+    return Response.json(result);
+  });
+  const evidence = readGitHubEvidence("synthetic-read-token", tmpdir());
+  assert.deepEqual(await evidence.readAttemptJobs(201, 1), result);
+  result = { ...result, total_count: 2 };
+  await assert.rejects(evidence.readAttemptJobs(201, 1), predecessorError);
+  await assert.rejects(evidence.readAttemptJobs("201/another-route", 1), predecessorError);
+  assert.equal(calls, 2);
+});
+
+test("the exact archive admits matching metadata and bytes and refuses digest or expiry drift", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "observability-github-evidence-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const member = "closure-receipt.json";
+  const zip = join(directory, "receipt.zip");
+  const receipt = { closed: true };
+  await writeFile(join(directory, member), JSON.stringify(receipt));
+  await promisify(execFile)("zip", ["-q", zip, member], { cwd: directory });
+  const archive = await readFile(zip);
+  const digest = createHash("sha256").update(archive).digest("hex");
+  const run = { id: 201, head_sha: revision };
+  const name = "clarity-staging-closure";
+  const artifact = {
+    id: 123, name, expired: false, expires_at: "2099-01-01T00:00:00Z",
+    digest: "sha256:" + digest, size_in_bytes: archive.length,
+    workflow_run: { id: run.id, head_sha: revision, head_branch: "main" },
+  };
+  let metadata = artifact;
+  let bytes = archive;
+  let downloads = 0;
+  context.mock.method(globalThis, "fetch", async (url) => {
+    if (url.endsWith("/zip")) {
+      downloads++;
+      return new Response(bytes, { headers: { "content-length": String(bytes.length) } });
+    }
+    return Response.json({ total_count: 1, artifacts: [metadata] });
+  });
+  const evidence = readGitHubEvidence("synthetic-read-token", directory);
+  const download = () => evidence.readArtifact(run, name, member, false, 123, digest);
+  assert.deepEqual(await download(), receipt);
+  for (const change of [{ digest: "sha256:" + "0".repeat(64) }, { expires_at: "invalid" },
+    { expires_at: "1970-01-01T00:00:00Z" }]) {
+    metadata = { ...artifact, ...change };
+    await assert.rejects(download(), predecessorError);
+  }
+  assert.equal(downloads, 1);
+  metadata = artifact;
+  bytes = Buffer.from(archive);
+  bytes[0] ^= 1;
+  await assert.rejects(download(), predecessorError);
+  assert.equal(downloads, 2);
 });
 
 test("cleanup can reconcile the recorded Worker of a completed failed exercise", async () => {
