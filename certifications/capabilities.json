@@ -236,9 +236,40 @@
         "deployed-application",
         "fresh-scaffold"
       ],
-      "status": "pending",
+      "status": "certified",
       "taskPlan": "docs/superpowers/plans/2026-11-04-environment-generation-certification-handoff.md",
-      "evidence": []
+      "evidence": [
+        {
+          "kind": "cleanup-recovery",
+          "path": "docs/implementation-evidence/2026-12-12-observability-0.4.0-certification-receipt.md",
+          "outcome": "passed",
+          "revision": "6c38c707877d1b22a896bfed8e4a436574e28d5a",
+          "subject": {
+            "descriptorVersion": "0.4.0",
+            "behaviorContractDigest": "sha256:1da86ce88e9257fc0d33dfb0a9f379919c32b58f1337c4b4ae9699ded0770a16"
+          }
+        },
+        {
+          "kind": "deployed-application",
+          "path": "docs/implementation-evidence/2026-12-12-observability-0.4.0-certification-receipt.md",
+          "outcome": "passed",
+          "revision": "6c38c707877d1b22a896bfed8e4a436574e28d5a",
+          "subject": {
+            "descriptorVersion": "0.4.0",
+            "behaviorContractDigest": "sha256:1da86ce88e9257fc0d33dfb0a9f379919c32b58f1337c4b4ae9699ded0770a16"
+          }
+        },
+        {
+          "kind": "fresh-scaffold",
+          "path": "docs/implementation-evidence/2026-12-12-observability-0.4.0-certification-receipt.md",
+          "outcome": "passed",
+          "revision": "6c38c707877d1b22a896bfed8e4a436574e28d5a",
+          "subject": {
+            "descriptorVersion": "0.4.0",
+            "behaviorContractDigest": "sha256:1da86ce88e9257fc0d33dfb0a9f379919c32b58f1337c4b4ae9699ded0770a16"
+          }
+        }
+      ]
     },
     "section-composition": {
       "subject": {
