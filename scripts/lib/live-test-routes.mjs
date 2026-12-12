@@ -298,12 +298,16 @@ export function runHistories({ context, request, inputs }) {
 }
 
 export function approvalWindow({ context, inputs, now, endsAt }) {
-  if (context.environment === deployment && context.case !== "recover" && now + 15 * 60_000 > endsAt) {
-    return "too_late";
+  const minute = 60_000;
+  if (context.environment === deployment && context.case !== "recover") {
+    // Allow for runner setup and the exercise build before the native containment check.
+    const preparationMinutes = context.case === "baseline" ? 2 : 10;
+    if (now + (15 + preparationMinutes) * minute > endsAt) return "too_late";
   }
   if (context.workflow !== d1Exercise || !inputs) return "open";
   const epoch = Date.parse(inputs.scheduled_time_utc);
-  if (epoch - now < 20 * 60_000) return "too_late";
+  // Allow five minutes for the protected runner to prepare and deploy within its 20-minute floor.
+  if (epoch - now < (20 + 5) * minute) return "too_late";
   try {
     // The soonest the protected job can start is after this review.
     requireD1ScheduleWindow({ epoch }, { now, startedAt: now, arming: false });
@@ -324,8 +328,9 @@ export function stagingConfigurationMatches(description, values, environment) {
     const reviewer = environment.protection_rules?.find(rule => rule?.type === "required_reviewers")
       ?.reviewers?.find(entry => entry?.reviewer?.id === description.stage.protection?.reviewerId)?.reviewer?.login;
     const configuredReviewer = values.get("STAGING_REVIEWER");
-    return window.every(value => typeof value === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/u.test(value)) &&
-      Date.parse(window[0]) === startsAt && Date.parse(window[1]) === endsAt &&
+    const validWindow = [startsAt, endsAt].every((instant, index) =>
+      instant % 1_000 === 0 && window[index] === new Date(instant).toISOString().replace(/\.000Z$/u, "Z"));
+    return validWindow &&
       /^[a-f0-9]{64}$/u.test(values.get("STAGING_FRESH_RESOURCES_SHA256") ?? "") &&
       typeof description.stage.dispatcherLogin === "string" &&
       /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/iu.test(description.stage.dispatcherLogin) &&

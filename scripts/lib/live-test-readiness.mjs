@@ -9,8 +9,13 @@ const dispatchId = /^[1-9][0-9]{0,15}$/u;
 const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const positiveId = value => Number.isSafeInteger(value) && value > 0;
 const source = value => typeof value === "string" && value.trim() !== "" && value.length <= 1024;
-const stamp = value => typeof value === "string" &&
-  /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/u.test(value) ? Date.parse(value) : NaN;
+function stamp(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/u.test(value)) return NaN;
+  const epoch = Date.parse(value);
+  if (!Number.isFinite(epoch)) return NaN;
+  const timestamp = new Date(epoch).toISOString();
+  return value === timestamp || value === timestamp.replace(/\.000Z$/u, "Z") ? epoch : NaN;
+}
 
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical);

@@ -248,6 +248,20 @@ test("an explicit null revision refuses queueing", async t => {
   assert.equal(result.approvalKey, undefined);
 });
 
+test("impossible UTC dates cannot become request window bounds", async t => {
+  const current = await fixture(t);
+  const now = Date.parse("2027-03-01T10:00:00.000Z");
+  for (const [start, end] of [
+    ["2027-02-29T09:55:00Z", "2027-03-01T11:00:00.000Z"],
+    ["2027-03-01T09:55:00Z", "2027-02-29T11:00:00.000Z"],
+  ]) {
+    Object.assign(current.request.scope, { startsAt: start, endsAt: end });
+    const { result } = await current.invoke({ now });
+    assert.deepEqual(result.blockers, ["dispatch_window_unavailable"]);
+    assert.equal(result.approvalKey, undefined);
+  }
+});
+
 test("a lane conflict is still reported when the private staging record is invalid", async t => {
   const current = await fixture(t);
   delete current.stage.identitySha256;
@@ -269,6 +283,42 @@ test("a cancelled run during staging metadata reads has no review handoff", asyn
   const { result } = await current.invoke();
   assert.deepEqual(result.blockers, ["dispatch_completed"]);
   assert.equal(result.reviewUrl, undefined);
+  assert.equal(result.runUrl, "https://github.com/" + repository + "/actions/runs/" + currentRunId);
+});
+
+test("pending review refreshes credential and configuration metadata after reading the bound run", async t => {
+  const current = await fixture(t);
+  const { result: ready } = await current.invoke();
+  setPending(current, ready.approvalKey);
+  for (const [slot, field, value, blocker] of [
+    ["secrets", "updated_at", new Date(Date.parse(observed) + 1_000).toISOString(), "credential_metadata_unverified"],
+    ["variables", "value", "https://rotated-staging.invalid", "configuration_metadata_unverified"],
+  ]) {
+    const path = current.envPath + "/" + slot + "?per_page=100";
+    const prior = current.content[path];
+    const changed = structuredClone(prior);
+    changed[slot][0][field] = value;
+    current.content[path] = { _after: "actions/runs/" + currentRunId, prior, current: changed };
+    const { result } = await current.invoke();
+    assert.deepEqual(result.blockers, [blocker]);
+    assert.equal(result.approvalKey, undefined);
+    assert.equal(result.reviewKey, undefined);
+    assert.equal(result.reviewUrl, undefined);
+    current.content[path] = prior;
+  }
+});
+
+test("a run cancelled during the final credential check keeps its monitoring link", async t => {
+  const current = await fixture(t);
+  const { result: ready } = await current.invoke();
+  setPending(current, ready.approvalKey);
+  const path = "actions/runs/" + currentRunId;
+  const waiting = current.content[path];
+  current.content[path] = { _sequence: [waiting, { ...waiting, status: "completed", conclusion: "cancelled" }] };
+  const { result } = await current.invoke();
+  assert.deepEqual(result.blockers, ["dispatch_completed"]);
+  assert.equal(result.reviewUrl, undefined);
+  assert.equal(result.reviewKey, undefined);
   assert.equal(result.runUrl, "https://github.com/" + repository + "/actions/runs/" + currentRunId);
 });
 
@@ -880,6 +930,21 @@ test("combined forward runs refuse fractional dates and too little containment t
   assert.deepEqual((await current.invoke()).result.blockers, ["approval_window_unavailable"]);
 });
 
+test("combined staging requires the canonical configured UTC bounds", async t => {
+  const { stagingConfigurationMatches } = await import("../../scripts/lib/live-test-routes.mjs");
+  const current = await admittedCase(t, admissions.find(row => row[0] === deploy && row[1] === "baseline"));
+  const start = "2027-03-01T09:55:00Z";
+  const end = "2027-03-01T11:00:00Z";
+  const description = { context: { environment: deployment }, stage: current.stage,
+    startsAt: Date.parse(start), endsAt: Date.parse(end) };
+  const values = new Map(current.variables.map(({ name, value }) => [name, value]));
+  values.set("STAGING_WINDOW_START", start);
+  values.set("STAGING_WINDOW_END", end);
+  assert.ok(stagingConfigurationMatches(description, values, current.metadata));
+  values.set("STAGING_WINDOW_END", "2027-02-29T11:00:00Z");
+  assert.equal(stagingConfigurationMatches(description, values, current.metadata), false);
+});
+
 test("missing run-specific inputs and lane evidence identify every known prerequisite before a prompt", async t => {
   const current = await admittedCase(t, admissions.find(row => row[0] === d1Exercise && row[1] === "exercise"));
   current.request.inputs = {};
@@ -1072,7 +1137,8 @@ test("a bound D1 run stays verifiable when its window for new approval has passe
       { name: "verify-and-deploy", status: "queued", conclusion: null, run_attempt: 1 },
     ],
   };
-  const late = await current.invoke({ now: scheduledAt - 10 * 60_000 });
+  assert.equal((await current.invoke({ now: scheduledAt - 25 * 60_000 })).result.status, "awaiting_environment_review");
+  const late = await current.invoke({ now: scheduledAt - 24 * 60_000 });
   assert.deepEqual(late.result.blockers, ["approval_window_unavailable"]);
   assert.equal(late.result.reviewUrl, undefined);
   const runUrl = "https://github.com/" + repository + "/actions/runs/" + currentRunId;
@@ -1086,19 +1152,31 @@ test("a bound D1 run stays verifiable when its window for new approval has passe
   assert.deepEqual((await fresh.invoke({ now: scheduledAt })).result.blockers, ["approval_window_unavailable"]);
 });
 
-test("combined Deployment retains a completed run link when the containment reserve closes", async t => {
-  const current = await admittedCase(t, admissions.find(row => row[0] === deploy && row[1] === "baseline"));
-  const { result: ready } = await current.invoke();
-  assert.equal(ready.status, "ready_to_queue");
-  setPending(current, ready.approvalKey);
-  const boundRun = current.content["actions/runs/" + currentRunId];
-  Object.assign(boundRun, { status: "completed", conclusion: "success", display_title: "Cloudflare staging baseline " + authority });
-  const query = new URLSearchParams({ event: "workflow_dispatch", head_sha: revision,
-    created: startsAt + ".." + endsAt, per_page: "100" });
-  current.content["actions/workflows/" + deploy + "/runs?" + query] = { total_count: 1, workflow_runs: [boundRun] };
-  const { result } = await current.invoke({ now: Date.parse(endsAt) - 60_000 });
-  assert.deepEqual(result.blockers, ["dispatch_completed"]);
-  assert.equal(result.runUrl, "https://github.com/" + repository + "/actions/runs/" + currentRunId);
+test("combined Deployment reserves setup time before review and retains completed monitoring", async t => {
+  const beforeEnd = minutes => Date.parse(endsAt) - minutes * 60_000;
+  for (const [mode, minutes] of [["baseline", 17], ["exercise", 25]]) {
+    const current = await admittedCase(t, admissions.find(row => row[0] === deploy && row[1] === mode));
+    const { result: ready } = await current.invoke({ now: beforeEnd(minutes) });
+    assert.equal(ready.status, "ready_to_queue");
+    setPending(current, ready.approvalKey);
+    const runPath = "actions/runs/" + currentRunId;
+    const boundRun = current.content[runPath];
+    boundRun.display_title = "Cloudflare staging " + mode + " " + authority;
+    current.content[runPath + "/jobs?filter=latest&per_page=100"].jobs[0].name = "staging";
+    const query = new URLSearchParams({ event: "workflow_dispatch", head_sha: revision,
+      created: startsAt + ".." + endsAt, per_page: "100" });
+    current.content["actions/workflows/" + deploy + "/runs?" + query] = { total_count: 1, workflow_runs: [boundRun] };
+    assert.equal((await current.invoke({ now: beforeEnd(minutes) })).result.status, "awaiting_environment_review");
+    const late = await current.invoke({ now: beforeEnd(minutes - 1) });
+    assert.deepEqual(late.result.blockers, ["approval_window_unavailable"]);
+    assert.equal(late.result.reviewUrl, undefined);
+    Object.assign(boundRun, { status: "completed", conclusion: "success" });
+    const { result } = await current.invoke({ now: beforeEnd(1) });
+    assert.deepEqual(result.blockers, ["dispatch_completed"]);
+    assert.equal(result.runUrl, "https://github.com/" + repository + "/actions/runs/" + currentRunId);
+  }
+  const recovery = await admittedCase(t, admissions.find(row => row[0] === deploy && row[1] === "recover"));
+  assert.equal((await recovery.invoke({ now: beforeEnd(10) })).result.status, "ready_to_queue");
 });
 
 test("combined Deployment refuses an unapproved or rerun predecessor", async t => {

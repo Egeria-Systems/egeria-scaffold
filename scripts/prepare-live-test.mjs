@@ -83,6 +83,14 @@ async function readDispatch(id) {
   return { dispatch: await get(path), pending, jobs };
 }
 
+async function readEnvironmentSlots(environmentPath) {
+  const [secrets, variables] = await Promise.all([
+    get(environmentPath + "/secrets?per_page=100"),
+    get(environmentPath + "/variables?per_page=100"),
+  ]);
+  return { secrets, variables };
+}
+
 async function prepare(args) {
   if (args.length !== 4 || args[0] !== "--request" || args[2] !== "--staging") return blocked(["usage_invalid"]);
   let request, staging;
@@ -112,18 +120,26 @@ async function prepare(args) {
       return { rule, inventory };
     })),
   ]);
-  const [branches, secrets, variables] = environment ? await Promise.all([
+  const [branches, slots] = environment ? await Promise.all([
     get(environmentPath + "/deployment-branch-policies?per_page=100"),
-    get(environmentPath + "/secrets?per_page=100"),
-    get(environmentPath + "/variables?per_page=100"),
+    readEnvironmentSlots(environmentPath),
   ]) : [];
-  const dispatch = await readDispatch(description.inputs ? request.dispatch?.runId : undefined);
-  const lastRevision = currentRevision(await get("git/ref/heads/main"));
-  const finalDescription = describeRequest(request, staging, source, revision, Date.now());
-  if (finalDescription.status === "blocked") return finalDescription;
-  return evaluateReadiness(finalDescription, {
-    workflow, environment, branches, secrets, variables, inventories, predecessors, histories, lastRevision, ...dispatch,
-  });
+
+  async function evaluateWithSlots(currentSlots) {
+    const dispatch = await readDispatch(description.inputs ? request.dispatch?.runId : undefined);
+    const lastRevision = currentRevision(await get("git/ref/heads/main"));
+    const finalDescription = describeRequest(request, staging, source, revision, Date.now());
+    if (finalDescription.status === "blocked") return finalDescription;
+    return evaluateReadiness(finalDescription, {
+      workflow, environment, branches, inventories, predecessors, histories, lastRevision, ...currentSlots, ...dispatch,
+    });
+  }
+
+  const result = await evaluateWithSlots(slots);
+  if (result.status === "awaiting_environment_review") {
+    return evaluateWithSlots(await readEnvironmentSlots(environmentPath));
+  }
+  return result;
 }
 
 let result;
