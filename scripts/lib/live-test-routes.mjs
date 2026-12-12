@@ -163,6 +163,7 @@ function d1Case(mode, inputs, times) {
   const minute = 60_000;
   if ((mode === "continue" ? retained !== String(fixedD1[0].id) : retained !== undefined) ||
       !/^\d{4}-\d\d-\d\dT\d\d:\d\d:00\.000Z$/u.test(inputs.scheduled_time_utc) ||
+      !Number.isFinite(scheduled) || new Date(scheduled).toISOString() !== inputs.scheduled_time_utc ||
       !(Number.isFinite(recovery) && new Date(recovery).toISOString() === inputs.recovery_timestamp_utc &&
         scheduled + 17 * minute <= times.endsAt && recovery < times.now &&
         scheduled + 17 * minute < recovery + 7 * 24 * 60 * minute)) return undefined;

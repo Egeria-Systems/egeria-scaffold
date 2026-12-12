@@ -77,10 +77,10 @@ async function readPredecessors(description) {
 async function readDispatch(id) {
   if (id === undefined) return {};
   const path = "actions/runs/" + id;
-  const [dispatch, pending, jobs] = await Promise.all([
-    get(path), get(path + "/pending_deployments"), get(path + "/jobs?filter=latest&per_page=100"),
+  const [pending, jobs] = await Promise.all([
+    get(path + "/pending_deployments"), get(path + "/jobs?filter=latest&per_page=100"),
   ]);
-  return { dispatch, pending, jobs };
+  return { dispatch: await get(path), pending, jobs };
 }
 
 async function prepare(args) {
@@ -101,12 +101,11 @@ async function prepare(args) {
   if (description.status === "blocked") return description;
   const environmentPath = "environments/" + description.context.environment;
   const historyRules = description.inputs ? runHistories(description) : [];
-  const [workflow, environment, inventories, predecessors, dispatch, histories] = await Promise.all([
+  const [workflow, environment, inventories, predecessors, histories] = await Promise.all([
     get("actions/workflows/" + request.workflow),
     get(environmentPath),
     Promise.all(activeStatuses.map(status => get("actions/runs?event=workflow_dispatch&status=" + status + "&per_page=100"))),
     readPredecessors(description),
-    readDispatch(description.inputs ? request.dispatch?.runId : undefined),
     Promise.all(historyRules.map(async rule => {
       const params = new URLSearchParams({ event: "workflow_dispatch", ...rule.query, per_page: "100" });
       const inventory = await get("actions/workflows/" + rule.workflow + "/runs?" + params);
@@ -118,6 +117,7 @@ async function prepare(args) {
     get(environmentPath + "/secrets?per_page=100"),
     get(environmentPath + "/variables?per_page=100"),
   ]) : [];
+  const dispatch = await readDispatch(description.inputs ? request.dispatch?.runId : undefined);
   const lastRevision = currentRevision(await get("git/ref/heads/main"));
   const finalDescription = describeRequest(request, staging, source, revision, Date.now());
   if (finalDescription.status === "blocked") return finalDescription;

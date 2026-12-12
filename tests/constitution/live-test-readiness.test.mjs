@@ -33,6 +33,8 @@ const startsAt = new Date(Date.now() - 5 * 60_000).toISOString().replace(/\.\d{3
 const endsAt = new Date(Date.now() + 70 * 60_000).toISOString().replace(/\.\d{3}Z$/u, "Z");
 const activeStatuses = ["queued", "requested", "waiting", "in_progress", "pending"];
 const hash = input => createHash("sha256").update(input).digest("hex");
+const submittedInputsDigest = inputs => hash(JSON.stringify(Object.fromEntries(
+  Object.keys(inputs).sort().map(name => [name, inputs[name]]))));
 
 function proof(extra = {}) {
   return { identitySha256: identity, source: "private owner record", sha256: hash("private receipt"),
@@ -85,11 +87,12 @@ async function fixture(t, workflow = diagnostic, runCase = "inspect", environmen
     'if (args.slice(0, -1).join(" ") !== "api --hostname github.com --method GET" || !path.startsWith(repo)) process.exit(99);',
     'const fixture = JSON.parse(fs.readFileSync(process.env.READINESS_TEST_GITHUB, "utf8"));',
     'const selector = path.slice(repo.length);',
-    'const count = fs.readFileSync(process.env.READINESS_TEST_TRACE, "utf8").trim().split("\\n")',
-    '  .map(JSON.parse).filter(call => call.at(-1) === path).length;',
+    'const calls = fs.readFileSync(process.env.READINESS_TEST_TRACE, "utf8").trim().split("\\n").map(JSON.parse);',
+    'const count = calls.filter(call => call.at(-1) === path).length;',
     'const answer = fixture[selector];',
     'if (answer?._http) { process.stderr.write("gh: raw-private-error (HTTP " + answer._http + ")\\n"); process.exit(1); }',
     'if (answer?._sequence) process.stdout.write(JSON.stringify(answer._sequence[Math.min(count - 1, answer._sequence.length - 1)]));',
+    'else if (answer?._after) process.stdout.write(JSON.stringify(calls.some(call => call.at(-1) === repo + answer._after) ? answer.current : answer.prior));',
     'else if (answer === undefined) { process.stderr.write("unexpected read " + selector + "\\n"); process.exit(98); }',
     'else process.stdout.write(JSON.stringify(answer));',
   ].join("\n"), { mode: 0o700 });
@@ -212,7 +215,13 @@ function setPending(current, key, { status = "waiting", job = true, runAttempt =
   content["actions/runs/" + currentRunId + "/jobs?filter=latest&per_page=100"] = { total_count: jobs.length, jobs };
   stage.lease.state = "held";
   stage.lease.runId = currentRunId;
-  stage.lease.dispatch = { ...request.dispatch };
+  const submittedInputs = { ...request.inputs, expected_revision: revision };
+  if ([analytics, observability, deploy].includes(request.workflow)) submittedInputs.mode = request.case;
+  stage.lease.dispatch = {
+    ...request.dispatch,
+    receipt: { source: "private owner record", sha256: hash("verified dispatch evidence"), repository, ref: "main",
+      workflow: request.workflow, runId: currentRunId, inputsSha256: submittedInputsDigest(submittedInputs) },
+  };
   stage.lease.scopeSha256 = scope;
 }
 
@@ -229,6 +238,38 @@ test("qualification leads to the one native review with the same key, including 
   assert.equal(result.approvalKey, ready.approvalKey);
   assert.equal(result.reviewUrl, "https://github.com/" + repository + "/actions/runs/" + currentRunId);
   assert.deepEqual((await current.invoke()).result, result);
+});
+
+test("an explicit null revision refuses queueing", async t => {
+  const current = await fixture(t);
+  current.request.inputs.expected_revision = null;
+  const { result } = await current.invoke();
+  assert.deepEqual(result.blockers, ["inputs_invalid"]);
+  assert.equal(result.approvalKey, undefined);
+});
+
+test("a lane conflict is still reported when the private staging record is invalid", async t => {
+  const current = await fixture(t);
+  delete current.stage.identitySha256;
+  current.content["actions/runs?event=workflow_dispatch&status=in_progress&per_page=100"] = {
+    total_count: 1, workflow_runs: [run(1520, diagnostic, { status: "in_progress", conclusion: null })],
+  };
+  const { result } = await current.invoke();
+  assert.deepEqual(result.blockers?.sort(), ["staging_busy", "staging_record_unverified"]);
+});
+
+test("a cancelled run during staging metadata reads has no review handoff", async t => {
+  const current = await fixture(t);
+  const { result: ready } = await current.invoke();
+  setPending(current, ready.approvalKey);
+  const activePath = "actions/runs/" + currentRunId;
+  const waiting = current.content[activePath];
+  current.content[activePath] = { _after: current.envPath + "/variables?per_page=100", prior: waiting,
+    current: { ...waiting, status: "completed", conclusion: "cancelled" } };
+  const { result } = await current.invoke();
+  assert.deepEqual(result.blockers, ["dispatch_completed"]);
+  assert.equal(result.reviewUrl, undefined);
+  assert.equal(result.runUrl, "https://github.com/" + repository + "/actions/runs/" + currentRunId);
 });
 
 test("missing environment, rotated token and expired evidence block launch with safe diagnostics", async t => {
@@ -1075,4 +1116,43 @@ test("combined Deployment refuses an unapproved or rerun predecessor", async t =
   const rerun = await current.invoke();
   assert.deepEqual(rerun.result.blockers, ["prerequisite_unverified"]);
   assert.equal(rerun.result.approvalKey, undefined);
+});
+
+test("pending Analytics review requires a receipt for the actual dispatch inputs", async t => {
+  const current = await admittedCase(t, admissions.find(row => row[0] === analytics && row[1] === "exercise"));
+  const { result: ready } = await current.invoke();
+  assert.equal(ready.status, "ready_to_queue");
+  setPending(current, ready.approvalKey);
+  const jobs = current.content["actions/runs/" + currentRunId + "/jobs?filter=latest&per_page=100"].jobs;
+  jobs[0].name = "certify";
+  const dispatch = current.stage.lease.dispatch;
+  const receipt = dispatch.receipt;
+  assert.equal((await current.invoke()).result.status, "awaiting_environment_review");
+  for (const invalid of [
+    { ...receipt, inputsSha256: submittedInputsDigest({ mode: "cleanup", expected_revision: revision,
+      exercise_revision: priorRevision }) },
+    { ...receipt, inputsSha256: submittedInputsDigest({ mode: "exercise", expected_revision: revision,
+      reuse_revision: priorRevision }) },
+    { ...receipt, runId: currentRunId + 1 },
+    undefined,
+  ]) {
+    dispatch.receipt = invalid;
+    const { result } = await current.invoke();
+    assert.deepEqual(result.blockers, ["dispatch_receipt_unverified"]);
+    assert.equal(result.reviewUrl, undefined);
+    assert.equal(result.reviewKey, undefined);
+  }
+  current.content["actions/runs/" + currentRunId].status = "completed";
+  const { result } = await current.invoke();
+  assert.deepEqual(result.blockers, ["dispatch_completed"]);
+  assert.equal(result.runUrl, "https://github.com/" + repository + "/actions/runs/" + currentRunId);
+});
+
+test("D1 admission refuses a schedule that normalizes to midnight", async () => {
+  const { liveTestCase } = await import("../../scripts/lib/live-test-routes.mjs");
+  const times = { revision, now: Date.parse("2027-03-01T23:15:00.000Z"), endsAt: Date.parse("2027-03-02T00:30:00.000Z") };
+  const inputs = { ...d1Inputs, recovery_timestamp_utc: "2027-03-01T23:05:00.000Z" };
+  assert.ok(liveTestCase(d1Exercise, "exercise", { ...inputs, scheduled_time_utc: "2027-03-02T00:00:00.000Z" }, times));
+  assert.equal(liveTestCase(d1Exercise, "exercise", { ...inputs, scheduled_time_utc: "2027-03-01T24:00:00.000Z" }, times),
+    undefined);
 });

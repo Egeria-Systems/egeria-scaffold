@@ -39,7 +39,7 @@ function normalInputs(definitions, supplied, revision) {
   if (!record(definitions) || !record(supplied) || !definitions.expected_revision?.required ||
       definitions.expected_revision.type !== "string" ||
       Object.keys(supplied).some(name => !Object.hasOwn(definitions, name))) return undefined;
-  const values = { ...supplied, expected_revision: supplied.expected_revision ?? revision };
+  const values = { expected_revision: revision, ...supplied };
   const normalized = {};
   for (const [name, input] of Object.entries(definitions)) {
     if (!/^[a-z][a-z0-9_]*$/u.test(name) || !record(input)) return undefined;
@@ -458,7 +458,14 @@ function checkExistingDispatch(description, hosted, approvalKey, window) {
         job.status === "completed" && job.conclusion === "success")) ||
       selected.length !== 1 || !holding(selected[0]) ||
       jobs.some(job => alternativeJobs.includes(job?.name) && holding(job))) return "pending_review_unverified";
-  return window === "open" ? "awaiting_environment_review" : "preparing";
+  if (window !== "open") return "preparing";
+  const receipt = stage.lease.dispatch.receipt;
+  if (!source(receipt?.source) || typeof receipt.sha256 !== "string" || !hex.test(receipt.sha256) ||
+      receipt.repository !== repository || receipt.workflow !== context.workflow || receipt.ref !== "main" ||
+      receipt.runId !== id || receipt.inputsSha256 !== scopeFingerprint(description.inputs)) {
+    return "dispatch_receipt_unverified";
+  }
+  return "awaiting_environment_review";
 }
 
 function validHistory({ rule, inventory }, context) {
@@ -478,6 +485,7 @@ export function evaluateReadiness(description, hosted) {
   else if (!hosted.environment) blockers.push("environment_unverified");
   if (hosted.workflow?.state !== "active" || !positiveId(hosted.workflow.id) ||
       pathWorkflow(hosted.workflow.path) !== context.workflow) blockers.push("workflow_unverified");
+  checkInventory(hosted.inventories, context, request.dispatch?.runId, blockers);
   if (!hex.test(stage?.identitySha256 ?? "") || !positiveId(stage?.dispatcherId)) {
     blockers.push("staging_record_unverified");
     if (!stage?.lease) blockers.push("lease_unverified");
@@ -490,7 +498,6 @@ export function evaluateReadiness(description, hosted) {
   if (hosted.environment && !admitsProtection(stage, hosted.environment, hosted.branches, context.environment)) {
     blockers.push("protection_mismatch");
   }
-  checkInventory(hosted.inventories, context, request.dispatch?.runId, blockers);
   if (hosted.histories.some(history => !validHistory(history, context))) blockers.push("dispatch_history_unverified");
   if (!permittedLease(description)) blockers.push("lease_unverified");
   const credentials = hosted.environment ? credentialStatus(description, hosted, blockers) : {};
