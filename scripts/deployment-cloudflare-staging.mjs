@@ -25,6 +25,7 @@ const writesByMode = new Map([
   ["baseline", ["metadata", "publish-baseline"]],
   ["exercise", ["close-inert", "deploy", "enable-ingress", "close-ingress", "detach", "park"]],
   ["recover", ["close-ingress", "detach", "park"]],
+  ["reconcile", ["restore-inert"]],
 ]);
 const workerRules = [{ type: "Text", globs: ["**/.open-next/assets/BUILD_ID"], fallthrough: false }];
 const scriptPath = `/workers/scripts/${workerName}`;
@@ -41,6 +42,7 @@ const nativeDeployment = Object.freeze({ wranglerVersion: "4.148.0", invocations
 const stagingObservability = { enabled: true, head_sampling_rate: 1, logs: { invocation_logs: false } };
 const nativeServiceTags = ["cf:environment=staging", `cf:service=${workerName}`];
 const repository = fileURLToPath(new URL("../", import.meta.url));
+const fixtureLock = resolve(repository, "fixtures/generated/app-persistence-jobs-email-recovery-composition-0.3.0-next-16.4.5/pnpm-lock.yaml");
 const disabledUrls = { enabled: false, previews_enabled: false };
 const providerResponseUnconfirmed = "DEPLOYMENT_STAGING_PROVIDER_RESPONSE_UNCONFIRMED";
 const inertModule = {
@@ -157,6 +159,34 @@ export function bindStagingAuthority(input, expectedFingerprint, now = Date.now(
   requireStaging(stagingAuthorityFingerprint(input) === expectedFingerprint &&
     now >= Date.parse(input.windowStart) && now < Date.parse(input.windowEnd), "AUTHORITY_INVALID");
   return input;
+}
+
+export function parseStagingReconciliationScope(raw) {
+  let scope;
+  try {
+    requireStaging(typeof raw === "string" && raw.length <= 2048, "AUTHORITY_INVALID");
+    scope = JSON.parse(raw);
+  } catch {
+    requireStaging(false, "AUTHORITY_INVALID");
+  }
+  const { originalRevision, originalApproval, originalWindowStart, originalWindowEnd,
+    parkedDeploymentSha256, closeIngressSha256, detachSha256, parkIntentSha256 } = scope ?? {};
+  requireStaging(scope !== null && typeof scope === "object" && Object.keys(scope).length === 8 &&
+    revisionPattern.test(originalRevision ?? "") && utcSecond.test(originalWindowStart ?? "") &&
+    utcSecond.test(originalWindowEnd ?? "") && Date.parse(originalWindowStart) < Date.parse(originalWindowEnd) &&
+    [originalApproval, parkedDeploymentSha256, closeIngressSha256, detachSha256, parkIntentSha256]
+      .every(value => typeof value === "string" && hashPattern.test(value)), "AUTHORITY_INVALID");
+  return scope;
+}
+
+function originalStagingAuthority(authority, scope) {
+  return { ...authority, revision: scope.originalRevision, windowStart: scope.originalWindowStart, windowEnd: scope.originalWindowEnd };
+}
+
+export function stagingReconciliationFingerprint(authority, scope, predecessor) {
+  requireStaging(authority.revision !== scope.originalRevision &&
+    stagingAuthorityFingerprint(originalStagingAuthority(authority, scope)) === scope.originalApproval, "AUTHORITY_INVALID");
+  return fingerprint(["restore-inert", stagingAuthorityFingerprint(authority), orderJsonFields(scope), predecessor]);
 }
 
 export function createStagingAttempt({ mode, revision, approval, runId }, operation, priorState) {
@@ -471,16 +501,16 @@ export function stageCloudflare(authority, { readToken, writeToken, request = fe
     return result;
   }
 
-  async function requireInertVersion(workerId, versionId) {
+  async function requireInertVersion(workerId, versionId, expectedTag = versionTag) {
     const { result } = await call(`${workerPath}/${workerId}/versions/${versionId}?include=modules`);
-    requireStaging(result?.id === versionId && result.annotations?.["workers/tag"] === versionTag &&
+    requireStaging(result?.id === versionId && result.annotations?.["workers/tag"] === expectedTag &&
       isDeepStrictEqual(result.modules, [inertModule]) && result.assets == null &&
       (result.env === undefined || isDeepStrictEqual(result.env, {})) &&
       (result.urls === undefined || isDeepStrictEqual(result.urls, [])) &&
       (result.cache_options === undefined || result.cache_options?.enabled === false), "BASELINE_UNCONFIRMED");
     const bindings = result.bindings === undefined ? (await readScriptVersion(versionId)).resources?.bindings : result.bindings;
     requireStaging(isDeepStrictEqual(bindings, []), "BASELINE_UNCONFIRMED");
-    return versionTag;
+    return expectedTag;
   }
 
   async function readCandidateVersion(workerId, versionId) {
@@ -492,7 +522,7 @@ export function stageCloudflare(authority, { readToken, writeToken, request = fe
     return result.annotations?.["workers/tag"] ?? scriptVersion?.annotations?.["workers/tag"] ?? null;
   }
 
-  async function observe(baselineVersion, { routeEnabled = false } = {}) {
+  async function observe(baselineVersion, { routeEnabled = false, replacementInertTag } = {}) {
     await verifyAccountIngress();
     const workerId = await findWorker();
     requireStaging(workerId !== null, "WORKER_IDENTITY_UNCONFIRMED");
@@ -502,7 +532,9 @@ export function stageCloudflare(authority, { readToken, writeToken, request = fe
     const [secrets, schedules, tag, queues] = await Promise.all([
       readList(`${scriptPath}/secrets`),
       call(`${scriptPath}/schedules`, { collection: true }),
-      isBaseline ? requireInertVersion(workerId, active.versionId) : readCandidateVersion(workerId, active.versionId),
+      isBaseline || replacementInertTag !== undefined ?
+        requireInertVersion(workerId, active.versionId, isBaseline ? versionTag : replacementInertTag) :
+        readCandidateVersion(workerId, active.versionId),
       readQueues(),
       requireNoApplicationData(),
     ]);
@@ -605,11 +637,11 @@ function recordStagingEffects(context) {
   const deployStart = optionalReceipt(context.receipt("deploy-started"));
   writeJson(context.receipt("effects"), { schemaVersion: 1, ...run,
     ...summarizeStagingEffects(run.mode, intended, started, confirmed),
-    ...(run.mode === "exercise" ? { nativeDeployment, deployStart } : {}) });
+    ...(run.mode === "exercise" ? { nativeDeployment, deployStart } : run.mode === "reconcile" ? { nativeDeployment } : {}) });
 }
 
 function readAuthority(env, revision) {
-  return bindStagingAuthority({
+  const input = {
     revision,
     accountId: env.STAGING_ACCOUNT_ID,
     databaseId: env.STAGING_DATABASE_ID,
@@ -622,7 +654,13 @@ function readAuthority(env, revision) {
     dispatcher: env.STAGING_DISPATCHER,
     reviewer: env.STAGING_REVIEWER,
     nativeDeploymentReviewed: env.STAGING_NATIVE_DEPLOYMENT_REVIEWED === "true",
-  }, env.EXPECTED_AUTHORITY_SHA256);
+  };
+  if (env.STAGING_MODE !== "reconcile") return bindStagingAuthority(input, env.EXPECTED_AUTHORITY_SHA256);
+  const scope = parseStagingReconciliationScope(env.RECONCILIATION_SCOPE);
+  const predecessor = [env.BASELINE_RUN_ID, env.BASELINE_RECEIPT_SHA256, env.EXERCISE_RUN_ID,
+    env.EXERCISE_ATTEMPT_SHA256, env.EXERCISE_CONFIRMATION_SHA256, env.EXERCISE_EFFECTS_SHA256];
+  requireStaging(stagingReconciliationFingerprint(input, scope, predecessor) === env.EXPECTED_AUTHORITY_SHA256, "AUTHORITY_INVALID");
+  return { ...bindStagingAuthority(input, stagingAuthorityFingerprint(input)), scope };
 }
 
 function processContext(env) {
@@ -716,11 +754,13 @@ function requireDispatchInputs({ run }, env) {
   if (run.mode === "baseline") requireStaging(!baselineId && !baselineSha, "DISPATCH_INVALID");
   else requireStaging(runPattern.test(baselineId ?? "") && hashPattern.test(baselineSha ?? "") &&
     BigInt(baselineId) < BigInt(run.runId), "DISPATCH_INVALID");
-  if (run.mode === "recover") requireStaging(runPattern.test(exerciseId ?? "") && hashPattern.test(exerciseSha ?? "") &&
+  if (run.mode === "recover" || run.mode === "reconcile") requireStaging(runPattern.test(exerciseId ?? "") && hashPattern.test(exerciseSha ?? "") &&
     (!confirmationSha || hashPattern.test(confirmationSha)) && (!parkSha || hashPattern.test(parkSha)) &&
     (!effectsSha || hashPattern.test(effectsSha)) && BigInt(baselineId) < BigInt(exerciseId) &&
     BigInt(exerciseId) < BigInt(run.runId), "DISPATCH_INVALID");
   else requireStaging(!exerciseId && !exerciseSha && !confirmationSha && !parkSha && !effectsSha, "DISPATCH_INVALID");
+  requireStaging(run.mode === "reconcile" ? env.RECONCILIATION_SCOPE && confirmationSha && effectsSha && !parkSha :
+    !env.RECONCILIATION_SCOPE, "DISPATCH_INVALID");
 }
 
 async function readRunArtifacts(runId, token) {
@@ -741,6 +781,15 @@ export function requireOriginalDeployArtifacts(artifacts, runId, confirmationSha
   const confirmationPublished = artifacts.some(artifact => artifact?.name === `deployment-${runId}-deploy-confirmation`);
   requireStaging(confirmationPublished === Boolean(confirmationSha256), "PREDECESSOR_INVALID");
   if (confirmationPublished) requireNamedArtifact(artifacts, runId, "deploy-confirmation");
+}
+
+export const reconciliationArtifactNames = Object.freeze([
+  "deploy-intent", "deploy-confirmation", "effects", "close-ingress-confirmation", "detach-confirmation", "park-intent",
+]);
+
+export function requireReconciliationArtifacts(artifacts, runId) {
+  for (const name of reconciliationArtifactNames) requireNamedArtifact(artifacts, runId, name);
+  requireStaging(!artifacts.some(artifact => artifact.name === `deployment-${runId}-park-confirmation`), "PREDECESSOR_INVALID");
 }
 
 function readBoundReceipt(path, expected) {
@@ -769,8 +818,9 @@ async function exerciseEvidence(context, env, authority, verifyPublished = false
   const { run } = context;
   const exerciseRun = run.mode === "exercise" ? run.runId : env.EXERCISE_RUN_ID;
   let artifacts;
+  let previousExercise;
   if (run.mode === "recover") {
-    await requireGithubRun(exerciseRun, "exercise", context, authority, env.GH_TOKEN, true);
+    previousExercise = await requireGithubRun(exerciseRun, "exercise", context, authority, env.GH_TOKEN, true);
     artifacts = await readRunArtifacts(exerciseRun, env.GH_TOKEN);
     requireOriginalDeployArtifacts(artifacts, exerciseRun, env.EXERCISE_CONFIRMATION_SHA256);
   } else if (verifyPublished) {
@@ -809,7 +859,7 @@ async function exerciseEvidence(context, env, authority, verifyPublished = false
   if (deployStart !== undefined) {
     requireStaging(deployStart?.runId === exerciseRun && deployStart.intent === fingerprint(attempt), "PREDECESSOR_INVALID");
   }
-  return { attempt, confirmation, artifacts, deploymentStarted: deployStart !== undefined };
+  return { attempt, confirmation, artifacts, deploymentStarted: deployStart !== undefined, previousExercise };
 }
 
 async function observedParks(context, env, artifacts) {
@@ -953,6 +1003,150 @@ async function requireFinalRouteClosure(context, env, workerId) {
   const closed = await publishedConfirmation(context, env, "close-ingress");
   requireStaging(closed.worker === sha256(workerId) && closed.enabled === false && closed.previewsEnabled === false,
     "CLOSURE_UNCONFIRMED");
+}
+
+const inertConfig = `${JSON.stringify({ name: workerName, main: inertModule.name, compatibility_date: "2026-08-04",
+  env: { staging: { name: workerName, workers_dev: false, preview_urls: false, observability: stagingObservability } },
+  keep_vars: false })}\n`;
+const inertSource = Buffer.from(inertModule.content_base64, "base64");
+
+function prepareInert(context) {
+  mkdirSync(resolve(context.directory, "inert"), { mode: 0o700 });
+  writeFileSync(resolve(context.directory, "inert", inertModule.name), inertSource, { flag: "wx", mode: 0o600 });
+  writeFileSync(resolve(context.directory, "inert/wrangler.json"), inertConfig, { flag: "wx", mode: 0o600 });
+}
+
+function inertBuild(context) {
+  const configuration = readFileBytes(resolve(context.directory, "inert/wrangler.json"));
+  const module = readFileBytes(resolve(context.directory, "inert", inertModule.name));
+  const lock = sha256(readFileBytes(resolve(context.web, "../../pnpm-lock.yaml")));
+  requireStaging(configuration.toString() === inertConfig && module.equals(inertSource) &&
+    lock === sha256(readFileBytes(fixtureLock)), "ARTIFACT_UNCONFIRMED");
+  const version = runNative("pnpm", ["exec", "wrangler", "--version"], context.web, "WRANGLER_VERSION_UNCONFIRMED",
+    { WRANGLER_SEND_METRICS: "false" });
+  requireStaging(version === nativeDeployment.wranglerVersion, "WRANGLER_VERSION_UNCONFIRMED");
+  return { configuration: sha256(configuration), module: sha256(module), lock, nativeDeployment };
+}
+
+async function reconciliationEvidence(context, env, authority, provider) {
+  const { scope } = authority;
+  const originalAuthority = originalStagingAuthority(authority, scope);
+  const original = { ...context, run: { ...context.run, mode: "recover", revision: scope.originalRevision, approval: scope.originalApproval } };
+  const compare = await githubJson(`compare/${scope.originalRevision}...${context.run.revision}?per_page=1`, env.GH_TOKEN);
+  requireStaging(compare?.status === "ahead" && compare.merge_base_commit?.sha === scope.originalRevision &&
+    compare.behind_by === 0, "PREDECESSOR_INVALID");
+  const baseline = await previousBaseline(original, env, originalAuthority, provider);
+  const { confirmation, artifacts, deploymentStarted, previousExercise } = await exerciseEvidence(original, env, originalAuthority);
+  requireStaging(previousExercise?.conclusion === "failure" && deploymentStarted && confirmation?.worker === baseline.worker, "PREDECESSOR_INVALID");
+  requireReconciliationArtifacts(artifacts, env.EXERCISE_RUN_ID);
+  const read = (file, digest, operation) => {
+    const receipt = readBoundReceipt(context.receipt(file), digest);
+    requireStaging(receipt?.schemaVersion === 1 && receipt.operation === operation && receipt.revision === scope.originalRevision &&
+      receipt.approval === scope.originalApproval && receipt.runId === env.EXERCISE_RUN_ID, "PREDECESSOR_INVALID");
+    return receipt;
+  };
+  const closed = read("original-close/close-ingress-confirmation", scope.closeIngressSha256, "close-ingress");
+  const detached = read("original-detach/detach-confirmation", scope.detachSha256, "detach");
+  const park = read("original-park/park-attempt", scope.parkIntentSha256, "park");
+  const effects = readBoundReceipt(context.receipt("original-effects/effects"), env.EXERCISE_EFFECTS_SHA256);
+  requireStaging(closed.worker === baseline.worker && closed.enabled === false && closed.previewsEnabled === false &&
+    detached.worker === baseline.worker && detached.deployment === confirmation.deployment && detached.version === confirmation.version &&
+    park.mode === "exercise" && hashPattern.test(park.priorStateSha256 ?? "") &&
+    scope.parkedDeploymentSha256 !== baseline.deployment && scope.parkedDeploymentSha256 !== confirmation.deployment &&
+    effects.observed?.deploy === "confirmed" && effects.observed["close-ingress"] === "confirmed" &&
+    effects.observed.detach === "confirmed" && effects.observed.park === "uncertain", "PREDECESSOR_INVALID");
+  return baseline;
+}
+
+function restorationTag(attempt) {
+  return `deployment-restore-${fingerprint(attempt)}`;
+}
+
+async function reconcileStaging(context, command, operation, authority, env) {
+  const { run } = context;
+  requireStaging((command === "attest" || command === "apply") ? operation === "restore-inert" :
+    command === "closure" && operation === undefined, "COMMAND_INVALID");
+  requireDispatchInputs(context, env);
+  const provider = stageCloudflare(originalStagingAuthority(authority, authority.scope), { readToken: env.STAGING_CLOUDFLARE_READ_TOKEN });
+  const baseline = await reconciliationEvidence(context, env, authority, provider);
+  const readClosed = async expectedTag => {
+    const state = await provider.observe(baseline.versionId, { replacementInertTag: expectedTag });
+    requireRetainedSettings(baseline.settings, state.settings);
+    requireStaging(state.workerId === baseline.workerId && state.queues.primaryConsumerId === null, "CLOSURE_UNCONFIRMED");
+    await verifyStagingIngress(authority.origin, undefined, env);
+    await provider.requireClosedRollout(state);
+    return state;
+  };
+  const readParked = async () => {
+    const state = await readClosed();
+    requireStaging(state.versionId === baseline.versionId && sha256(state.deploymentId) === authority.scope.parkedDeploymentSha256,
+      "CLOSURE_UNCONFIRMED");
+    return state;
+  };
+  const readRestored = async (attempt, expectedVersion) => {
+    const tag = restorationTag(attempt);
+    const state = await readClosed(tag);
+    requireStaging(state.tag === tag && state.versionId !== baseline.versionId &&
+      sha256(state.deploymentId) !== authority.scope.parkedDeploymentSha256 &&
+      (expectedVersion === undefined || state.versionId === expectedVersion) && idleQueues(state.queues), "CLOSURE_UNCONFIRMED");
+    return state;
+  };
+  const attemptPath = context.receipt("restore-inert-attempt");
+  if (command === "closure") {
+    const attempt = optionalReceipt(attemptPath);
+    const confirmation = attempt === undefined ? undefined : await publishedConfirmation(context, env, "restore-inert");
+    const state = attempt === undefined ? await readParked() : await readRestored(attempt);
+    requireStaging(idleQueues(state.queues) && (confirmation === undefined || matchesRollout(confirmation, state)), "CLOSURE_UNCONFIRMED");
+    writeJson(context.receipt("closure"), { ...receiptIdentity(run, "closure", state),
+      rollout: confirmation === undefined ? "audited-park" : "verified-restoration", settings: state.settings,
+      originalExercise: env.EXERCISE_RUN_ID, operatorAccessDispositionRequired: true });
+    return;
+  }
+  if (command === "attest") {
+    const state = await readParked();
+    if (idleQueues(state.queues)) return environmentOutput({ needed: "false" }, env);
+    const digest = writeJson(attemptPath, createStagingAttempt(run, operation, { state, build: inertBuild(context) }));
+    return environmentOutput({ needed: "true", digest }, env);
+  }
+  const attempt = readJson(attemptPath);
+  let jobs;
+  let uploadedVersion;
+  return performStagingWrite({ run, operation, attempt,
+    requirePublished: () => requirePublishedAttempt(context, operation, env.ATTEMPT_RECEIPT_SHA256, env),
+    async readPriorState() {
+      const build = inertBuild(context);
+      jobs = await githubJson(`actions/runs/${run.runId}/attempts/1/jobs?per_page=2`, env.GH_TOKEN);
+      requireLiveMain(run.revision, 15_000);
+      const state = await readParked();
+      requireStaging(!idleQueues(state.queues), "STATE_CHANGED");
+      await provider.requireClosedRollout(state);
+      requireLiveMain(run.revision, 15_000);
+      return { state, build };
+    },
+    write() {
+      const token = env.STAGING_CLOUDFLARE_WRITE_TOKEN;
+      requireStaging(typeof token === "string" && /^[!-~]{16,512}$/u.test(token), "CREDENTIAL_INVALID");
+      readAuthority(env, run.revision);
+      requireForwardStagingBudget(run, authority.windowEnd, jobs);
+      writeJson(context.receipt("restore-inert-started"), { runId: run.runId, intent: fingerprint(attempt) });
+      const graceSeconds = 5;
+      try {
+        const output = runNative("timeout", ["--kill-after", `${graceSeconds}s`, `${nativeDeployment.timeoutSeconds - graceSeconds}s`,
+          "pnpm", "exec", "wrangler", "deploy", "--env", "staging", "--config", resolve(context.directory, "inert/wrangler.json"),
+          "--no-bundle", "--x-provision=false", "--x-auto-create=false", "--tag", restorationTag(attempt)],
+        context.web, "CLOSURE_UNCONFIRMED", { CLOUDFLARE_ACCOUNT_ID: authority.accountId, CLOUDFLARE_API_TOKEN: token,
+          WRANGLER_SEND_METRICS: "false" }, (nativeDeployment.timeoutSeconds + graceSeconds) * 1000);
+        uploadedVersion = readObservabilityDeployVersion(output);
+      } catch {
+        // An upload that reached Cloudflare can be confirmed only by the exact operation tag and the closed rollout.
+      }
+    },
+    async confirm() {
+      const state = await readRestored(attempt, uploadedVersion);
+      writeJson(context.receipt("restore-inert-confirmation"), { ...receiptIdentity(run, operation, state, attempt),
+        providerResponseUnconfirmed: uploadedVersion === undefined });
+    },
+  });
 }
 
 async function stageOperation(context, command, operation, authority, env) {
@@ -1172,6 +1366,10 @@ export async function deploymentStagingCommand([command, operation, ...extra], e
     return;
   }
   const authority = readAuthority(env, run.revision);
+  if (run.mode === "reconcile") {
+    if (command === "prepare-inert" && operation === undefined) return prepareInert(context);
+    return reconcileStaging(context, command, operation, authority, env);
+  }
   if (command === "attest" || command === "apply") {
     requireStaging(writesByMode.get(run.mode)?.includes(operation), "OPERATION_INVALID");
     return stageOperation(context, command, operation, authority, env);

@@ -415,7 +415,7 @@ test("the protected workflow requires dispatch and saves each write intent befor
   assert.doesNotMatch(workflow, /^  (push|pull_request|schedule):/mu);
   assert.match(workflow, /github\.run_attempt == '1'/u);
   assert.match(workflow, /name: deployment-certification-staging/u);
-  for (const operation of ["metadata", "publish-baseline", "close-inert", "deploy", "enable-ingress", "close-ingress", "detach", "park"]) {
+  for (const operation of ["metadata", "publish-baseline", "close-inert", "deploy", "enable-ingress", "close-ingress", "detach", "park", "restore-inert"]) {
     const plan = workflow.indexOf(`attest ${operation}`);
     const publish = workflow.indexOf(`id: ${operation}-attempt`);
     const apply = workflow.indexOf(`apply ${operation}`);
@@ -425,6 +425,7 @@ test("the protected workflow requires dispatch and saves each write intent befor
     ["close-inert-confirmation", "attest deploy"],
     ["enable-ingress-confirmation", "id: browser"],
     ["close-ingress-confirmation", "attest detach"],
+    ["restore-inert-confirmation", "id: closure"],
   ]) {
     const publish = workflow.indexOf(`id: ${confirmation}`);
     assert.ok(publish >= 0 && publish < workflow.indexOf(nextStep), `missing required confirmation before ${nextStep}`);
@@ -875,6 +876,208 @@ test("the staging command enforces recovery evidence and forward write deadlines
     assert.equal((JSON.parse(await readFile(resolve(evidence, "metadata-started.json"), "utf8"))).runId, metadataRun.runId);
     assert.equal(writes.mock.callCount(), 1);
   });
+});
+
+test("closure reconciliation binds the original run and restores only a verified closed Worker", async context => {
+  const { createStagingAttempt, deploymentStagingCommand, stagingAuthorityFingerprint,
+    stagingReconciliationFingerprint, workerSettings } = await entryPoint();
+  const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+  const now = new Date().toISOString().replace(/\.\d{3}Z$/u, "Z");
+  const end = new Date(Date.now() + 60 * 60_000).toISOString().replace(/\.\d{3}Z$/u, "Z");
+  const original = { ...stagingAuthorityInput, windowStart: now, windowEnd: end };
+  const approval = stagingAuthorityFingerprint(original);
+  const replacement = { ...original, revision: "b".repeat(40) };
+  const parked = "6aa21000-0000-4000-8000-000000000005";
+  const restored = "6aa21000-0000-4000-8000-000000000006";
+  const restoredVersion = "6aa21000-0000-4000-8000-000000000007";
+
+  for (const scenario of ["idle", "restored", "uncertain response", "unrelated replacement", "persistent producer",
+    "unpublished intent", "route drift", "main drift", "unknown producer"]) {
+    await context.test(scenario, async check => {
+      const directory = await realpath(await mkdtemp(resolve(tmpdir(), "deployment-closure-test-")));
+      check.after(() => rm(directory, { recursive: true, force: true }));
+      const evidence = resolve(directory, "deployment-cloudflare-certification");
+      await Promise.all(["original-effects", "original-close", "original-detach", "original-park"]
+        .map(name => mkdir(resolve(evidence, name), { recursive: true })));
+      const receipt = async (name, value) => {
+        const bytes = `${JSON.stringify(value)}\n`;
+        await writeFile(resolve(evidence, `${name}.json`), bytes);
+        return digest(bytes);
+      };
+      const read = async name => JSON.parse(await readFile(resolve(evidence, `${name}.json`), "utf8"));
+      const { workerId, account, worker, script, resultByPath, request } = observedStagingProvider();
+      const metadata = resultByPath.get(`${account}${worker}`);
+      const deployments = `${account}${script}/deployments?page=1&per_page=100`;
+      const select = (id, version) => resultByPath.set(deployments, { deployments: [{ id, strategy: "percentage",
+        versions: [{ version_id: version, percentage: 100 }], created_on: now }] });
+      select(parked, baselineVersion);
+      const inertSource = 'export default { fetch: () => new Response(null, { status: 404 }) };\n';
+      const inert = { id: baselineVersion, bindings: [], annotations: { "workers/tag": `deployment-certification-${approval}` },
+        modules: [{ name: "worker.mjs", content_type: "application/javascript+module", content_base64: Buffer.from(inertSource).toString("base64") }] };
+      resultByPath.set(`${account}${worker}/versions?page=1&per_page=100`, [{ id: baselineVersion }]);
+      resultByPath.set(`${account}${worker}/versions/${baselineVersion}?include=modules`, inert);
+      const producers = scenario === "idle" ? [] : [{ type: "worker", script: scenario === "unknown producer" ? "other-worker" : stagingWorkerName }];
+      const queues = () => [resultByPath.get(`${account}/queues/${primaryQueueId}`), resultByPath.get(`${account}/queues/${deadLetterQueueId}`)];
+      resultByPath.set(`${account}/queues/${primaryQueueId}`, queueRecord(primaryQueueId, primaryQueueName, producers));
+      resultByPath.set(`${account}/queues/${deadLetterQueueId}`, queueRecord(deadLetterQueueId, deadLetterQueueName, producers));
+      const baselineRunId = "12344";
+      const exercise = { ...run, mode: "exercise", approval };
+      const originalIdentity = { schemaVersion: 1, revision, approval, runId: exercise.runId, worker: digest(workerId) };
+      const baselineSha = await receipt("baseline-confirmation", { ...originalIdentity, runId: baselineRunId,
+        operation: "publish-baseline", settings: workerSettings(metadata), version: digest(baselineVersion), deployment: "1".repeat(64) });
+      const deploy = createStagingAttempt(exercise, "deploy", { closed: true });
+      const deploySha = await receipt("deploy-attempt", deploy);
+      const deployIdentity = { ...originalIdentity, version: digest(candidateVersion), deployment: "2".repeat(64) };
+      const deployConfirmationSha = await receipt("deploy-confirmation", { ...deployIdentity, operation: "deploy",
+        consumer: digest(consumerId), intent: digest(JSON.stringify(deploy)) });
+      const effectsSha = await receipt("original-effects/effects", { ...exercise, schemaVersion: 1,
+        observed: { deploy: "confirmed", "close-ingress": "confirmed", detach: "confirmed", park: "uncertain" },
+        deployStart: { runId: exercise.runId, intent: digest(JSON.stringify(deploy)) } });
+      const scope = { originalRevision: revision, originalApproval: approval, originalWindowStart: now, originalWindowEnd: end,
+        parkedDeploymentSha256: digest(parked),
+        closeIngressSha256: await receipt("original-close/close-ingress-confirmation", { ...originalIdentity,
+          operation: "close-ingress", enabled: false, previewsEnabled: false }),
+        detachSha256: await receipt("original-detach/detach-confirmation", { ...deployIdentity, operation: "detach" }),
+        parkIntentSha256: await receipt("original-park/park-attempt", createStagingAttempt(exercise, "park", { detached: true })),
+      };
+      const predecessor = [baselineRunId, baselineSha, exercise.runId, deploySha, deployConfirmationSha, effectsSha];
+      const runId = "12360";
+      const recoveryApproval = stagingReconciliationFingerprint(replacement, scope, predecessor);
+      const archive = `sha256:${"a".repeat(64)}`;
+      const path = ".github/workflows/deployment-cloudflare-certification.yml";
+      const previousRun = (id, mode, conclusion) => ({ id, path, head_sha: revision, display_title: `Cloudflare staging ${mode} ${approval}`,
+        head_branch: "main", event: "workflow_dispatch", run_attempt: 1, actor: { login: original.dispatcher },
+        created_at: now, status: "completed", conclusion });
+      const currentRun = { ...previousRun(runId, "reconcile", null), head_sha: replacement.revision,
+        status: "in_progress", display_title: `Cloudflare staging reconcile ${recoveryApproval}` };
+      const historyQuery = new URLSearchParams({ event: "workflow_dispatch", head_sha: replacement.revision, created: `${now}..${end}`,
+        per_page: "10", page: "1" });
+      const history = { total_count: 1, workflow_runs: [currentRun] };
+      const inventory = (id, names) => ({ total_count: names.length, artifacts: names.map(name => ({
+        name: `deployment-${id}-${name}`, expired: false, digest: archive })) });
+      const review = [{ state: "approved", environments: [{ name: "deployment-certification-staging" }], user: { login: original.reviewer } }];
+      const github = new Map([
+        [`compare/${revision}...${replacement.revision}?per_page=1`, { status: "ahead", merge_base_commit: { sha: revision }, behind_by: 0 }],
+        [`actions/runs/${baselineRunId}`, previousRun(baselineRunId, "baseline", "success")],
+        [`actions/runs/${exercise.runId}`, previousRun(exercise.runId, "exercise", "failure")],
+        [`actions/runs/${baselineRunId}/approvals`, review], [`actions/runs/${exercise.runId}/approvals`, review],
+        [`actions/runs/${runId}`, currentRun], [`actions/runs/${runId}/approvals`, review],
+        [`actions/workflows/deployment-cloudflare-certification.yml/runs?${historyQuery}`, history],
+        [`actions/runs/${baselineRunId}/artifacts?per_page=20`, inventory(baselineRunId, ["baseline-confirmation"])],
+        [`actions/runs/${exercise.runId}/artifacts?per_page=20`, inventory(exercise.runId,
+          ["deploy-intent", "deploy-confirmation", "close-ingress-confirmation", "detach-confirmation", "park-intent", "effects"])],
+        [`actions/runs/${runId}/attempts/1/jobs?per_page=2`, { total_count: 1, jobs: [{ name: "staging", run_id: +runId,
+          run_attempt: 1, status: "in_progress", head_sha: replacement.revision, started_at: now }] }],
+        ["actions/artifacts/12367", { name: `deployment-${runId}-restore-inert-intent`, expired: false, digest: archive,
+          workflow_run: { id: +runId, head_sha: replacement.revision } }],
+        [`actions/runs/${runId}/artifacts?per_page=20`, inventory(runId, ["restore-inert-confirmation"])],
+      ]);
+      let liveRevision = replacement.revision;
+      let mainChecked = false;
+      let rolloutReadsAfterMain = 0;
+      check.mock.method(globalThis, "fetch", async (url, options) => {
+        const target = new URL(url);
+        if (target.hostname === "api.cloudflare.com") {
+          assert.equal(options.headers.Authorization, "Bearer synthetic-read-token");
+          if (scenario === "main drift" && mainChecked && target.pathname.endsWith("/deployments") && ++rolloutReadsAfterMain === 4) {
+            liveRevision = "f".repeat(40);
+          }
+          return request(url, options);
+        }
+        if (target.origin === original.origin) return new Response(null, { status: 404 });
+        const key = target.pathname.replace("/repos/Egeria-Systems/egeria-scaffold/", "") + target.search;
+        assert.ok(github.has(key), `unexpected GitHub read ${key}`);
+        return Response.json(github.get(key));
+      });
+      let nativeWrites = 0;
+      const exec = check.mock.method(childProcess, "execFileSync", (program, args, options) => {
+        if (program === "git") {
+          mainChecked = true;
+          if (scenario === "route drift") metadata.subdomain.enabled = true;
+          return `${liveRevision}\trefs/heads/main\n`;
+        }
+        if (program === "pnpm") {
+          assert.equal(options.env.CLOUDFLARE_API_TOKEN, undefined);
+          return "4.148.0";
+        }
+        assert.equal(program, "timeout");
+        assert.equal(options.env.CLOUDFLARE_API_TOKEN, "synthetic-write-token");
+        assert.ok(args.includes("--no-bundle") && args.includes("--x-provision=false") && args.includes("--x-auto-create=false"));
+        nativeWrites++;
+        select(restored, restoredVersion);
+        const tag = scenario === "unrelated replacement" ? `deployment-restore-${"8".repeat(64)}` : args[args.indexOf("--tag") + 1];
+        resultByPath.set(`${account}${worker}/versions/${restoredVersion}?include=modules`,
+          { ...inert, id: restoredVersion, annotations: { "workers/tag": tag } });
+        if (scenario !== "persistent producer") for (const queue of queues()) {
+          queue.producers = [];
+          queue.producers_total_count = 0;
+        }
+        if (["uncertain response", "unrelated replacement"].includes(scenario)) throw new Error("simulated lost response");
+        return `Current Version ID: ${restoredVersion}`;
+      });
+      syncBuiltinESMExports();
+      check.after(() => { exec.mock.restore(); syncBuiltinESMExports(); });
+      const env = { STAGING_MODE: "reconcile", EXPECTED_REVISION: replacement.revision, EXPECTED_AUTHORITY_SHA256: recoveryApproval,
+        RECONCILIATION_SCOPE: JSON.stringify(scope), RUNNER_TEMP: directory, GITHUB_OUTPUT: resolve(directory, "output"),
+        GITHUB_RUN_ID: runId, GITHUB_REPOSITORY: "Egeria-Systems/egeria-scaffold", GITHUB_SHA: replacement.revision,
+        GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_RUN_ATTEMPT: "1", GH_TOKEN: "synthetic-github-token",
+        BASELINE_RUN_ID: baselineRunId, BASELINE_RECEIPT_SHA256: baselineSha, EXERCISE_RUN_ID: exercise.runId,
+        EXERCISE_ATTEMPT_SHA256: deploySha, EXERCISE_CONFIRMATION_SHA256: deployConfirmationSha, EXERCISE_EFFECTS_SHA256: effectsSha,
+        STAGING_ACCOUNT_ID: original.accountId, STAGING_ORIGIN: original.origin, STAGING_DATABASE_ID: original.databaseId,
+        STAGING_PRIMARY_QUEUE_ID: original.primaryQueueId, STAGING_DEAD_LETTER_QUEUE_ID: original.deadLetterQueueId,
+        STAGING_FRESH_RESOURCES_SHA256: original.freshResourcesSha256, STAGING_DISPATCHER: original.dispatcher, STAGING_REVIEWER: original.reviewer,
+        STAGING_NATIVE_DEPLOYMENT_REVIEWED: "true", STAGING_WINDOW_START: now, STAGING_WINDOW_END: end,
+        STAGING_CLOUDFLARE_READ_TOKEN: "synthetic-read-token", STAGING_CLOUDFLARE_WRITE_TOKEN: "synthetic-write-token" };
+      await assert.rejects(deploymentStagingCommand(["admit"], { ...env, BASELINE_RECEIPT_SHA256: "9".repeat(64) }), /AUTHORITY_INVALID/u);
+      await assert.rejects(deploymentStagingCommand(["admit"], { ...env, EXPECTED_REVISION: revision }), /DISPATCH_INVALID/u);
+      if (scenario === "unknown producer") {
+        await assert.rejects(deploymentStagingCommand(["attest", "restore-inert"], env), /QUEUE_UNCONFIRMED/u);
+        assert.equal(nativeWrites, 0);
+        return;
+      }
+      if (scenario === "idle") {
+        await deploymentStagingCommand(["admit"], env);
+        github.set(`actions/runs/${runId}/approvals`, [{ ...review[0], user: { login: "other-reviewer" } }]);
+        await assert.rejects(deploymentStagingCommand(["admit"], env), /REVIEW_UNCONFIRMED/u);
+        github.set(`actions/runs/${runId}/approvals`, review);
+        history.workflow_runs.push({ ...currentRun, id: "12361" });
+        history.total_count++;
+        await assert.rejects(deploymentStagingCommand(["admit"], env), /DISPATCH_INVALID/u);
+        await deploymentStagingCommand(["attest", "restore-inert"], env);
+        await deploymentStagingCommand(["closure"], env);
+        assert.equal((await read("closure")).rollout, "audited-park");
+        assert.equal(nativeWrites, 0);
+        return;
+      }
+      const lock = new URL("../../fixtures/generated/app-persistence-jobs-email-recovery-composition-0.3.0-next-16.4.5/pnpm-lock.yaml", import.meta.url);
+      await mkdir(resolve(evidence, "project/apps/web"), { recursive: true });
+      await writeFile(resolve(evidence, "project/pnpm-lock.yaml"), await readFile(lock));
+      await deploymentStagingCommand(["prepare-inert"], env);
+      await deploymentStagingCommand(["attest", "restore-inert"], env);
+      const apply = { ...env, ATTEMPT_ARTIFACT_ID: "12367", ATTEMPT_ARCHIVE_DIGEST: archive,
+        ATTEMPT_RECEIPT_SHA256: digest(await readFile(resolve(evidence, "restore-inert-attempt.json"))) };
+      const expectedRefusal = { "unpublished intent": /ATTEMPT_NOT_PUBLISHED/u, "route drift": /WORKER_METADATA_UNCONFIRMED/u,
+        "main drift": /MAIN_CHANGED/u, "persistent producer": /CLOSURE_UNCONFIRMED/u,
+        "unrelated replacement": /BASELINE_UNCONFIRMED/u }[scenario];
+      if (expectedRefusal !== undefined) {
+        if (scenario === "unpublished intent") delete apply.ATTEMPT_ARTIFACT_ID;
+        await assert.rejects(deploymentStagingCommand(["apply", "restore-inert"], apply), expectedRefusal);
+        await assert.rejects(deploymentStagingCommand(["closure"], apply), /PREDECESSOR_INVALID/u);
+        await assert.rejects(read("restore-inert-confirmation"), { code: "ENOENT" });
+        await assert.rejects(read("closure"), { code: "ENOENT" });
+        const started = ["persistent producer", "unrelated replacement"].includes(scenario);
+        assert.equal(nativeWrites, Number(started));
+        await deploymentStagingCommand(["record-effects"], env);
+        assert.equal((await read("effects")).observed["restore-inert"], started ? "uncertain" : "refused-before-write");
+        return;
+      }
+      await deploymentStagingCommand(["apply", "restore-inert"], apply);
+      assert.equal((await read("restore-inert-confirmation")).providerResponseUnconfirmed, scenario === "uncertain response");
+      await deploymentStagingCommand(["closure"], apply);
+      assert.equal((await read("closure")).deployment, digest(restored));
+      assert.equal(nativeWrites, 1);
+    });
+  }
 });
 
 test("retained observability matches the admitted baseline and only the reviewed tags can persist", async () => {
