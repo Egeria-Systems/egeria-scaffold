@@ -725,6 +725,28 @@ test("Deployment reconciliation requires the exact original cleanup receipts and
   inventory.artifacts.pop();
   inventory.total_count--;
   assert.equal((await current.invoke()).result.status, "ready_to_queue");
+
+  const originalScope = JSON.parse(current.request.inputs.reconciliation_scope);
+  for (const field of ["originalWindowStart", "originalWindowEnd"]) {
+    const malformed = JSON.stringify({ ...originalScope, [field]: [originalScope[field]] });
+    current.request.inputs.reconciliation_scope = malformed;
+    current.stage.evidence["deployment-recovery"].inputDigests.reconciliation_scope = hash(malformed);
+    current.stage.dispatchGrants[0].inputDigests.reconciliation_scope = hash(malformed);
+    const { result } = await current.invoke();
+    assert.deepEqual(result.blockers, ["case_inputs_invalid"]);
+  }
+});
+
+test("the read-only Deployment closure path has no registry install dependency", async () => {
+  const { createRequire } = await import("node:module");
+  const require = createRequire(join(root, "packages/builder-core/package.json"));
+  const workflow = require("yaml").parse(await readFile(join(root, ".github/workflows", deploy), "utf8"));
+  const steps = workflow.jobs.staging.steps;
+  const plan = steps.findIndex(step => step.id === "plan-restore-inert");
+  const install = steps.findIndex(step => step.run?.includes("install --frozen-lockfile --ignore-scripts"));
+  const publish = steps.findIndex(step => step.id === "restore-inert-attempt");
+  assert.ok(plan < install && install < publish, "inspect without using the package registry");
+  assert.equal(steps[install].if, "steps.plan-restore-inert.outputs.needed == 'true'");
 });
 
 test("synthetic and combined Deployment admit only an explicitly governed same-operator limitation", async t => {

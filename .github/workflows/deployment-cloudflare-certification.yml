@@ -172,11 +172,7 @@ jobs:
 
       - name: Prepare the binding-free inert deployment without provider credentials
         if: inputs.mode == 'reconcile'
-        run: |
-          project="$RUNNER_TEMP/deployment-cloudflare-certification/project"
-          cp -R fixtures/generated/app-persistence-jobs-email-recovery-composition-0.3.0-next-16.4.5 "$project"
-          pnpm --dir "$project" install --frozen-lockfile --ignore-scripts
-          node scripts/deployment-cloudflare-staging.mjs prepare-inert
+        run: node scripts/deployment-cloudflare-staging.mjs prepare-inert
       - name: Reconcile original closure evidence and record any restoration intent
         id: plan-restore-inert
         if: inputs.mode == 'reconcile'
@@ -184,6 +180,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           STAGING_CLOUDFLARE_READ_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_READ_TOKEN }}
         run: node scripts/deployment-cloudflare-staging.mjs attest restore-inert
+      - name: Install the pinned native toolchain only for inert restoration
+        if: steps.plan-restore-inert.outputs.needed == 'true'
+        run: |
+          project="$RUNNER_TEMP/deployment-cloudflare-certification/project"
+          cp -R fixtures/generated/app-persistence-jobs-email-recovery-composition-0.3.0-next-16.4.5 "$project"
+          pnpm --dir "$project" install --frozen-lockfile --ignore-scripts
       - name: Publish the immutable inert restoration intent
         id: restore-inert-attempt
         if: steps.plan-restore-inert.outputs.needed == 'true'

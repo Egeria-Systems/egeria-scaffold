@@ -990,6 +990,7 @@ test("closure reconciliation binds the original run and restores only a verified
         return Response.json(github.get(key));
       });
       let nativeWrites = 0;
+      let nativeVersionReads = 0;
       const exec = check.mock.method(childProcess, "execFileSync", (program, args, options) => {
         if (program === "git") {
           mainChecked = true;
@@ -998,6 +999,7 @@ test("closure reconciliation binds the original run and restores only a verified
         }
         if (program === "pnpm") {
           assert.equal(options.env.CLOUDFLARE_API_TOKEN, undefined);
+          nativeVersionReads++;
           return "4.148.0";
         }
         assert.equal(program, "timeout");
@@ -1047,13 +1049,15 @@ test("closure reconciliation binds the original run and restores only a verified
         await deploymentStagingCommand(["closure"], env);
         assert.equal((await read("closure")).rollout, "audited-park");
         assert.equal(nativeWrites, 0);
+        assert.equal(nativeVersionReads, 0);
         return;
       }
+      await deploymentStagingCommand(["prepare-inert"], env);
+      await deploymentStagingCommand(["attest", "restore-inert"], env);
+      assert.equal(nativeVersionReads, 0);
       const lock = new URL("../../fixtures/generated/app-persistence-jobs-email-recovery-composition-0.3.0-next-16.4.5/pnpm-lock.yaml", import.meta.url);
       await mkdir(resolve(evidence, "project/apps/web"), { recursive: true });
       await writeFile(resolve(evidence, "project/pnpm-lock.yaml"), await readFile(lock));
-      await deploymentStagingCommand(["prepare-inert"], env);
-      await deploymentStagingCommand(["attest", "restore-inert"], env);
       const apply = { ...env, ATTEMPT_ARTIFACT_ID: "12367", ATTEMPT_ARCHIVE_DIGEST: archive,
         ATTEMPT_RECEIPT_SHA256: digest(await readFile(resolve(evidence, "restore-inert-attempt.json"))) };
       const expectedRefusal = { "unpublished intent": /ATTEMPT_NOT_PUBLISHED/u, "route drift": /WORKER_METADATA_UNCONFIRMED/u,
@@ -1075,6 +1079,7 @@ test("closure reconciliation binds the original run and restores only a verified
       assert.equal((await read("restore-inert-confirmation")).providerResponseUnconfirmed, scenario === "uncertain response");
       await deploymentStagingCommand(["closure"], apply);
       assert.equal((await read("closure")).deployment, digest(restored));
+      assert.equal(nativeVersionReads, 1);
       assert.equal(nativeWrites, 1);
     });
   }

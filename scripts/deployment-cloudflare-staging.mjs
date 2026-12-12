@@ -172,6 +172,7 @@ export function parseStagingReconciliationScope(raw) {
   const { originalRevision, originalApproval, originalWindowStart, originalWindowEnd,
     parkedDeploymentSha256, closeIngressSha256, detachSha256, parkIntentSha256 } = scope ?? {};
   requireStaging(scope !== null && typeof scope === "object" && Object.keys(scope).length === 8 &&
+    [originalRevision, originalWindowStart, originalWindowEnd].every(value => typeof value === "string") &&
     revisionPattern.test(originalRevision ?? "") && utcSecond.test(originalWindowStart ?? "") &&
     utcSecond.test(originalWindowEnd ?? "") && Date.parse(originalWindowStart) < Date.parse(originalWindowEnd) &&
     [originalApproval, parkedDeploymentSha256, closeIngressSha256, detachSha256, parkIntentSha256]
@@ -1019,12 +1020,8 @@ function prepareInert(context) {
 function inertBuild(context) {
   const configuration = readFileBytes(resolve(context.directory, "inert/wrangler.json"));
   const module = readFileBytes(resolve(context.directory, "inert", inertModule.name));
-  const lock = sha256(readFileBytes(resolve(context.web, "../../pnpm-lock.yaml")));
-  requireStaging(configuration.toString() === inertConfig && module.equals(inertSource) &&
-    lock === sha256(readFileBytes(fixtureLock)), "ARTIFACT_UNCONFIRMED");
-  const version = runNative("pnpm", ["exec", "wrangler", "--version"], context.web, "WRANGLER_VERSION_UNCONFIRMED",
-    { WRANGLER_SEND_METRICS: "false" });
-  requireStaging(version === nativeDeployment.wranglerVersion, "WRANGLER_VERSION_UNCONFIRMED");
+  const lock = sha256(readFileBytes(fixtureLock));
+  requireStaging(configuration.toString() === inertConfig && module.equals(inertSource), "ARTIFACT_UNCONFIRMED");
   return { configuration: sha256(configuration), module: sha256(module), lock, nativeDeployment };
 }
 
@@ -1115,6 +1112,10 @@ async function reconcileStaging(context, command, operation, authority, env) {
     requirePublished: () => requirePublishedAttempt(context, operation, env.ATTEMPT_RECEIPT_SHA256, env),
     async readPriorState() {
       const build = inertBuild(context);
+      requireStaging(sha256(readFileBytes(resolve(context.web, "../../pnpm-lock.yaml"))) === build.lock, "ARTIFACT_UNCONFIRMED");
+      const version = runNative("pnpm", ["exec", "wrangler", "--version"], context.web, "WRANGLER_VERSION_UNCONFIRMED",
+        { WRANGLER_SEND_METRICS: "false" });
+      requireStaging(version === nativeDeployment.wranglerVersion, "WRANGLER_VERSION_UNCONFIRMED");
       jobs = await githubJson(`actions/runs/${run.runId}/attempts/1/jobs?per_page=2`, env.GH_TOKEN);
       requireLiveMain(run.revision, 15_000);
       const state = await readParked();
