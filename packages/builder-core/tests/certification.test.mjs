@@ -478,7 +478,10 @@ test("deployment subjects bind exact retained and fresh descriptor families", ()
 });
 
 test("renewed deployment admission requires a new plan and its private artifact", () => {
-  const acceptedRegistry = structuredClone(committedRegistry);
+  const renewedRegistry = structuredClone(committedRegistry);
+  const record = createRecord("deployment-cloudflare");
+  renewedRegistry.records["deployment-cloudflare"] = record;
+  const acceptedRegistry = structuredClone(renewedRegistry);
   acceptedRegistry.records["deployment-cloudflare"] = {
     ...acceptedRegistry.records["deployment-cloudflare"],
     subject: {
@@ -487,17 +490,16 @@ test("renewed deployment admission requires a new plan and its private artifact"
     },
     taskPlan: "docs/superpowers/plans/2026-09-24-job-lifecycle-operator-certification.md",
   };
-  assert.deepEqual(core.validateCertificationAdmission({ catalog, registry: committedRegistry, acceptedRegistry }), {
+  assert.deepEqual(core.validateCertificationAdmission({ catalog, registry: renewedRegistry, acceptedRegistry }), {
     ok: true,
     value: undefined,
   });
-  const stalePlan = structuredClone(committedRegistry);
+  const stalePlan = structuredClone(renewedRegistry);
   stalePlan.records["deployment-cloudflare"].taskPlan = acceptedRegistry.records["deployment-cloudflare"].taskPlan;
   const refused = core.validateCertificationAdmission({ catalog, registry: stalePlan, acceptedRegistry });
   assert.equal(refused.ok, false);
   assert.equal(refused.issues.some(({ code }) => code === "CERTIFICATION_TASK_PLAN_RENEWAL_REQUIRED"), true);
 
-  const record = committedRegistry.records["deployment-cloudflare"];
   const selected = { schemaVersion: "1.0.0", records: { "deployment-cloudflare": record } };
   assert.deepEqual(core.validateCertificationArtifacts({
     registry: selected,
