@@ -537,7 +537,7 @@ The public parser, runner, codecs and renderer now share schema `2.0.0` and the 
 
 Fresh recipes use the public `@egeria-systems/standards@0.3.0` package from the emitted frozen lock. Generated lint enforces the released provider import policy. Projects with App Foundation run the published public-signature check after `next typegen && tsc --noEmit`. Application code uses provider-neutral ports, and concrete integrations stay in their established adapters and composition roots.
 
-The installed Standards descriptor, package pin, ESLint configuration, typecheck command and lock identify one family. Legacy installs keep npm `0.1.0` and their exact archived controls. Persistence changes and incoming app transitions retain the installed family. The released Standards certification record is pending. [Standards capability registry](../../certifications/capabilities.json)
+The installed Standards descriptor, package pin, ESLint configuration, typecheck command and lock identify one family. Legacy installs keep npm `0.1.0` and their exact archived controls. Persistence changes and incoming app transitions retain the installed family. The registry records the current Standards certification status. [Standards capability registry](../../certifications/capabilities.json)
 
 The four retained jobs deployment versions pair with jobs `0.3.0`. Fresh jobs `0.4.0` pairs only with deployment `0.17.0` or `0.18.0`, selected by persistence. [ADR-0019](../adr/0019-background-job-delivery.md#contract-owners-and-evidence) owns the checked consumption attempt. Mixed tuples refuse.
 
