@@ -11,6 +11,8 @@ const provider = "microsoft-clarity";
 const purpose = "consented-experience-analysis";
 const advertisingViolationKey = "egeria.clarity-test.advertising-consent-violation";
 const collectionUrl = "https://www.clarity.ms/collect";
+const boundSdkUrl = "https://scripts.clarity.ms/0.8.78/clarity.js";
+const boundCollectionUrl = "https://k.clarity.ms/collect";
 const gzipMarker = "application/x-clarity-gzip";
 const previewListener = "http://127.0.0.1:3101";
 const scriptMedia = /^(?:application|text)\/(?:x-)?javascript(?:;|$)/iu;
@@ -20,7 +22,13 @@ const observationMs = 40_000;
 const refusalLimit = 16;
 
 type Mode = "controlled" | "live";
-type Lane = "tag" | "collection";
+type Lane = "tag" | "sdk" | "collection";
+type ProviderChain = "inline" | "bound";
+type ControlledJourney = {
+  chain?: ProviderChain;
+  invalidCollectionPreference?: "future-dated" | "expired-during-observation";
+  failSdk?: boolean;
+};
 type Phase = "fresh" | "denied" | "granted" | "withdrawing" | "withdrawn";
 type Preference = "absent" | "denied" | "granted" | "invalid";
 type ProviderDisposition = "not-attempted" | "unconfirmed" | number;
@@ -135,12 +143,14 @@ async function cookies(context: BrowserContext, origin: URL) {
     });
 }
 
-function requestLane(request: Request, page: Page, origin: URL, project: string): Lane | undefined {
+function requestLane(request: Request, page: Page, origin: URL, project: string, chain: ProviderChain): Lane | undefined {
   if (request.isNavigationRequest() || request.redirectedFrom() || request.frame() !== page.mainFrame() ||
       URL.parse(request.frame().url())?.origin !== origin.origin) return undefined;
-  if (request.url() === `https://www.clarity.ms/tag/${project}` && request.method() === "GET" &&
-      request.resourceType() === "script" && request.postDataBuffer() === null) return "tag";
-  if (request.url() === collectionUrl && request.method() === "POST" &&
+  if (request.method() === "GET" && request.resourceType() === "script" && request.postDataBuffer() === null) {
+    if (request.url() === `https://www.clarity.ms/tag/${project}`) return "tag";
+    if (chain === "bound" && request.url() === boundSdkUrl) return "sdk";
+  }
+  if (request.url() === (chain === "bound" ? boundCollectionUrl : collectionUrl) && request.method() === "POST" &&
       ["fetch", "xhr", "ping"].includes(request.resourceType())) return "collection";
   return undefined;
 }
@@ -152,6 +162,28 @@ const controlledTag = `
     void fetch("${collectionUrl}", { method: "POST", headers: { "Content-Type": "text/plain" }, body: "synthetic" }).catch(() => {});
   })();
 `;
+
+const controlledBoundTag = `
+  (() => {
+    const script = document.createElement("script");
+    script.src = "${boundSdkUrl}";
+    window.syntheticCollectionUrl = "${boundCollectionUrl}";
+    document.head.append(script);
+  })();
+`;
+const controlledSdk = controlledTag.replace(JSON.stringify(collectionUrl), "window.syntheticCollectionUrl");
+
+function requireBoundTag(body: Buffer | string) {
+  const urls = body.toString().replaceAll("\\/", "/").match(/https:\/\/[a-z0-9.-]+(?:\/[a-z0-9._~!$&()*+,;=:@%/?#-]+)?/giu) ?? [];
+  const destinations = new Set(urls.filter(url => {
+    const target = URL.parse(url);
+    return target?.hostname.endsWith(".clarity.ms") &&
+      (target.pathname.endsWith("/clarity.js") || target.pathname === "/collect");
+  }));
+  if (destinations.size !== 2 || !destinations.has(boundSdkUrl) || !destinations.has(boundCollectionUrl)) {
+    throw new Error("CLARITY_TAG_DESTINATIONS_REFUSED");
+  }
+}
 
 function previewRequestUrl(value: string, method: string, origin: URL) {
   const requested = URL.parse(value);
@@ -215,7 +247,7 @@ if (process.env.CLARITY_STAGING_MODE === "controlled") {
     let failure: unknown;
     await page.route(collectionUrl, async route => {
       try {
-        await fulfillProvider(route, "collection", "controlled", origin, Date.now() - 1, () => {});
+        await fulfillProvider(route, "collection", "controlled", origin, { deadline: Date.now() - 1, record: () => {} });
       } catch (error) {
         failure = error;
         await route.abort("blockedbyclient");
@@ -386,15 +418,15 @@ if (process.env.CLARITY_STAGING_MODE === "controlled") {
   });
 }
 
-async function readTagBody(response: IncomingMessage) {
+async function readScriptBody(response: IncomingMessage) {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of response) {
     size += chunk.byteLength;
-    if (size > scriptLimit) throw new Error("CLARITY_TAG_TOO_LARGE");
+    if (size > scriptLimit) throw new Error("CLARITY_SCRIPT_TOO_LARGE");
     chunks.push(chunk);
   }
-  if (size === 0) throw new Error("CLARITY_TAG_EMPTY");
+  if (size === 0 || !response.complete) throw new Error("CLARITY_PROVIDER_RESPONSE_REFUSED");
   return Buffer.concat(chunks);
 }
 
@@ -437,43 +469,61 @@ function requestProviderOnce(url: string, method: "GET" | "POST", headers: Recor
   });
 }
 
-async function fulfillProvider(route: Route, lane: Lane, mode: Mode, origin: URL, deadline: number,
-  record: (disposition: ProviderDisposition) => void) {
+async function fulfillProvider(route: Route, lane: Lane, mode: Mode, origin: URL, {
+  deadline, record, chain = "inline", stillConsented = async () => true, failControlledSdk,
+}: {
+  deadline: number;
+  record: (disposition: ProviderDisposition) => void;
+  chain?: ProviderChain;
+  stillConsented?: () => Promise<boolean>;
+  failControlledSdk?: Promise<void> | undefined;
+}) {
   const request = route.request();
   const data = request.postDataBuffer();
   const headers = lane === "collection" ? collectionRequestHeaders(data, request.headers(), origin.origin) :
     { Origin: origin.origin, "Accept-Encoding": "identity" };
   if (deadline <= Date.now()) throw new Error("CLARITY_OBSERVATION_EXPIRED");
   if (mode === "controlled") {
-    if (lane === "tag") {
-      await route.fulfill({ status: 200, contentType: "application/javascript", body: controlledTag });
-      return 200;
+    if (!await stillConsented()) throw new Error("CLARITY_CONSENT_EXPIRED");
+    if (lane === "sdk" && failControlledSdk) {
+      await failControlledSdk;
+      throw new Error("CLARITY_SYNTHETIC_SDK_FAILED");
     }
-    await route.fulfill({ status: 204, headers: { "Access-Control-Allow-Origin": origin.origin } });
-    return 204;
+    if (lane === "collection") {
+      await route.fulfill({ status: 204, headers: { "Access-Control-Allow-Origin": origin.origin } });
+      record(204);
+      return 204;
+    }
+    const body = lane === "sdk" ? controlledSdk : chain === "bound" ? controlledBoundTag : controlledTag;
+    if (lane === "tag" && chain === "bound") requireBoundTag(body);
+    await route.fulfill({ status: 200, contentType: "application/javascript", body });
+    return 200;
   }
   record("unconfirmed");
-  console.log(lane === "tag" ? "Clarity provider tag request unconfirmed" : "Clarity provider collection request unconfirmed");
+  console.log(`Clarity provider ${lane} request unconfirmed`);
   const remaining = deadline - Date.now();
   if (remaining <= 0) {
     record("not-attempted");
     throw new Error("CLARITY_OBSERVATION_EXPIRED");
   }
-  const response = await requestProviderOnce(request.url(), lane === "tag" ? "GET" : "POST", headers,
+  const response = await requestProviderOnce(request.url(), lane === "collection" ? "POST" : "GET", headers,
     lane === "collection" ? data : null, AbortSignal.timeout(Math.min(8000, remaining)));
   try {
     const status = response.statusCode;
     if (status === undefined || status < 100 || status > 599) throw new Error("CLARITY_PROVIDER_RESPONSE_REFUSED");
     record(status);
     if (status < 200 || status >= 300) throw new Error("CLARITY_PROVIDER_RESPONSE_REFUSED");
-    if (lane === "tag") {
+    if (lane !== "collection") {
       const types = response.headersDistinct["content-type"];
       const type = types?.[0];
       const encoding = response.headers["content-encoding"]?.toLowerCase();
       if (status !== 200 || types?.length !== 1 || !type || !scriptMedia.test(type) || (encoding !== undefined && encoding !== "identity")) {
         throw new Error("CLARITY_PROVIDER_RESPONSE_REFUSED");
       }
-      await route.fulfill({ status, contentType: type, body: await readTagBody(response) });
+      const body = await readScriptBody(response);
+      if (lane === "tag") requireBoundTag(body);
+      if (!await stillConsented()) throw new Error("CLARITY_CONSENT_EXPIRED");
+      await route.fulfill({ status, contentType: type, body });
     } else {
       const responseHeaders = collectionResponseHeaders(response.headers, origin.origin);
       let bytes = 0;
@@ -482,6 +532,7 @@ async function fulfillProvider(route: Route, lane: Lane, mode: Mode, origin: URL
         if (bytes > bodyLimit) throw new Error("CLARITY_PROVIDER_RESPONSE_REFUSED");
       }
       if (!response.complete) throw new Error("CLARITY_PROVIDER_RESPONSE_REFUSED");
+      if (!await stillConsented()) throw new Error("CLARITY_CONSENT_EXPIRED");
       await route.fulfill({ status, headers: responseHeaders });
     }
     return status;
@@ -491,13 +542,19 @@ async function fulfillProvider(route: Route, lane: Lane, mode: Mode, origin: URL
 }
 
 async function verifyClarityJourney({ page, context, baseURL, openApplicationPage }: JourneyFixtures,
-  invalidCollectionPreference?: "future-dated" | "expired-during-observation") {
+  { chain: controlledChain = "inline", invalidCollectionPreference, failSdk = false }: ControlledJourney = {}) {
   test.setTimeout(90_000);
   const { origin, site, project, mode, output } = requireInputs(baseURL);
   const attempts: Record<Phase, number> = { fresh: 0, denied: 0, granted: 0, withdrawing: 0, withdrawn: 0 };
-  const requested: Record<Lane, boolean> = { tag: false, collection: false };
+  const chain = mode === "live" ? "bound" : controlledChain;
+  let triggerSdkFailure: (() => void) | undefined;
+  const pendingSdkFailure = mode === "controlled" && failSdk
+    ? new Promise<void>(resolve => { triggerSdkFailure = resolve; })
+    : undefined;
+  const requested = new Set<Lane>();
+  const delivery: Partial<Record<Lane, Promise<number | undefined>>> = {};
   const status: Partial<Record<Lane, number>> = {};
-  const lanes: Record<Lane, ProviderDisposition> = { tag: "not-attempted", collection: "not-attempted" };
+  const lanes: Record<Lane, ProviderDisposition> = { tag: "not-attempted", sdk: "not-attempted", collection: "not-attempted" };
   const refusals: Record<Refusal, number> = {
     applicationMethod: 0, applicationDiagnostic: 0, unsupportedRoute: 0, consentOrWindow: 0, budget: 0, providerTransport: 0,
   };
@@ -523,6 +580,16 @@ async function verifyClarityJourney({ page, context, baseURL, openApplicationPag
     } finally {
       await route.abort("blockedbyclient").catch(() => {});
     }
+  }
+
+  async function consentDeadline(lane: Lane) {
+    const snapshot = await readProviderConsent(page, lane);
+    const consent = resolvePreference(snapshot.source, snapshot.now, site, project);
+    if (phase !== "granted" || consent.status !== "valid" ||
+        consent.record.purposes[0]?.decision !== "granted" || !snapshot.advertisingDenied ||
+        (lane === "tag" && !snapshot.tagAdStorageDenied)) return;
+    const expires = Math.min(deadline, Date.parse(consent.record.expiresAt));
+    return expires > Date.now() ? expires : undefined;
   }
 
   checkpoint();
@@ -559,7 +626,8 @@ async function verifyClarityJourney({ page, context, baseURL, openApplicationPag
         }
         return send(input, options);
       };
-    }, { collection: collectionUrl, key: storageKey, scenario: invalidCollectionPreference, violationKey: advertisingViolationKey });
+    }, { collection: chain === "bound" ? boundCollectionUrl : collectionUrl, key: storageKey,
+      scenario: invalidCollectionPreference, violationKey: advertisingViolationKey });
   }
   page.on("framenavigated", frame => {
     if (frame === page.mainFrame() && phase === "withdrawing") phase = "withdrawn";
@@ -570,29 +638,37 @@ async function verifyClarityJourney({ page, context, baseURL, openApplicationPag
     if (phase !== "granted" || Date.now() >= deadline) return refuse(route, "consentOrWindow");
     if (attempts.granted > refusalLimit) return refuse(route, "budget");
     try {
-      const lane = requestLane(request, page, origin, project);
+      const lane = requestLane(request, page, origin, project, chain);
       if (!lane) {
         refusedGrant++;
         return refuse(route, "unsupportedRoute");
       }
-      if (requested[lane]) return refuse(route, "budget");
-      requested[lane] = true;
-      const snapshot = await readProviderConsent(page, lane);
-      const consent = resolvePreference(snapshot.source, snapshot.now, site, project);
-      if (consent.status !== "valid" || consent.record.purposes[0]?.decision !== "granted" ||
-          !snapshot.advertisingDenied ||
-          (lane === "tag" && !snapshot.tagAdStorageDenied) ||
-          (lane === "collection" && (status.tag !== 200 || !adsDenied)) ||
-          phase !== "granted") {
+      if (requested.has(lane)) return refuse(route, "budget");
+      requested.add(lane);
+      const preceding = lane === "sdk" ? "tag" : chain === "bound" ? "sdk" : "tag";
+      if (lane !== "tag" && await delivery[preceding] !== 200) {
+        refusedGrant++;
+        return refuse(route, "consentOrWindow");
+      }
+      const sendDeadline = await consentDeadline(lane);
+      if (sendDeadline === undefined) {
         refusedGrant++;
         return refuse(route, "consentOrWindow");
       }
       if (lane === "tag") adsDenied = true;
-      const sendDeadline = Math.min(deadline, Date.parse(consent.record.expiresAt));
-      status[lane] = await fulfillProvider(route, lane, mode, origin, sendDeadline, (disposition) => {
-        lanes[lane] = disposition;
-        checkpoint();
+      const pending = fulfillProvider(route, lane, mode, origin, {
+        deadline: sendDeadline,
+        chain,
+        record(disposition) {
+          lanes[lane] = disposition;
+          checkpoint();
+        },
+        stillConsented: async () => await consentDeadline(lane) !== undefined,
+        failControlledSdk: pendingSdkFailure,
       });
+      // A script can start the next request while Playwright is acknowledging its fulfillment.
+      delivery[lane] = pending.catch(() => undefined);
+      status[lane] = await pending;
     } catch {
       refusedGrant++;
       try { await refuse(route, "providerTransport"); }
@@ -629,10 +705,28 @@ async function verifyClarityJourney({ page, context, baseURL, openApplicationPag
   phase = "granted";
   await action(page, "save").click();
   await expect(page.locator("#analytics-microsoft-clarity")).toHaveCount(1);
+  if (pendingSdkFailure) {
+    await expect.poll(() => delivery.sdk !== undefined).toBe(true);
+    const collection = page.evaluate(async url => {
+      try { return (await fetch(url, { method: "POST", body: "synthetic" })).status; }
+      catch { return "blocked"; }
+    }, boundCollectionUrl);
+    try {
+      await expect.poll(() => requested.has("collection")).toBe(true);
+    } finally {
+      triggerSdkFailure?.();
+    }
+    expect(await collection).toBe("blocked");
+    expect(await delivery.sdk).toBeUndefined();
+    expect(refusals.consentOrWindow).toBe(1);
+    expect(lanes.collection).toBe("not-attempted");
+    return;
+  }
   if (invalidCollectionPreference) {
     await expect.poll(() => refusals.consentOrWindow + Number(status.collection !== undefined), { timeout: observationMs }).toBe(1);
     expect(status.tag).toBe(200);
-    expect(requested.collection).toBe(true);
+    if (chain === "bound") expect(status.sdk).toBe(200);
+    expect(requested.has("collection")).toBe(true);
     expect(refusals.consentOrWindow).toBe(1);
     expect(status.collection).toBeUndefined();
     expect(await preference(page, site, project)).toBe("invalid");
@@ -665,20 +759,54 @@ async function verifyClarityJourney({ page, context, baseURL, openApplicationPag
   expect(attempts.granted).toBeLessThanOrEqual(refusalLimit);
   expect(attempts.withdrawing).toBeLessThanOrEqual(refusalLimit);
   expect(refusals.applicationMethod).toBe(0);
-  writeFileSync(output, JSON.stringify({
-    mode, freshDenial, persistedDenial,
-    grant: { preference: grantedPreference, adStorageDenied: adsDenied, tagStatus: status.tag, collectionStatus: status.collection, cookies: observedCookies },
-    withdrawal: { ...withdrawal, blockedBeforeReload: attempts.withdrawing },
-  }) + "\n", { flag: "wx", mode: 0o600 });
+  if (mode === "live" || chain === "inline") {
+    writeFileSync(output, JSON.stringify({
+      mode, freshDenial, persistedDenial,
+      grant: {
+        preference: grantedPreference, adStorageDenied: adsDenied, tagStatus: status.tag,
+        ...(mode === "live" ? { sdkStatus: status.sdk } : {}),
+        collectionStatus: status.collection, cookies: observedCookies,
+      },
+      withdrawal: { ...withdrawal, blockedBeforeReload: attempts.withdrawing },
+    }) + "\n", { flag: "wx", mode: 0o600 });
+  }
+  return status;
 }
 
-test("Clarity transport and cookies follow the staged app's saved preference", ({ page, context, baseURL, openApplicationPage }) =>
-  verifyClarityJourney({ page, context, baseURL, openApplicationPage }));
+test("Clarity transport and cookies follow the staged app's saved preference", async ({ page, context, baseURL, openApplicationPage }) => {
+  await verifyClarityJourney({ page, context, baseURL, openApplicationPage });
+});
 
 if (process.env.CLARITY_STAGING_MODE === "controlled") {
-  test("a future-dated saved Clarity grant refuses collection through the browser route", ({ page, context, baseURL, openApplicationPage }) =>
-    verifyClarityJourney({ page, context, baseURL, openApplicationPage }, "future-dated"));
+  test("the controlled Clarity chain uses the approved tag, SDK and collection in order", async ({ page, context, baseURL, openApplicationPage }) => {
+    const statuses = await verifyClarityJourney({ page, context, baseURL, openApplicationPage }, { chain: "bound" });
+    expect(statuses).toEqual({ tag: 200, sdk: 200, collection: 204 });
+  });
 
-  test("a saved Clarity grant that expires during advertising observation refuses collection", ({ page, context, baseURL, openApplicationPage }) =>
-    verifyClarityJourney({ page, context, baseURL, openApplicationPage }, "expired-during-observation"));
+  test("collection started during a pending SDK stays blocked when the SDK fails", async ({ page, context, baseURL, openApplicationPage }) => {
+    await verifyClarityJourney({ page, context, baseURL, openApplicationPage }, { chain: "bound", failSdk: true });
+  });
+
+  test("bound Clarity tag refuses a missing, changed or additional provider route", () => {
+    expect(() => requireBoundTag(controlledBoundTag)).not.toThrow();
+    for (const body of [
+      controlledTag,
+      controlledBoundTag.replace("/0.8.78/", "/0.8.79/"),
+      controlledBoundTag.replace(boundSdkUrl, boundSdkUrl + "?v=1"),
+      controlledBoundTag.replace(boundCollectionUrl, collectionUrl),
+      controlledBoundTag + '"https://a.clarity.ms/collect"',
+    ]) {
+      expect(() => requireBoundTag(body)).toThrow("CLARITY_TAG_DESTINATIONS_REFUSED");
+    }
+  });
+
+  test("a future-dated saved Clarity grant refuses collection through the browser route", async ({ page, context, baseURL, openApplicationPage }) => {
+    await verifyClarityJourney({ page, context, baseURL, openApplicationPage }, { invalidCollectionPreference: "future-dated" });
+  });
+
+  test("expiry after the approved SDK refuses collection during advertising observation", async ({ page, context, baseURL, openApplicationPage }) => {
+    await verifyClarityJourney({ page, context, baseURL, openApplicationPage }, {
+      chain: "bound", invalidCollectionPreference: "expired-during-observation",
+    });
+  });
 }

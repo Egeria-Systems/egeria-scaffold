@@ -305,7 +305,7 @@ jobs:
           trap 'rm -f "$BROWSER_LOG"' EXIT
           if ! pnpm --dir "$CERTIFICATION_ROOT/apps/web" run test:e2e:deployed clarity-provider.spec.ts --project=chromium --workers=1 --retries=0 2>&1 |
             tee "$BROWSER_LOG" |
-            awk '$0 == "Clarity provider tag request unconfirmed" || $0 == "Clarity provider collection request unconfirmed" { print; fflush() }'; then
+            awk '$0 == "Clarity provider tag request unconfirmed" || $0 == "Clarity provider sdk request unconfirmed" || $0 == "Clarity provider collection request unconfirmed" { print; fflush() }'; then
             rm -f "$CLARITY_BROWSER_RESULT_PATH"
             printf '%s\n' 'Clarity protected browser verification failed.' >&2
             exit 1
