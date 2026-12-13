@@ -445,3 +445,44 @@ test("the closed-origin check requires real anonymous denial without Access cred
   await assert.rejects(verifyCalendlyAnonymousDenial(origin, () => new Response(null, { status: 302 })),
     { code: "CALENDLY_STAGING_ANONYMOUS_ALLOWED" });
 });
+
+test("exhausted readiness distinguishes bounded authenticated failures", async () => {
+  const responses = [
+    () => new Response("private access", { status: 403 }),
+    () => new Response("private upstream", { status: 502 }),
+    () => { throw new TypeError("private network error"); },
+    () => new Response("private malformed JSON"),
+    () => Response.json({ status: "unhealthy", private: "health details" }),
+    () => Response.json({ status: "ok", build: { releaseId: previousWorker.versionId } }),
+    () => Response.json({ status: "ok", build: {} }),
+    () => new Response(null, { status: 401 }),
+  ];
+  const calls = [];
+  const request = (url, options) => {
+    assert.equal(new URL(url).href, origin + "/api/health");
+    assert.equal(options.redirect, "error");
+    calls.push(options.headers);
+    return calls.length === 1 ? new Response(null, { status: 403 }) : responses[calls.length - 2]();
+  };
+  const expectedAttempts = [
+    { outcome: "http-status", httpStatus: 403 },
+    { outcome: "http-status", httpStatus: 502 },
+    { outcome: "request-failed", httpStatus: null },
+    { outcome: "invalid-json", httpStatus: 200 },
+    { outcome: "unhealthy", httpStatus: 200 },
+    { outcome: "version-mismatch", httpStatus: 200 },
+    { outcome: "version-mismatch", httpStatus: 200 },
+    { outcome: "http-status", httpStatus: 401 },
+  ];
+  await assert.rejects(verifyCalendlyStagingReadiness(readiness, { request, wait: async () => {} }), {
+    code: "CALENDLY_STAGING_READINESS_UNVERIFIED",
+    readinessReport: { anonymousStatus: 403, attempts: expectedAttempts },
+  });
+  assert.equal(calls.length, 9);
+  assert.equal(calls[0]["CF-Access-Client-Id"], undefined);
+  assert.equal(calls[0]["CF-Access-Client-Secret"], undefined);
+  for (const headers of calls.slice(1)) {
+    assert.equal(headers["CF-Access-Client-Id"], readiness.clientId);
+    assert.equal(headers["CF-Access-Client-Secret"], readiness.clientSecret);
+  }
+});
