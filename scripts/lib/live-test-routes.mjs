@@ -1,5 +1,6 @@
 import { requireD1ScheduleWindow } from "../application-persistence-staging.mjs";
 import { requireQueueContinuationArtifacts } from "../background-job-delivery-staging-predecessor.mjs";
+import { clarityStagingPredecessor } from "../clarity-staging.mjs";
 import { parseStagingReconciliationScope, reconciliationArtifactNames, requireOriginalDeployArtifacts,
   requireReconciliationArtifacts, requireStagingReview } from "../deployment-cloudflare-staging.mjs";
 import { requireObservabilityStagingOrigin, selectObservabilityStagingArtifact } from "../observability-staging-worker.mjs";
@@ -30,7 +31,7 @@ export const liveTestRoutes = new Map([
   [observability, integration, [deployJob], ["exercise", "cleanup", "reconcile", "baseline"], true],
   [calendly, integration, [deployJob], ["exercise"]],
   [web3forms, integration, [deployJob], ["exercise"]],
-  ["clarity-certification.yml", integration, [deployJob], ["exercise"]],
+  [clarityStagingPredecessor.workflow, integration, [deployJob], ["exercise"]],
   ["clarity-staging-preflight-diagnostic.yml", integration, ["inspect-preflight"], ["inspect"]],
   ["synthetic-client-journey.yml", synthetic, [deployJob], ["exercise"]],
   [topology, queue, ["inspect-topology"], ["inspect"]],
@@ -64,12 +65,23 @@ const fixedCalendly = {
   workflow: calendly, id: 47917238124, revision: "80b0ae1cc489160694f57ce92223db3bf8fb37a9", strictAncestor: true,
   artifacts: calendlyArtifacts.map((artifact, index) => ({ ...artifact, id: [16107973993, 16107762964][index] })),
 };
-const fixedWeb3forms = {
-  workflow: web3forms, id: 47969037937, revision: "e54ab959bfa9397e1ae18ad1839b1abcdd6800cd", strictAncestor: true,
-  artifacts: [
-    { id: 16129555254, name: "web3forms-staging-parked-worker-identity" },
-    { id: 16129525479, name: "web3forms-staging-closure" },
-  ],
+const clarityArtifacts = [clarityStagingPredecessor.parkedArtifact, clarityStagingPredecessor.closureArtifact];
+const fixedClarity = {
+  workflow: clarityStagingPredecessor.workflow,
+  id: clarityStagingPredecessor.id,
+  revision: clarityStagingPredecessor.revision,
+  conclusions: [clarityStagingPredecessor.conclusion],
+  strictAncestor: true,
+  artifacts: clarityArtifacts,
+  validateArtifactInventory(inventory) {
+    for (const { id, name, digest } of clarityArtifacts) {
+      const matching = inventory.filter(item => item?.id === id || item?.name === name);
+      const [archive] = matching;
+      if (matching.length !== 1 || archive.id !== id || archive.name !== name || archive.digest !== "sha256:" + digest) {
+        throw new Error("CLARITY_STAGING_PREDECESSOR_INVALID");
+      }
+    }
+  },
 };
 const calendlyRetry = {
   workflow: calendly, id: 47798686605, revision: "46bb563a465263915ed492207952743aa7f366a2",
@@ -243,9 +255,9 @@ export function liveTestCase(workflow, mode, inputs, times) {
     case web3forms:
       requirements = [{ name: "calendly-closure", runs: [fixedCalendly] }, { name: "web3forms-form" }];
       break;
-    case "clarity-certification.yml":
+    case clarityStagingPredecessor.workflow:
     case "clarity-staging-preflight-diagnostic.yml":
-      requirements = [{ name: "web3forms-closure", runs: [fixedWeb3forms] }];
+      requirements = [{ name: "clarity-closure", runs: [fixedClarity] }];
       if (mode === "exercise") requirements.push({ name: "clarity-settings" });
       break;
     case "synthetic-client-journey.yml":
@@ -379,7 +391,7 @@ export function stagingConfigurationMatches(description, values, environment) {
       const check = usesAnalyticsOrigin ? requireAnalyticsStagingOrigin : requireObservabilityStagingOrigin;
       const { hostname } = check(values.get("DEPLOY_URL"));
       const validClarity = /^[a-z0-9]{8,32}$/u.test(values.get("MICROSOFT_CLARITY_PROJECT_ID") ?? "");
-      if (context.workflow === "clarity-certification.yml") return validClarity;
+      if (context.workflow === clarityStagingPredecessor.workflow) return validClarity;
       if (context.workflow === analytics && context.case === "exercise") {
         return /^G-[A-Z0-9]{6,20}$/u.test(values.get("GOOGLE_ANALYTICS_MEASUREMENT_ID") ?? "") &&
           /^[A-Za-z0-9_-]{16,128}$/u.test(values.get("GOOGLE_SEARCH_CONSOLE_VERIFICATION_TOKEN") ?? "") &&

@@ -21,11 +21,19 @@ const env = {
   STAGING_ACCOUNT_ID: "b".repeat(32), STAGING_DEPLOYMENT_TOKEN: "credential-sentinel",
 };
 const priorRun = {
-  id: 47969037937, head_sha: "e54ab959bfa9397e1ae18ad1839b1abcdd6800cd", head_branch: "main",
-  event: "workflow_dispatch", run_attempt: 1, path: ".github/workflows/web3forms-certification.yml",
-  status: "completed", conclusion: "success", repository: { full_name: repository },
+  id: 48718096362, head_sha: "ab78b37782e19f942f1f0ce79a59414ac1de61e5", head_branch: "main",
+  event: "workflow_dispatch", run_attempt: 1, path: ".github/workflows/clarity-certification.yml",
+  status: "completed", workflow_id: 445402330, conclusion: "failure", repository: { full_name: repository },
   head_repository: { full_name: repository },
 };
+const protectedSteps = [
+  "Deploy closed Worker", "Upload parked Worker identity", "Open protected Worker route",
+  "Verify protected readiness", "Test protected Clarity journey", "Close protected Worker route",
+  "Verify closed anonymous access", "Upload staging closure evidence", "Report protected traffic checkpoint",
+].map((name, index) => ({
+  name, number: 18 + index + Number(index >= 5) + Number(index >= 8), status: "completed",
+  conclusion: index === 4 ? "failure" : "success",
+}));
 const parked = {
   headSha: priorRun.head_sha, environment: "integration-test-deploy", hostname: new URL(origin).hostname,
   identityKnown: true, worker: {
@@ -54,16 +62,26 @@ function evidenceFixture({ closed = closure, ancestor = true } = {}) {
       assert.equal(head, priorRun.head_sha);
       return ancestor;
     },
-    async readArtifact(run, name, member, revisionNamed, id) {
+    async readAttemptJobs(runId, attempt) {
+      assert.equal(runId, priorRun.id);
+      assert.equal(attempt, 1);
+      return { total_count: 1, jobs: [{ id: 149772291262, name: "verify-and-deploy",
+        run_id: priorRun.id, run_attempt: 1, head_sha: priorRun.head_sha,
+        status: "completed", conclusion: "failure", steps: protectedSteps,
+      }] };
+    },
+    async readArtifact(run, name, member, revisionNamed, id, digest) {
       assert.equal(run, priorRun);
       assert.equal(revisionNamed, false);
-      if (id === 16129555254) {
-        assert.equal(name, "web3forms-staging-parked-worker-identity");
+      if (id === 16542354228) {
+        assert.equal(digest, "7b3f27d7986ebb98f0cec59e427df1cbcf32b1afd22a6740e988cd4b3c993092");
+        assert.equal(name, "clarity-staging-parked-worker-identity");
         assert.equal(member, "worker-identity.json");
         return parked;
       }
-      assert.equal(id, 16129525479);
-      assert.equal(name, "web3forms-staging-closure");
+      assert.equal(id, 16544033693);
+      assert.equal(digest, "e6b0872cb05d9c8a6d56db10e66f178562d7feeae09850c7f98b9294895c8b74");
+      assert.equal(name, "clarity-staging-closure");
       assert.equal(member, "closure-receipt.json");
       return closed;
     },

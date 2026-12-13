@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -348,16 +349,30 @@ export function readGitHubEvidence(token, directory) {
   };
   return {
     readRun: (id) => read(`runs/${id}`),
+    async readAttemptJobs(id, attempt) {
+      if (!Number.isSafeInteger(id) || id < 1 || !Number.isSafeInteger(attempt) || attempt < 1) {
+        throw stagingError("PREDECESSOR_INVALID");
+      }
+      const result = await read(`runs/${id}/attempts/${attempt}/jobs?per_page=100`);
+      if (!Array.isArray(result?.jobs) || result.total_count !== result.jobs.length || result.jobs.length > 100) {
+        throw stagingError("PREDECESSOR_INVALID");
+      }
+      return result;
+    },
     requireAncestor(head) {
       try {
         execFileSync("git", ["merge-base", "--is-ancestor", head, "HEAD"], { stdio: "ignore" });
         return true;
       } catch { return false; }
     },
-    async readArtifact(run, name, member, revisionNamed = false, expectedArtifactId) {
+    async readArtifact(run, name, member, revisionNamed = false, expectedArtifactId, expectedDigest) {
       const path = revisionNamed ? "artifacts" : `runs/${run.id}/artifacts`;
       const list = await read(`${path}?name=${encodeURIComponent(name)}&per_page=100`);
       const artifact = selectObservabilityStagingArtifact(list, run, name, expectedArtifactId);
+      if (expectedDigest !== undefined && (!/^[a-f0-9]{64}$/u.test(expectedDigest) ||
+          artifact.digest !== "sha256:" + expectedDigest || !(Date.parse(artifact.expires_at) > Date.now()))) {
+        throw stagingError("PREDECESSOR_INVALID");
+      }
       let response = await request(`${base}/artifacts/${artifact.id}/zip`, headers, "manual");
       if (response.status === 302) {
         const location = URL.parse(response.headers.get("location") ?? "");
@@ -367,7 +382,8 @@ export function readGitHubEvidence(token, directory) {
       const length = Number(response.headers.get("content-length"));
       if (!response.ok || !Number.isInteger(length) || length < 22 || length > maxArchiveBytes) throw stagingError("PREDECESSOR_INVALID");
       const archive = Buffer.from(await response.arrayBuffer());
-      if (archive.length !== length) throw stagingError("PREDECESSOR_INVALID");
+      if (archive.length !== length || (expectedDigest !== undefined && (artifact.size_in_bytes !== length ||
+          createHash("sha256").update(archive).digest("hex") !== expectedDigest))) throw stagingError("PREDECESSOR_INVALID");
       const scratch = await mkdtemp(join(directory, "predecessor-"));
       try {
         const zip = join(scratch, "receipt.zip");
