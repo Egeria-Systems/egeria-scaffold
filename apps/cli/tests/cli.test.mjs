@@ -5565,6 +5565,53 @@ for (const [archivedFixture, packageVersion] of [[true, "0.1.0"], [false, "0.3.0
   });
 }
 
+test("compiled doctor diagnoses a missing released launcher and requires its installed record", async () => {
+  await withGeneratedFixture(async directory => {
+    const launcher = "apps/web/scripts/check-application-boundaries.mjs";
+    const statePath = join(directory, ".egeria/state.json");
+    const state = JSON.parse(await readFile(statePath, "utf8"));
+    await rm(join(directory, launcher));
+    const before = await listTree(directory);
+    const missing = await executeBuilt(["doctor", "--directory", directory]);
+    assert.equal(missing.exitCode, 1);
+    assert.equal(missing.stderr, "");
+    const diagnosis = JSON.parse(missing.stdout).result;
+    assert.ok(diagnosis.diagnostics.some(diagnostic => diagnostic.code === "MANAGED_SURFACE_DRIFT" &&
+      diagnostic.path === launcher && diagnostic.context.status === "missing"));
+    assert.deepEqual(await listTree(directory), before);
+
+    const recorded = state.managedSurfaces.find(({ path }) => path === launcher);
+    for (const replacement of [undefined, { ...recorded, fingerprint: `sha256:${"0".repeat(64)}` }]) {
+      const managedSurfaces = state.managedSurfaces.filter(({ path }) => path !== launcher);
+      if (replacement !== undefined) managedSurfaces.push(replacement);
+      await writeFile(statePath, JSON.stringify({ ...state, managedSurfaces }) + "\n");
+      const invalid = await listTree(directory);
+      const refused = await executeBuilt(["doctor", "--directory", directory]);
+      assert.equal(refused.exitCode, 1, refused.stdout);
+      assert.equal(refused.stdout, "");
+      assert.deepEqual(JSON.parse(refused.stderr), { ok: false, code: "PROJECT_INSPECTION_INVALID" });
+      assert.deepEqual(await listTree(directory), invalid);
+    }
+  }, "app");
+});
+
+test("compiled doctor refuses competing Standards declarations alongside the owned dev dependency", async () => {
+  await withGeneratedFixture(async directory => {
+    const path = join(directory, "apps/web/package.json");
+    const manifest = JSON.parse(await readFile(path, "utf8"));
+    for (const section of ["dependencies", "optionalDependencies", "peerDependencies"]) {
+      const declarations = { ...manifest[section], "@egeria-systems/standards": "0.1.0" };
+      await writeFile(path, JSON.stringify({ ...manifest, [section]: declarations }) + "\n");
+      const before = await listTree(directory);
+      const refused = await executeBuilt(["doctor", "--directory", directory]);
+      assert.equal(refused.exitCode, 1, refused.stdout);
+      assert.equal(refused.stdout, "");
+      assert.deepEqual(JSON.parse(refused.stderr), { ok: false, code: "PROJECT_INSPECTION_INVALID" });
+      assert.deepEqual(await listTree(directory), before);
+    }
+  }, "site");
+});
+
 for (const [profile, lockFamily] of [["site", "app-0.3.0"], ["app", "app-0.2.7-persistence"]]) {
   for (const [version, descriptor, seed, archivedFixture] of [
     ["0.1.0", profile === "site" ? "0.9.0" : "0.10.0", "pnpm-lock.glob-14.0.3-cross-spawn-7.0.6.yaml", true],

@@ -14,7 +14,7 @@ import {
 import { createGenerationRenderingContext, isApplicationEnvironmentRenderingContext, withStandardsView } from "../catalog/verified-package-versions.js";
 import { currentNextVersion, globModuleEntriesPatch } from "./recipe-lockfiles.js";
 import type { RetainedDependencyPolicy } from "./recipe-lockfile-versions.js";
-import { applicationBoundaryScript, backgroundJobDeliveryVersions, standardsTypecheck, standardsVersions, standardsViewForVersion, type ManagedSurfaceDescriptor, type StandardsView } from "../contracts/capability.js";
+import { applicationBoundaryLauncher, backgroundJobDeliveryVersions, standardsTypecheck, standardsVersions, standardsViewForVersion, type ManagedSurfaceDescriptor, type StandardsView } from "../contracts/capability.js";
 import {
   type ProjectConfiguration,
   type AnalyticsSettings,
@@ -373,7 +373,7 @@ function createBuilderSurfaces(includeGlobPatch: boolean, includeApplicationBoun
   return [
     ...(includeGlobPatch ? [createFileSurface(globModuleEntriesPatch.identifier, globModuleEntriesPatch.path, "managed")] : []),
     ...(includeApplicationBoundaryScript
-      ? [createFileSurface("builder-application-boundary-check", `apps/web/${applicationBoundaryScript}`, "managed")]
+      ? [createFileSurface(applicationBoundaryLauncher.identifier, applicationBoundaryLauncher.path, "managed")]
       : []),
     createFileSurface("builder-literal-lint-roots-patch", "patches/next-eslint-plugin-next.patch", "managed"),
     ...[

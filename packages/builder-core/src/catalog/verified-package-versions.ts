@@ -1,10 +1,10 @@
-import { deploymentViewForVersion, publicBuildManagedFiles, standardsTypecheck, standardsVersionFor, standardsVersions, standardsViewForVersion, supportedDeploymentViews, type CapabilityDescriptor, type RetainedDeploymentView, type StandardsView } from "../contracts/capability.js";
+import { applicationBoundaryLauncher, deploymentViewForVersion, publicBuildManagedFiles, standardsTypecheck, standardsVersionFor, standardsVersions, standardsViewForVersion, supportedDeploymentViews, type CapabilityDescriptor, type RetainedDeploymentView, type StandardsView } from "../contracts/capability.js";
 import type { ProfileRecipe } from "../contracts/profile.js";
 import { projectConfigurationSchema, type ProjectConfiguration } from "../contracts/project.js";
 import type { ValidationResult } from "../contracts/result.js";
 import { installedStateSchema, type InstalledState } from "../contracts/state.js";
 import type { ApplicationEnvironmentRenderingContext } from "../generation/render-skeleton.js";
-import { declaresCurrentNext, globModuleEntriesPatch, hasCurrentNextFingerprint, installedRecipeLockfileVersion, parsePackageManifest } from "../generation/recipe-lockfiles.js";
+import { declaresCurrentNext, globModuleEntriesPatch, hasCompetingStandardsDeclaration, hasCurrentNextFingerprint, installedRecipeLockfileVersion, parsePackageManifest, recordedBuilderFileFingerprint } from "../generation/recipe-lockfiles.js";
 import { previousDependencyPolicy, retainedDependencyPolicy, type RetainedDependencyPolicy } from "../generation/recipe-lockfile-versions.js";
 import { analyticsConsentTemplates, healthDeliveryTemplates, observabilityTransportTemplates, resendTransportTemplates, retainedSectionTemplates, type AnalyticsConsentView } from "../generation/template-catalog.js";
 import { createApplicationEnvironmentProfileRecipes } from "../profiles/profile-recipes.js";
@@ -321,6 +321,9 @@ function hasStandardsManifestFingerprint(
 }
 
 function hasStandardsStateAnchors(state: InstalledState, view: StandardsView, foundation: boolean): boolean {
+  const launcher = applicationBoundaryLauncher;
+  if (view === "released" && foundation &&
+      recordedBuilderFileFingerprint(state, launcher.identifier, launcher.path) !== launcher.fingerprint) return false;
   return recordedSourceFingerprint(state, "standards", "standards-eslint-configuration", "apps/web/eslint.config.mjs", "managed") === standardsConfigFingerprints[view] &&
     hasStandardsManifestFingerprint(state, "standards-package", "/devDependencies/@egeria-systems~1standards", standardsVersions[view].packageVersion, true) &&
     hasStandardsManifestFingerprint(state, "builder-web-typecheck-script", "/scripts/typecheck", standardsTypecheck(view, foundation));
@@ -423,7 +426,8 @@ export async function readVerifiedProjectSnapshot(
   const manifest = await reader.readText("apps/web/package.json");
   if (manifest.kind !== "file") return invalidProjectSnapshot();
   try {
-    if (!declaresCurrentNext(parsePackageManifest(manifest.content))) return invalidProjectSnapshot();
+    const parsedManifest = parsePackageManifest(manifest.content);
+    if (!declaresCurrentNext(parsedManifest) || hasCompetingStandardsDeclaration(parsedManifest)) return invalidProjectSnapshot();
   } catch {
     return invalidProjectSnapshot();
   }

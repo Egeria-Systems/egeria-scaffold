@@ -1097,6 +1097,45 @@ async function withTestRoot(run) {
   }
 }
 
+test("generation publishes matching or custom locks and refuses a known lock from the other Standards view", async () => {
+  const request = { profile: "site", projectName: "standards-lock", displayName: "Standards Lock" };
+  const renderingContext = withStandardsView(createGenerationRenderingContext(), "legacy");
+  const siteLock = new URL("../lockfiles/web-recipe-site-0.13.0-next-16.4.5/", import.meta.url);
+  const legacyLock = await readFile(new URL("pnpm-lock.yaml", siteLock));
+  const releasedLock = await readFile(new URL("pnpm-lock.standards-0.3.0.yaml", siteLock));
+  for (const [lock, context, expectedPin] of [
+    [legacyLock, undefined, undefined],
+    [releasedLock, undefined, "0.3.0"],
+    [legacyLock, renderingContext, "0.1.0"],
+    [Buffer.from("lockfileVersion: '9.0'\n"), undefined, "0.3.0"],
+  ]) {
+    await withTestRoot(async owner => {
+      const destination = join(owner, "project");
+      const { verifier } = createFakeVerifier({
+        async prepare(root) {
+          await writeFile(join(root, "pnpm-lock.yaml"), lock);
+          return { ok: true, value: undefined };
+        },
+      });
+      const generated = await core.generateProject({
+        request, destination, verifier, ...(context ? { renderingContext: context } : {}),
+      });
+      if (expectedPin === undefined) {
+        assert.deepEqual(generated, { ok: false, issues: [{
+          code: "STATE_CONSTRUCTION_FAILED", path: [], context: { reason: "lockfile-controls-mismatch" },
+        }] });
+        assert.equal(await exists(destination), false);
+        return;
+      }
+      assertSuccess(generated);
+      assert.deepEqual(await readFile(join(destination, "pnpm-lock.yaml")), lock);
+      const manifest = JSON.parse(await readFile(join(destination, "apps/web/package.json"), "utf8"));
+      assert.equal(manifest.devDependencies["@egeria-systems/standards"], expectedPin);
+      assertSuccess(await core.readVerifiedProjectSnapshot(core.createFileSystemRepositoryReader(destination)));
+    });
+  }
+});
+
 const syntheticEnvironment = {
   ARBITRARY_INHERITED_VALUE: "",
   UV_USE_IO_URING: "synthetic=parent-only",
@@ -2594,6 +2633,10 @@ test("security lock selection requires complete exact recipe manifests", async (
     assert.equal(manifest.dependencies.effect, profile === "app" || options.transactionalEmailResend ? "4.0.0-rc.112" : undefined);
     const selected = recipeLockfiles.resolveRecipeLockfileVersion(rendered.project, manifest);
     assert.equal(selected, expected + "-standards-0.3.0");
+    for (const section of ["dependencies", "optionalDependencies", "peerDependencies"]) {
+      const member = { ...manifest[section], "@egeria-systems/standards": "0.1.0" };
+      assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(rendered.project, { ...manifest, [section]: member }), undefined);
+    }
     const expectedPath = resolve(packageRoot, "lockfiles/web-recipe-" + expected + "/pnpm-lock.standards-0.3.0.yaml");
     assert.equal(fileURLToPath(recipeLockfiles.createRecipeLockfileUrl(selected)), expectedPath);
     const bytes = await readFile(expectedPath);

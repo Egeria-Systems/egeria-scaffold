@@ -197,7 +197,12 @@ export function standardsViewForVersion(persistence: boolean, version: unknown):
 }
 
 export const standardTypecheck = "next typegen && tsc --noEmit";
-export const applicationBoundaryScript = "scripts/check-application-boundaries.mjs";
+const applicationBoundaryScript = "scripts/check-application-boundaries.mjs";
+export const applicationBoundaryLauncher = {
+  identifier: "builder-application-boundary-check",
+  path: `apps/web/${applicationBoundaryScript}`,
+  fingerprint: "sha256:9a7d70e26f818ba82f57e1442f463fd675684da7c94d9461d89161e9e55b8a97",
+} as const;
 
 export function standardsTypecheck(view: StandardsView, foundation: boolean): string {
   return view === "released" && foundation

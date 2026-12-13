@@ -1457,7 +1457,10 @@ test("application environment catalog admits only the complete common tuple with
   assert.ok(deployment.managedSurfaces.some(({ path }) => path === "apps/web/scripts/check-application-environment.mjs"));
   assert.ok(result.value.find(({ identifier }) => identifier === "app-foundation").managedSurfaces.some(({ path }) => path === "apps/web/src/infrastructure/cloudflare/application-environment.ts"));
   for (const mutation of [{ standards: "0.5.1" }, { deploymentCloudflare: "0.3.1" }, { appFoundation: "0.2.0" }, { siteRouting: "0.3.0" }, { applicationPersistence: "0.1.1" }, { transactionalEmailResend: "0.1.0" }, { backgroundJobDelivery: "0.1.0" }, { arbitrary: true }]) {
-    assert.equal(contracts.createCapabilityCatalogSnapshot(contracts.verifiedCapabilityPackageVersions, { ...snapshot, ...mutation }).ok, false);
+    assert.deepEqual(contracts.createCapabilityCatalogSnapshot(legacyPackages, { ...snapshot, ...mutation }), {
+      ok: false,
+      issues: [{ code: "CAPABILITY_DESCRIPTOR_VERSION_INVALID", path: ["snapshot"], context: { reason: "unsupported-tuple" } }],
+    });
   }
 });
 

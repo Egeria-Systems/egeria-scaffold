@@ -44,6 +44,7 @@ import { serializeProjectYaml, serializeStateJson } from "../state/codecs.js";
 import {
   createBuilderStateSurfaces,
 } from "./builder-state-surfaces.js";
+import { installedRecipeLockfileVersion } from "./recipe-lockfiles.js";
 import {
   renderSkeleton,
   type ApplicationEnvironmentGenerationRequest,
@@ -491,9 +492,11 @@ async function createInstalledState(input: Readonly<{
   };
 
   const state = validateContract(installedStateSchema, stateInput);
-  return state.ok
-    ? state
-    : issue("STATE_CONSTRUCTION_FAILED", [], "contract-invalid");
+  if (!state.ok) return issue("STATE_CONSTRUCTION_FAILED", [], "contract-invalid");
+  if (installedRecipeLockfileVersion(state.value) === undefined) {
+    return issue("STATE_CONSTRUCTION_FAILED", [], "lockfile-controls-mismatch");
+  }
+  return state;
 }
 
 async function requirePostStateInference(

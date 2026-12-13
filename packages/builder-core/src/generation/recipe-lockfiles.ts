@@ -69,7 +69,7 @@ function dependencyPolicy(
   return undefined;
 }
 
-function managedFile(state: InstalledState, identifier: string, path: string) {
+export function recordedBuilderFileFingerprint(state: InstalledState, identifier: string, path: string) {
   const declarations = state.managedSurfaces.filter(surface => surface.identifier === identifier || surface.path === path);
   if (declarations.length === 0) return undefined;
   const [surface] = declarations;
@@ -86,8 +86,8 @@ export function installedRecipeLockfileVersion(state: InstalledState): RecipeLoc
   const standardsView = standardsViewForVersion(persistence, state.installedCapabilities.find(({ identifier }) => identifier === "standards")?.version);
   if (standardsView === undefined) return undefined;
   const key = recipeFamily(profile, installed.includes("app-foundation"), persistence);
-  const workspace = managedFile(state, "builder-workspace-configuration", "pnpm-workspace.yaml");
-  const lock = managedFile(state, "builder-dependency-lockfile", "pnpm-lock.yaml");
+  const workspace = recordedBuilderFileFingerprint(state, "builder-workspace-configuration", "pnpm-workspace.yaml");
+  const lock = recordedBuilderFileFingerprint(state, "builder-dependency-lockfile", "pnpm-lock.yaml");
   if (!workspace || lock === null || state.ejections.includes("pnpm-lock.yaml")) return undefined;
   const policy = dependencyPolicy(key, workspace);
   // Read-only render state can precede the lock. A verifier may also have supplied a custom lock.
@@ -96,13 +96,18 @@ export function installedRecipeLockfileVersion(state: InstalledState): RecipeLoc
   if (lock !== undefined && lock !== expectedLock &&
       (dependencyPolicies.some(row => row.current.lock === lock || row.previous.lock === lock || row.retained.lock === lock) ||
         Object.values(releasedLockFingerprints).some(fingerprint => fingerprint === lock))) return undefined;
-  const patch = managedFile(state, globModuleEntriesPatch.identifier, globModuleEntriesPatch.path);
+  const patch = recordedBuilderFileFingerprint(state, globModuleEntriesPatch.identifier, globModuleEntriesPatch.path);
   if (patch !== (policy.retained === true ? undefined : globModuleEntriesPatch.fingerprint)) return undefined;
   return recipeLockfileVersion(key, policy.retained, standardsView);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function hasCompetingStandardsDeclaration(manifest: Record<string, unknown>): boolean {
+  return [manifest.dependencies, manifest.optionalDependencies, manifest.peerDependencies]
+    .some(section => isRecord(section) && Object.hasOwn(section, "@egeria-systems/standards"));
 }
 
 export function parsePackageManifest(source: string): Record<string, unknown> {
@@ -141,6 +146,7 @@ export function resolveRecipeLockfileVersion(
   workspace?: Uint8Array,
 ): RecipeLockfileVersion | undefined {
   if (!isRecord(manifest) || !isRecord(manifest.dependencies) || !isRecord(manifest.devDependencies)) return undefined;
+  if (hasCompetingStandardsDeclaration(manifest)) return undefined;
   const profile = identity.originProfile;
   if (profile !== "portfolio" && profile !== "site" && profile !== "app") return undefined;
   const environment = identity.recipeVersion === applicationEnvironmentRecipeVersions[profile];

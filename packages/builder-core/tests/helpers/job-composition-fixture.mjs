@@ -69,10 +69,10 @@ export async function createJobCompositionFixture({ generatedRoot, parent, selec
     ["src/application/job-handlers.ts", jobHandlersSource(email, persistence)],
     ["src/application/synthetic-composition-observation.ts", observationSource],
     ["src/composition/job-handler-composition.ts", compositionSource(email, persistence)],
-    ["tests/integration/composed-job-worker.test.ts", workerTestSource(email, persistence)],
+    ["tests/integration/cloudflare/composed-job-worker.test.ts", workerTestSource(email, persistence)],
     ["tests/integration/fixtures/composition-dlq-observer.mjs", observerSource],
   ];
-  if (email) sources.push(["tests/unit/composed-services.test.ts", concurrentServicesSource(persistence)],
+  if (email) sources.push(["tests/integration/cloudflare/composed-services.test.ts", concurrentServicesSource(persistence)],
     ["tests/types/email-requirement.ts", emailRequirementSource]);
   if (persistence) sources.push(["src/application/synthetic-composition-persistence.ts", persistencePortSource],
     ["src/infrastructure/cloudflare/synthetic-composition-persistence.ts", persistenceAdapterSource]);
@@ -522,19 +522,31 @@ async function assertEmailOnlySelection(root) {
 export async function createEmailOnlyFixture({ generatedRoot, parent }) {
   await assertEmailOnlySelection(generatedRoot);
   const fixture = await sourceCopy(generatedRoot, parent, "email-http-composition-");
+  const healthCompositionPath = "src/composition/server-health.ts";
+  const healthRoutePath = "app/api/health/route.ts";
+  const web = join(fixture.root, "apps/web");
+  const [healthComposition, healthRoute] = await Promise.all([
+    readFile(join(web, healthCompositionPath), "utf8"),
+    readFile(join(web, healthRoutePath), "utf8"),
+  ]);
+  const healthImport = 'import { serverHealthRouteDependencies } from "@/src/composition/server-health";';
+  assert.ok(healthRoute.startsWith(healthImport + "\n"));
   await authorFixture(fixture, [
-    ["app/email-proof/route.ts", emailRouteSource],
-    ["tests/integration/independent-email-worker.test.ts", emailWorkerTestSource],
+    ["src/composition/synthetic-email-http.ts", emailCompositionSource],
+    [healthCompositionPath, healthComposition + '\nexport { postSyntheticEmail } from "@/src/composition/synthetic-email-http";\n'],
+    [healthRoutePath, healthRoute.replace(healthImport,
+      'import { postSyntheticEmail, serverHealthRouteDependencies } from "@/src/composition/server-health";') +
+      "\nexport const POST = postSyntheticEmail;\n"],
+    ["tests/integration/cloudflare/independent-email-worker.test.ts", emailWorkerTestSource],
   ]);
   await assertEmailOnlySelection(fixture.root);
   return fixture;
 }
 
-const emailRouteSource = `import { Cause, Effect, Exit } from "effect";
+const emailCompositionSource = `import { Cause, Effect, Exit } from "effect";
 import { TransactionalEmailSender } from "@/src/application/transactional-email-sender";
 import { serverTransactionalEmailLayer } from "@/src/composition/server-transactional-email";
-export const dynamic = "force-dynamic";
-export async function POST(request: Request) {
+export async function postSyntheticEmail(request: Request) {
   let attemptedCalls = 0;
   const previous = globalThis.fetch;
   // This exact interception runs inside workerd. It never delegates transport.
@@ -598,7 +610,7 @@ it("independent email-only HTTP uses the real layer and refuses target/configura
     let passed = false;
     try {
       await harness.listen();
-      const response = await harness.fetch("/email-proof" + (scenario.query ?? ""), { method: "POST" });
+      const response = await harness.fetch("/api/health" + (scenario.query ?? ""), { method: "POST" });
       expect(response.status).toBe(200);
       const result = await response.json();
       expect(result).toEqual({ outcome: scenario.outcome, attemptedCalls: scenario.calls });
