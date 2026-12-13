@@ -149,26 +149,37 @@ export async function verifyCalendlyStagingReadiness(
   const site = requireObservabilityStagingOrigin(origin);
   const { worker: { versionId } } = requireObservabilityStagingIdentity(identity, site.hostname, revision);
   const headers = accessHeaders(clientId, clientSecret);
-  await verifyCalendlyAnonymousDenial(origin, request);
+  const anonymousStatus = await verifyCalendlyAnonymousDenial(origin, request);
+  const attempts = [];
   for (let attempt = 1; attempt <= maximumReadinessRequests; attempt += 1) {
+    let outcome = "request-failed";
+    let httpStatus = null;
     try {
       const response = await probeHealth(site, request, headers);
-      if (response.status === 200) {
+      const status = response.status;
+      if (Number.isInteger(status) && status >= 100 && status <= 599) httpStatus = status;
+      if (status === 200) {
+        outcome = "invalid-json";
         const health = await response.json();
-        if (health?.status === "ok" && health.build?.releaseId === versionId) {
+        const releaseId = health?.build?.releaseId;
+        if (health?.status === "ok" && releaseId === versionId) {
+          outcome = "anonymous-recheck-failed";
           const confirmedDenial = await verifyCalendlyAnonymousDenial(origin, request);
           return { anonymousStatus: confirmedDenial, authorizedStatus: 200, versionId };
         }
+        outcome = health?.status === "ok" ? "version-mismatch" : "unhealthy";
       } else {
+        outcome = "http-status";
         await response.body?.cancel();
       }
     } catch (error) {
       if (error?.code === "CALENDLY_STAGING_ANONYMOUS_ALLOWED") throw error;
       // A running deployment may take a few read-only probes to serve the selected version.
     }
+    attempts.push({ outcome, httpStatus });
     if (attempt < maximumReadinessRequests) await wait(1000);
   }
-  throw stagingError("READINESS_UNVERIFIED");
+  throw Object.assign(stagingError("READINESS_UNVERIFIED"), { readinessReport: { anonymousStatus, attempts } });
 }
 
 async function readBoundedFile(path, maximum) {

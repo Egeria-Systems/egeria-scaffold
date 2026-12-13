@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -14,27 +14,32 @@ import {
 
 const repository = "Egeria-Systems/egeria-scaffold";
 const predecessor = {
-  id: 48718096362,
+  id: 49069453848,
   path: ".github/workflows/clarity-certification.yml",
   event: "workflow_dispatch",
   head_branch: "main",
   run_attempt: 1,
   status: "completed",
   workflow_id: 445402330, conclusion: "failure",
-  head_sha: "ab78b37782e19f942f1f0ce79a59414ac1de61e5",
+  head_sha: "5e5510afea30d8068cf8834fd0f0e4325d290eab",
   repository: { full_name: repository },
   head_repository: { full_name: repository },
 };
 const origin = "https://integration-test-deploy.sample-stage.workers.dev";
 const revision = "5".repeat(40);
 const protectedSteps = [
-  "Deploy closed Worker", "Upload parked Worker identity", "Open protected Worker route",
-  "Verify protected readiness", "Test protected Clarity journey", "Close protected Worker route",
-  "Verify closed anonymous access", "Upload staging closure evidence", "Report protected traffic checkpoint",
-].map((name, index) => ({
-  name, number: 18 + index + Number(index >= 5) + Number(index >= 8), status: "completed",
-  conclusion: index === 4 ? "failure" : "success",
-}));
+  [18, "Deploy closed Worker", "success"],
+  [19, "Upload parked Worker identity", "success"],
+  [20, "Open protected Worker route", "success"],
+  [21, "Verify protected readiness", "failure"],
+  [22, "Test protected Clarity journey", "skipped"],
+  [23, "Record protected browser outcomes", "skipped"],
+  [24, "Close protected Worker route", "success"],
+  [25, "Verify closed anonymous access", "success"],
+  [26, "Upload staging closure evidence", "success"],
+  [27, "Upload protected staging receipt", "skipped"],
+  [28, "Report protected traffic checkpoint", "skipped"],
+].map(([number, name, conclusion]) => ({ number, name, conclusion, status: "completed" }));
 const parked = {
   headSha: predecessor.head_sha,
   environment: "integration-test-deploy",
@@ -56,7 +61,7 @@ function evidenceFixture({ run = predecessor, closed = closure, ancestor = true,
   return {
     downloads,
     async readRun(id) {
-      assert.equal(id, "48718096362");
+      assert.equal(id, "49069453848");
       return run;
     },
     async requireAncestor(head) {
@@ -66,7 +71,7 @@ function evidenceFixture({ run = predecessor, closed = closure, ancestor = true,
     async readAttemptJobs(runId, attempt) {
       assert.equal(runId, predecessor.id);
       assert.equal(attempt, 1);
-      return changeJobs({ total_count: 1, jobs: [{ id: 149772291262, name: "verify-and-deploy",
+      return changeJobs({ total_count: 1, jobs: [{ id: 150948836669, name: "verify-and-deploy",
         run_id: predecessor.id, run_attempt: 1, head_sha: predecessor.head_sha,
         status: "completed", conclusion: "failure", steps: protectedSteps,
       }] });
@@ -83,16 +88,16 @@ test("admits the verified closed Clarity deployment using both mandatory archive
   const evidence = evidenceFixture();
   assert.deepEqual(await readClarityStagingPredecessor({ origin, revision }, evidence), parked);
   assert.deepEqual(evidence.downloads, [
-    ["clarity-staging-parked-worker-identity", "worker-identity.json", false, 16542354228,
-      "7b3f27d7986ebb98f0cec59e427df1cbcf32b1afd22a6740e988cd4b3c993092"],
-    ["clarity-staging-closure", "closure-receipt.json", false, 16544033693,
-      "e6b0872cb05d9c8a6d56db10e66f178562d7feeae09850c7f98b9294895c8b74"],
+    ["clarity-staging-parked-worker-identity", "worker-identity.json", false, 16677716057,
+      "614fdb1a94653de4ba539512f7158017b9399ef17ea8738cb6bd3a0e66ba5f84"],
+    ["clarity-staging-closure", "closure-receipt.json", false, 16677242980,
+      "cc33fc7c7cb45585679b62795d191551132937faecb4a0577d217e26985adb4c"],
   ]);
 });
 
 test("rejects another run, revision, workflow or attempt before obtaining an archive", async () => {
   const conflictingRuns = [
-    { id: 47959321937 },
+    { id: 48718096362 },
     { head_sha: revision },
     { path: ".github/workflows/booking-calendly-certification.yml" },
     { run_attempt: 2 },
@@ -117,12 +122,16 @@ test("rejects incomplete or ambiguous protected job evidence before either archi
   const rejects = [
     result => ({ ...result, total_count: 2 }),
     result => ({ ...result, total_count: 2, jobs: [...result.jobs, result.jobs[0]] }),
-    result => ({ ...result, jobs: [{ ...result.jobs[0], id: 149772291263 }] }),
+    result => ({ ...result, jobs: [{ ...result.jobs[0], id: 150948836670 }] }),
     result => ({ ...result, jobs: [{ ...result.jobs[0], run_attempt: 2 }] }),
     result => ({ ...result, jobs: [{ ...result.jobs[0], steps: protectedSteps.slice(0, -1) }] }),
     result => ({ ...result, jobs: [{ ...result.jobs[0], steps: [...protectedSteps, protectedSteps[4]] }] }),
     result => ({ ...result, jobs: [{ ...result.jobs[0], steps: protectedSteps.map(step =>
       step.name === "Verify closed anonymous access" ? { ...step, conclusion: "failure" } : step) }] }),
+    result => ({ ...result, jobs: [{ ...result.jobs[0], steps: protectedSteps.map(step =>
+      step.name === "Test protected Clarity journey" ? { ...step, conclusion: "failure" } : step) }] }),
+    result => ({ ...result, jobs: [{ ...result.jobs[0], steps: protectedSteps.map(step =>
+      step.name === "Verify protected readiness" ? { ...step, conclusion: "success" } : step) }] }),
   ];
   for (const changeJobs of rejects) {
     const evidence = evidenceFixture({ changeJobs });
@@ -278,4 +287,40 @@ test("the checkpoint command emits closed-schema failure evidence without exposi
     ...admitted.map(value => ({ status: 0, stdout: "Clarity traffic checkpoint " + JSON.stringify(value) + "\n", stderr: "" })),
     ...rejected.map(() => ({ status: 1, stdout: "", stderr: "CLARITY_STAGING_CHECKPOINT_INVALID\n" })),
   ]);
+});
+
+test("the ready command emits bounded health failure evidence without exposing inputs", async context => {
+  const root = await mkdtemp(join(tmpdir(), "clarity-readiness-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const directory = join(root, "clarity-staging");
+  const preload = join(root, "synthetic-health.mjs");
+  await mkdir(directory, { mode: 0o700 });
+  await writeFile(join(directory, "worker-identity.json"), JSON.stringify({ ...parked, headSha: revision }));
+  await writeFile(preload, [
+    'let attempt = 0;',
+    'globalThis.fetch = (url, options) => {',
+    '  if (!options.headers["CF-Access-Client-Id"]) return new Response(null, {status: 403});',
+    '  if (++attempt === 2) return new Response("private-health-body", {status: 200});',
+    '  return new Response("private-auth-body", {status: 403});',
+    '};',
+  ].join("\n"));
+
+  const result = spawnSync(process.execPath, ["--import", preload, "scripts/clarity-staging.mjs", "ready"], {
+    encoding: "utf8", timeout: 12_000,
+    env: { RUNNER_TEMP: root, GITHUB_REPOSITORY: repository, GITHUB_REF: "refs/heads/main",
+      GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_RUN_ATTEMPT: "1", GITHUB_SHA: revision,
+      EXPECTED_REVISION: revision, DEPLOY_URL: origin, CF_ACCESS_CLIENT_ID: "private-client-id",
+      CF_ACCESS_CLIENT_SECRET: "private-client-secret" },
+  });
+
+  const expectedAttempts = Array.from({ length: 8 }, (_, index) => index === 1
+    ? { outcome: "invalid-json", httpStatus: 200 }
+    : { outcome: "http-status", httpStatus: 403 });
+  assert.equal(result.error, undefined);
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr,
+    "Clarity readiness checkpoint " + JSON.stringify({ anonymousStatus: 403, attempts: expectedAttempts }) +
+    "\nCLARITY_STAGING_READINESS_UNVERIFIED\n");
+  await assert.rejects(readFile(join(directory, "readiness.json")), { code: "ENOENT" });
 });

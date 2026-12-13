@@ -15,21 +15,21 @@ import {
 const repository = "Egeria-Systems/egeria-scaffold";
 const workerName = "integration-test-deploy";
 export const clarityStagingPredecessor = Object.freeze({
-  id: 48718096362,
+  id: 49069453848,
   workflow: "clarity-certification.yml",
   workflowId: 445402330,
-  jobId: 149772291262,
-  revision: "ab78b37782e19f942f1f0ce79a59414ac1de61e5",
+  jobId: 150948836669,
+  revision: "5e5510afea30d8068cf8834fd0f0e4325d290eab",
   conclusion: "failure",
   parkedArtifact: Object.freeze({
-    id: 16542354228,
+    id: 16677716057,
     name: "clarity-staging-parked-worker-identity",
-    digest: "7b3f27d7986ebb98f0cec59e427df1cbcf32b1afd22a6740e988cd4b3c993092",
+    digest: "614fdb1a94653de4ba539512f7158017b9399ef17ea8738cb6bd3a0e66ba5f84",
   }),
   closureArtifact: Object.freeze({
-    id: 16544033693,
+    id: 16677242980,
     name: "clarity-staging-closure",
-    digest: "e6b0872cb05d9c8a6d56db10e66f178562d7feeae09850c7f98b9294895c8b74",
+    digest: "cc33fc7c7cb45585679b62795d191551132937faecb4a0577d217e26985adb4c",
   }),
 });
 const predecessor = clarityStagingPredecessor;
@@ -37,12 +37,14 @@ const requiredProtectedSteps = [
   ["Deploy closed Worker", 18, "success"],
   ["Upload parked Worker identity", 19, "success"],
   ["Open protected Worker route", 20, "success"],
-  ["Verify protected readiness", 21, "success"],
-  ["Test protected Clarity journey", 22, "failure"],
+  ["Verify protected readiness", 21, "failure"],
+  ["Test protected Clarity journey", 22, "skipped"],
+  ["Record protected browser outcomes", 23, "skipped"],
   ["Close protected Worker route", 24, "success"],
   ["Verify closed anonymous access", 25, "success"],
   ["Upload staging closure evidence", 26, "success"],
-  ["Report protected traffic checkpoint", 28, "success"],
+  ["Upload protected staging receipt", 27, "skipped"],
+  ["Report protected traffic checkpoint", 28, "skipped"],
 ];
 const revisionPattern = /^[0-9a-f]{40}$/u;
 
@@ -287,6 +289,9 @@ if (fileURLToPath(import.meta.url) === process.argv[1]) {
     await runCommand(process.argv[2], process.env);
   } catch (error) {
     const reason = /^(?:CLARITY|CALENDLY|OBSERVABILITY)_STAGING_([A-Z_]+)$/u.exec(error?.code ?? "")?.[1];
+    if (process.argv[2] === "ready" && error?.code === "CALENDLY_STAGING_READINESS_UNVERIFIED" && error.readinessReport) {
+      process.stderr.write("Clarity readiness checkpoint " + JSON.stringify(error.readinessReport) + "\n");
+    }
     process.stderr.write(stagingError(reason ?? "OPERATION_FAILED").code + "\n");
     process.exitCode = 1;
   }

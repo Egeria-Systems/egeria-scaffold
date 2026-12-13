@@ -26,14 +26,14 @@ const workflowId = 300;
 const currentRunId = 1320;
 const revisionHistoryPath = workflow =>
   "actions/workflows/" + workflow + "/runs?event=workflow_dispatch&head_sha=" + revision + "&per_page=100";
-const previousRunId = 48718096362;
-const oldClarityRevision = "ab78b37782e19f942f1f0ce79a59414ac1de61e5";
+const previousRunId = 49069453848;
+const oldClarityRevision = "5e5510afea30d8068cf8834fd0f0e4325d290eab";
 const closureEvidence = "clarity-closure";
 const clarityFixed = [previousRunId, clarityExercise, [
-  { id: 16542354228, name: "clarity-staging-parked-worker-identity",
-    metadata: { digest: "sha256:7b3f27d7986ebb98f0cec59e427df1cbcf32b1afd22a6740e988cd4b3c993092" } },
-  { id: 16544033693, name: "clarity-staging-closure",
-    metadata: { digest: "sha256:e6b0872cb05d9c8a6d56db10e66f178562d7feeae09850c7f98b9294895c8b74" } },
+  { id: 16677716057, name: "clarity-staging-parked-worker-identity",
+    metadata: { digest: "sha256:614fdb1a94653de4ba539512f7158017b9399ef17ea8738cb6bd3a0e66ba5f84" } },
+  { id: 16677242980, name: "clarity-staging-closure",
+    metadata: { digest: "sha256:cc33fc7c7cb45585679b62795d191551132937faecb4a0577d217e26985adb4c" } },
 ], { head_sha: oldClarityRevision, conclusion: "failure" }];
 const expiry = new Date(Date.now() + 6 * 60 * 60_000).toISOString();
 const observed = new Date(Date.now() - 60_000).toISOString();
@@ -1103,6 +1103,12 @@ test("both Clarity routes admit the retained closure and refuse unpinned predece
   const exercise = admissions.find(row => row[0] === clarityExercise);
   const inspection = admissions.find(row => row[0] === diagnostic);
   const cases = [
+    ["superseded Clarity receipt", current => addProof(current, closureEvidence, [[48718096362, clarityExercise, [
+      { id: 16542354228, name: "clarity-staging-parked-worker-identity",
+        metadata: { digest: "sha256:7b3f27d7986ebb98f0cec59e427df1cbcf32b1afd22a6740e988cd4b3c993092" } },
+      { id: 16544033693, name: "clarity-staging-closure",
+        metadata: { digest: "sha256:e6b0872cb05d9c8a6d56db10e66f178562d7feeae09850c7f98b9294895c8b74" } },
+    ], { head_sha: "ab78b37782e19f942f1f0ce79a59414ac1de61e5", conclusion: "failure" }]])],
     ["stale Web3Forms receipt", current => addProof(current, closureEvidence, [[47969037937,
       "web3forms-certification.yml", [
         { id: 16129555254, name: "web3forms-staging-parked-worker-identity" },
