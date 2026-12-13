@@ -9,13 +9,34 @@ import { ordinaryGenerationVerificationChecks } from "../dist/contracts/generati
 const request = {
   projectName: "environment-example",
   displayName: "Environment Example",
-  packageVersions: { standards: "0.1.0", observability: "0.3.0" },
+  packageVersions: core.verifiedCapabilityPackageVersions,
 };
 
 function success(result) {
   assert.equal(result.ok, true, JSON.stringify(result));
   return result.value;
 }
+
+test("fresh recipes select the released Standards package and complete foundation typecheck", async () => {
+  for (const [profile, options, foundation, version] of [
+    ["portfolio", {}, false, "0.11.0"],
+    ["site", {}, false, "0.11.0"],
+    ["site", { transactionalEmailResend: true }, true, "0.11.0"],
+    ["app", {}, true, "0.11.0"],
+    ["app", { applicationPersistence: true }, true, "0.12.0"],
+  ]) {
+    const rendered = success(await core.renderSkeleton({ ...request, ...options, profile,
+      packageVersions: core.verifiedCapabilityPackageVersions }));
+    const files = new Map(rendered.files.map(({ path, content }) => [path, Buffer.from(content).toString("utf8")]));
+    const manifest = JSON.parse(files.get("apps/web/package.json"));
+    assert.equal(manifest.devDependencies["@egeria-systems/standards"], "0.3.0");
+    assert.equal(rendered.resolved.capabilities.find(({ identifier }) => identifier === "standards").version, version);
+    assert.match(files.get("apps/web/eslint.config.mjs"), /\.\.\.generatedAppProviderBoundaryConfigs/u);
+    const runner = "scripts/check-application-boundaries.mjs";
+    assert.equal(files.has(`apps/web/${runner}`), foundation);
+    assert.equal(manifest.scripts.typecheck, "next typegen && tsc --noEmit" + (foundation ? ` && node ${runner}` : ""));
+  }
+});
 
 test("fresh generation and installed inspection select exact deployment versions independently", async () => {
   for (const [identifier, fixture, persistence, jobs, retained, fresh, intermediate] of [
@@ -25,13 +46,13 @@ test("fresh generation and installed inspection select exact deployment versions
     ["app-persistence-jobs-email", "app-persistence-jobs-email-recovery-composition-0.3.0-next-16.4.5", true, true, "0.12.0", "0.18.0", "0.16.0"],
   ]) {
     const root = new URL(`../../../fixtures/generated/${fixture}/`, import.meta.url);
-    const [project, webManifest] = await Promise.all([
-      readFile(new URL(".egeria/project.yaml", root), "utf8"),
-      readFile(new URL("apps/web/package.json", root), "utf8"),
-    ]);
+    const project = await readFile(new URL(".egeria/project.yaml", root), "utf8");
     const archivedStateRoot = new URL("../../../tests/generated-fixtures/fixtures/installed-ancestor-controls/", import.meta.url);
     const readArchivedCatalog = async name => {
-      const state = await readFile(new URL(name + "-state.json", archivedStateRoot), "utf8");
+      const [state, webManifest] = await Promise.all([
+        readFile(new URL(name + "-state.json", archivedStateRoot), "utf8"),
+        readFile(new URL(identifier + "-package.json", archivedStateRoot), "utf8"),
+      ]);
       const snapshot = success(await core.readVerifiedProjectSnapshot(core.createInMemoryRepositoryReader({
         ".egeria/project.yaml": project, ".egeria/state.json": state, "apps/web/package.json": webManifest,
       })));
@@ -66,7 +87,7 @@ for (const [profile, recipeVersion] of [["portfolio", "0.12.0"], ["site", "0.13.
     assert.equal(rendered.project.schemaVersion, "2.0.0");
     assert.equal(rendered.project.recipeVersion, recipeVersion);
     assert.ok(rendered.files.some(({ path }) => path === "docs/environments.md"));
-    assert.equal(rendered.resolved.capabilities.find(({ identifier }) => identifier === "standards").version, "0.9.0");
+    assert.equal(rendered.resolved.capabilities.find(({ identifier }) => identifier === "standards").version, "0.11.0");
     assert.equal(rendered.resolved.capabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version, "0.13.0");
   });
 }

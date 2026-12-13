@@ -204,7 +204,7 @@ test("site transition validates French booking copy in a retained bilingual sele
     renderingContext: { ...core.createApplicationEnvironmentRenderingContext(), retainPublicContentRouting: true },
     verifier: {
       async prepareLockfile(root) {
-        await writeFile(join(root, "pnpm-lock.yaml"), await readFile(resolve(packageRoot, "lockfiles/web-recipe-site-0.13.0-next-16.4.5/pnpm-lock.yaml")));
+        await writeFile(join(root, "pnpm-lock.yaml"), await readFile(resolve(packageRoot, "lockfiles/web-recipe-site-0.13.0-next-16.4.5/pnpm-lock.standards-0.3.0.yaml")));
         return { ok: true, value: undefined };
       },
       async verifyInIsolatedCopy() {

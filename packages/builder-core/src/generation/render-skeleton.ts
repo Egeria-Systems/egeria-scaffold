@@ -11,10 +11,10 @@ import {
   type CapabilityCatalogSnapshot,
   type CapabilityPackageVersions,
 } from "../catalog/capability-catalog.js";
-import { createGenerationRenderingContext, isApplicationEnvironmentRenderingContext } from "../catalog/verified-package-versions.js";
+import { createGenerationRenderingContext, isApplicationEnvironmentRenderingContext, withStandardsView } from "../catalog/verified-package-versions.js";
 import { currentNextVersion, globModuleEntriesPatch } from "./recipe-lockfiles.js";
 import type { RetainedDependencyPolicy } from "./recipe-lockfile-versions.js";
-import { backgroundJobDeliveryVersions, type ManagedSurfaceDescriptor } from "../contracts/capability.js";
+import { applicationBoundaryLauncher, backgroundJobDeliveryVersions, standardsTypecheck, standardsVersions, standardsViewForVersion, type ManagedSurfaceDescriptor, type StandardsView } from "../contracts/capability.js";
 import {
   type ProjectConfiguration,
   type AnalyticsSettings,
@@ -231,6 +231,7 @@ function enrichApplicationManifest(
   persistence: boolean,
   foundation: boolean,
   includeGlobPatch: boolean,
+  standardsView: StandardsView,
 ): ValidationResult<readonly GeneratedFile[]> {
   const manifestIndex = files.findIndex(
     ({ path }) => path === "apps/web/package.json",
@@ -275,6 +276,7 @@ function enrichApplicationManifest(
       ...manifest.scripts,
       ...applicationEnvironmentScripts,
       ...applicationEnvironmentVerificationScripts,
+      ...(standardsView === "released" && foundation ? { typecheck: standardsTypecheck(standardsView, foundation) } : {}),
       ...(foundation
         ? { "test:integration:cloudflare": "vitest run --config vitest.cloudflare.config.ts" }
         : {}),
@@ -367,9 +369,12 @@ function createPackageSurface(
   );
 }
 
-function createBuilderSurfaces(includeGlobPatch: boolean): readonly ManagedSurfaceDescriptor[] {
+function createBuilderSurfaces(includeGlobPatch: boolean, includeApplicationBoundaryScript: boolean): readonly ManagedSurfaceDescriptor[] {
   return [
     ...(includeGlobPatch ? [createFileSurface(globModuleEntriesPatch.identifier, globModuleEntriesPatch.path, "managed")] : []),
+    ...(includeApplicationBoundaryScript
+      ? [createFileSurface(applicationBoundaryLauncher.identifier, applicationBoundaryLauncher.path, "managed")]
+      : []),
     createFileSurface("builder-literal-lint-roots-patch", "patches/next-eslint-plugin-next.patch", "managed"),
     ...[
       createFileSurface("builder-application-environment-guide", "docs/environments.md", "application-owned"),
@@ -469,10 +474,11 @@ function createBuilderSurfaces(includeGlobPatch: boolean): readonly ManagedSurfa
 function createDesiredSurfaces(
   resolved: ResolvedCapabilities,
   includeGlobPatch: boolean,
+  includeApplicationBoundaryScript: boolean,
 ): readonly ManagedSurfaceDescriptor[] {
   return [
     ...resolved.capabilities.flatMap(({ managedSurfaces }) => managedSurfaces),
-    ...createBuilderSurfaces(includeGlobPatch),
+    ...createBuilderSurfaces(includeGlobPatch, includeApplicationBoundaryScript),
   ].sort((left, right) => compareText(left.identifier, right.identifier));
 }
 
@@ -545,6 +551,7 @@ export async function renderProjectTemplates(
   retainDuplicateLocalizedNavigation?: true,
   retainObservabilityTransport?: true,
   retainResendTransport?: true,
+  releasedStandards = false,
 ): Promise<ValidationResult<GeneratedFile[]>> {
   const selected = project.selectedCapabilities;
   const analytics = project.capabilitySettings.analytics;
@@ -574,6 +581,7 @@ export async function renderProjectTemplates(
     retainDuplicateLocalizedNavigation,
     retainObservabilityTransport,
     retainResendTransport,
+    releasedStandards,
   );
   if (!templateCatalogResult.ok) {
     return templateCatalogResult;
@@ -680,7 +688,12 @@ export async function renderSkeleton(
   request: GenerationRequest,
   context?: SkeletonRenderingContext,
 ): Promise<ValidationResult<RenderedSkeleton>> {
-  context ??= createGenerationRenderingContext(request.applicationPersistence === true, request.transactionalEmailResend === true, request.backgroundJobDelivery === true);
+  if (context === undefined) {
+    context = createGenerationRenderingContext(request.applicationPersistence === true, request.transactionalEmailResend === true, request.backgroundJobDelivery === true);
+    if (request.packageVersions.standards === standardsVersions.legacy.packageVersion) {
+      context = withStandardsView(context, "legacy");
+    }
+  }
   if (!isApplicationEnvironmentRenderingContext(context)) return generatedIssue("APPLICATION_ENVIRONMENT_CONTEXT_INVALID", ["context"], "unsupported-context");
   if (Object.hasOwn(request, "contactFormWeb3Forms") && request.contactFormWeb3Forms !== true) {
     return generatedIssue("PROJECT_GENERATION_REQUEST_INVALID", ["request", "contactFormWeb3Forms"], "invalid-selection");
@@ -696,6 +709,8 @@ export async function renderSkeleton(
     observability: request.packageVersions.observability,
   };
   const renderingContext = context;
+  const standardsView = standardsViewForVersion(request.applicationPersistence === true, renderingContext.catalogSnapshot.standards);
+  if (standardsView === undefined) return generatedIssue("APPLICATION_ENVIRONMENT_CONTEXT_INVALID", ["context"], "unsupported-context");
   const retainedFoundation = context.retainAppFoundation === true;
   const catalogResult = createCapabilityCatalogSnapshot(packageVersions, renderingContext.catalogSnapshot);
   if (!catalogResult.ok) {
@@ -744,7 +759,7 @@ export async function renderSkeleton(
     renderingContext.catalogSnapshot.backgroundJobDelivery === backgroundJobDeliveryVersions.current,
     renderingContext.retainSections, renderingContext.retainPublicContentRouting, renderingContext.retainPersistenceTarget,
     renderingContext.retainDependencyPolicy, renderingContext.retainHealthDelivery, renderingContext.retainDuplicateLocalizedNavigation,
-    renderingContext.retainObservabilityTransport, renderingContext.retainResendTransport);
+    renderingContext.retainObservabilityTransport, renderingContext.retainResendTransport, standardsView === "released");
   if (!templates.ok) return templates;
   const files = templates.value;
   {
@@ -763,13 +778,15 @@ export async function renderSkeleton(
     );
   }
   const includeGlobPatch = renderingContext.retainDependencyPolicy !== true;
+  const foundation = resolutionResult.value.capabilities.some(({ identifier }) => identifier === "app-foundation");
   const manifestResult = enrichApplicationManifest(
     files,
     packageVersions,
     projectResult.value.originProfile,
     request.applicationPersistence === true,
-    resolutionResult.value.capabilities.some(({ identifier }) => identifier === "app-foundation"),
+    foundation,
     includeGlobPatch,
+    standardsView,
   );
   if (!manifestResult.ok) {
     return manifestResult;
@@ -778,7 +795,7 @@ export async function renderSkeleton(
   const sortedFiles = [...manifestResult.value].sort((left, right) =>
     compareText(left.path, right.path),
   );
-  const surfaces = createDesiredSurfaces(resolutionResult.value, includeGlobPatch);
+  const surfaces = createDesiredSurfaces(resolutionResult.value, includeGlobPatch, standardsView === "released" && foundation);
   const materialization = materializeInstalledSurfaces({
     files: new Map(sortedFiles.map(({ path, content }) => [path, content])),
     surfaces,

@@ -10,7 +10,7 @@ import { selectGeneratedJobs } from "../../../scripts/select-generated-jobs.mjs"
 import { generatedJobGroups } from "./helpers/generated-jobs-cases.mjs";
 import { renderSkeleton } from "../dist/generation/render-skeleton.js";
 import { resolveRecipeLockfileVersion } from "../dist/generation/recipe-lockfiles.js";
-import { createGenerationRenderingContext, verifiedCapabilityPackageVersions } from "../dist/catalog/verified-package-versions.js";
+import { createGenerationRenderingContext, packageVersionsFor, verifiedCapabilityPackageVersions } from "../dist/catalog/verified-package-versions.js";
 
 
 import { createCapabilityCatalogSnapshot } from "../dist/catalog/capability-catalog.js";
@@ -63,11 +63,11 @@ test("application environment catalog admits exactly the retained, public-build,
     const context = createApplicationEnvironmentRenderingContext(persistence, false, jobs, undefined, retained);
     const jobsVersion = jobs ? (retained === false ? "0.4.0" : "0.3.0") : undefined;
     assert.equal(isApplicationEnvironmentRenderingContext(context), true);
-    assert.equal(context.catalogSnapshot.standards, standards);
+    assert.equal(context.catalogSnapshot.standards, retained === false ? (persistence ? "0.12.0" : "0.11.0") : standards);
     assert.equal(context.catalogSnapshot.deploymentCloudflare, deployment);
     assert.equal(context.catalogSnapshot.siteRouting, "0.5.0");
     assert.equal(context.catalogSnapshot.backgroundJobDelivery, jobsVersion);
-    const result = createCapabilityCatalogSnapshot(verifiedCapabilityPackageVersions, context.catalogSnapshot);
+    const result = createCapabilityCatalogSnapshot(packageVersionsFor(context.catalogSnapshot), context.catalogSnapshot);
     assert.equal(result.ok, true, JSON.stringify(result));
     const descriptor = result.value.find(({ identifier }) => identifier === "background-job-delivery");
     assert.equal(descriptor?.version, jobsVersion);

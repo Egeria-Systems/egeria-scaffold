@@ -1,4 +1,4 @@
-import { multilingualCapabilityVersion } from "../contracts/capability.js";
+import { multilingualCapabilityVersion, standardsViewForVersion } from "../contracts/capability.js";
 import { createHash } from "node:crypto";
 
 import {
@@ -7,7 +7,7 @@ import {
   isApplicationEnvironmentRenderingContext,
   readVerifiedProjectSnapshot,
   renderingContextForApproval,
-  verifiedCapabilityPackageVersions,
+  packageVersionsFor,
 } from "../catalog/verified-package-versions.js";
 import { createCapabilityCatalogSnapshot } from "../catalog/capability-catalog.js";
 import { fingerprintFileContent, fingerprintJsonValue } from "../ownership/fingerprint.js";
@@ -567,7 +567,7 @@ async function planCapabilityAdditionUnchecked(input: Readonly<{
   const state = inspection.inference.state.value;
   if (capabilityValue === "application-persistence" && (
     project.originProfile !== "app" || (project.recipeVersion !== "0.3.0") ||
-    snapshot.value.renderingContext.catalogSnapshot.standards !== ("0.9.0")
+    standardsViewForVersion(false, snapshot.value.renderingContext.catalogSnapshot.standards) === undefined
   )) return planningFailure("CAPABILITY_ADDITION_UNSUPPORTED");
 
   const capabilityInstalled =
@@ -586,14 +586,15 @@ async function planCapabilityAdditionUnchecked(input: Readonly<{
     retainAppFoundation: project.selectedCapabilities.includes("app-foundation"),
     preserveInstalledAnalyticsConsent: true,
   });
-  const targetCatalog = createCapabilityCatalogSnapshot(verifiedCapabilityPackageVersions, environmentTargetContext.catalogSnapshot);
+  const packageVersions = packageVersionsFor(environmentContext.catalogSnapshot);
+  const targetCatalog = createCapabilityCatalogSnapshot(packageVersions, environmentTargetContext.catalogSnapshot);
   if (!targetCatalog.ok) return planningFailure("PROJECT_INSPECTION_INVALID");
   const commonRenderRequest = {
     profile: project.originProfile,
     projectName: project.project.name,
     displayName: project.project.displayName,
     ...(project.selectedCapabilities.includes("multilingual") ? { multilingual: true as const } : {}),
-    packageVersions: verifiedCapabilityPackageVersions,
+    packageVersions,
   };
   const environmentProject = project;
   const environmentRenderRequest = {

@@ -514,7 +514,7 @@ export function createD1DatabaseControl(authority, token, request = fetch) {
 
 
 const capabilities = [
-  ["standards", "0.10.0"], ["deployment-cloudflare", "0.14.0"], ["content-files", "0.4.0"],
+  ["standards", "0.12.0"], ["deployment-cloudflare", "0.14.0"], ["content-files", "0.4.0"],
   ["section-composition", "0.3.0"], ["observability", "0.4.0"],
   ["app-foundation", "0.3.0"], ["site-routing", "0.5.0"], ["application-persistence", "0.2.0"],
 ];

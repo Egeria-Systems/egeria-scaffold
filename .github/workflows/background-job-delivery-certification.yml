@@ -92,7 +92,7 @@ jobs:
           const project = parseProjectYaml(read(".egeria/project.yaml"));
           const state = parseStateJson(read(".egeria/state.json"));
           const expectedCapabilities = {
-            standards: "0.9.0",
+            standards: "0.11.0",
             "deployment-cloudflare": "0.17.0",
             "content-files": "0.4.0",
             "section-composition": "0.3.0",

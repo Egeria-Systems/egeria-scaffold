@@ -5,11 +5,10 @@ import { createCapabilityCatalogSnapshot } from "../catalog/capability-catalog.j
 import {
   createApplicationEnvironmentRenderingContext,
   createCapabilityChangeRenderingContext,
-  createGenerationRenderingContext,
   isApplicationEnvironmentRenderingContext,
   readVerifiedProjectSnapshot,
   renderingContextForApproval,
-  verifiedCapabilityPackageVersions,
+  packageVersionsFor,
 } from "../catalog/verified-package-versions.js";
 import type {
   CapabilityDescriptor,
@@ -903,7 +902,12 @@ export async function planCapabilityRemoval(input: Readonly<{
   const environmentContext = snapshot.value.renderingContext;
   let inspectionCatalog = snapshot.value.catalog;
   if (((capabilityValue === "application-persistence" || capabilityValue === "transactional-email-resend")) && !inspectionCatalog.some(({ identifier }) => identifier === capabilityValue)) {
-    const persistenceCatalog = createCapabilityCatalogSnapshot(verifiedCapabilityPackageVersions, capabilityValue === "application-persistence" ? createApplicationEnvironmentRenderingContext(true).catalogSnapshot : createGenerationRenderingContext(false, true, false).catalogSnapshot);
+    const removedContext = createCapabilityChangeRenderingContext(environmentContext, {
+      applicationPersistence: capabilityValue === "application-persistence",
+      retainAppFoundation: capabilityValue === "transactional-email-resend",
+      preserveInstalledAnalyticsConsent: true,
+    });
+    const persistenceCatalog = createCapabilityCatalogSnapshot(packageVersionsFor(removedContext.catalogSnapshot), removedContext.catalogSnapshot);
     const removedDescriptor = persistenceCatalog.ok
       ? persistenceCatalog.value.find(({ identifier }) => identifier === capabilityValue) : undefined;
     if (removedDescriptor === undefined) return planningFailure("PROJECT_INSPECTION_INVALID");
@@ -969,7 +973,7 @@ export async function planCapabilityRemoval(input: Readonly<{
     profile: project.originProfile,
     projectName: project.project.name,
     displayName: project.project.displayName,
-    packageVersions: verifiedCapabilityPackageVersions,
+    packageVersions: packageVersionsFor(environmentContext.catalogSnapshot),
   };
   const environmentAnalyticsSettings = project.capabilitySettings.analytics;
   const environmentBookingSettings = project.capabilitySettings["booking-calendly"];

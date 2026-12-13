@@ -5,7 +5,7 @@ import {
   createCapabilityChangeRenderingContext,
   readVerifiedProjectSnapshot,
   isApplicationEnvironmentRenderingContext,
-  verifiedCapabilityPackageVersions,
+  packageVersionsFor,
 } from "../catalog/verified-package-versions.js";
 import type { ManagedSurfaceDescriptor } from "../contracts/capability.js";
 import {
@@ -696,7 +696,7 @@ export async function applyCapabilityRemoval(input: Readonly<{
     profile: controls.project.value.originProfile,
     projectName: controls.project.value.project.name,
     displayName: controls.project.value.project.displayName,
-    packageVersions: verifiedCapabilityPackageVersions,
+    packageVersions: packageVersionsFor(environmentContext.catalogSnapshot),
   };
   const retainsPersistence = input.capability !== "application-persistence" && controls.project.value.selectedCapabilities.includes("application-persistence");
   const environmentAnalyticsSettings = controls.project.value.capabilitySettings.analytics;

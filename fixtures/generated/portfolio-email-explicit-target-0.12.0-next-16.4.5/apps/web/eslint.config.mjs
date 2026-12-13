@@ -1,4 +1,4 @@
-import { cloudflareIsolation } from "@egeria-systems/standards/eslint/cloudflare-isolation";
+import { generatedAppProviderBoundaryConfigs } from "@egeria-systems/standards/eslint/cloudflare-isolation";
 import { defineConfig, globalIgnores } from "eslint/config";
 import nextCoreWebVitals from "eslint-config-next/core-web-vitals";
 import nextTypeScript from "eslint-config-next/typescript";
@@ -6,7 +6,7 @@ import nextTypeScript from "eslint-config-next/typescript";
 export default defineConfig([
   ...nextCoreWebVitals,
   ...nextTypeScript,
-  cloudflareIsolation,
+  ...generatedAppProviderBoundaryConfigs,
   globalIgnores([
     ".next/**",
     ".open-next/**",

@@ -8,6 +8,7 @@ import {
   deploymentViewForVersion,
   fingerprintTargetSchema,
   multilingualCapabilityVersion,
+  standardsViewForVersion,
   surfaceOwnerSchema,
   surfaceOwnershipModeSchema,
 } from "./capability.js";
@@ -320,9 +321,11 @@ export const installedStateSchema = z
   const email = state.installedCapabilities.some(({ identifier }) => identifier === "transactional-email-resend");
   const jobs = state.installedCapabilities.some(({ identifier }) => identifier === "background-job-delivery");
   const deploymentVersion = state.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare")?.version;
+  const standardsVersion = state.installedCapabilities.find(({ identifier }) => identifier === "standards")?.version;
+  const standardsView = standardsViewForVersion(persistence, standardsVersion);
   const deploymentView = deploymentViewForVersion(persistence, jobs, deploymentVersion);
   const versions: Readonly<Record<string, string>> = {
-    standards: persistence ? "0.10.0" : "0.9.0",
+    standards: standardsVersion ?? "",
     "content-files": "0.4.0",
     "section-composition": "0.3.0",
     "deployment-cloudflare": deploymentVersion ?? "",
@@ -337,7 +340,8 @@ export const installedStateSchema = z
     ...(state.installedCapabilities.some(({ identifier }) => identifier === "analytics") ? { analytics: "0.2.0" } : {}),
     ...(state.installedCapabilities.some(({ identifier }) => identifier === "contact-form-web3forms") ? { "contact-form-web3forms": "0.2.0" } : {}),
   };
-  if (deploymentView === undefined || ((email || jobs) && !foundation) || state.origin.recipeVersion !== applicationEnvironmentRecipeVersions[state.origin.profile] ||
+  if (deploymentView === undefined || standardsView === undefined || (standardsView === "released" && deploymentView !== false) ||
+    ((email || jobs) && !foundation) || state.origin.recipeVersion !== applicationEnvironmentRecipeVersions[state.origin.profile] ||
     state.installedCapabilities.length !== Object.keys(versions).length ||
     state.installedCapabilities.some(({ identifier, version }) => versions[identifier] !== version)) {
     context.addIssue({ code: "custom", message: "application environment installed tuple must match recipe", path: ["installedCapabilities"] });

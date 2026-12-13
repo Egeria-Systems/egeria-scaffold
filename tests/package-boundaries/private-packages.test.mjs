@@ -533,6 +533,8 @@ process.exitCode = await runCli(process.argv.slice(2), {
       "common/application-environments/public-build/apps/web/app/layout.tsx",
       "common/application-environments/public-build/apps/web/next.config.ts.template",
       "common/application-environments/public-build/apps/web/scripts/check-application-environment.mjs",
+      "common/application-environments/released-standards/apps/web/eslint.config.mjs",
+      "common/application-environments/released-standards/apps/web/scripts/check-application-boundaries.mjs",
       "common/application-environments/retained-sections/apps/web/AGENTS.md.template",
       "common/application-environments/retained-sections/apps/web/src/content/content-schema.ts",
       "common/application-environments/retained-sections/apps/web/src/sections/section-registry.tsx",

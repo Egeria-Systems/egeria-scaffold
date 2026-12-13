@@ -18,7 +18,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import test from "node:test";
 import { assertInstalledConsent, consentWitnesses, readConsentView, withPriorConsentSession } from "./helpers/analytics-consent-view.mjs";
-import { createGenerationRenderingContext } from "../dist/catalog/verified-package-versions.js";
+import { createGenerationRenderingContext, packageVersionsFor } from "../dist/catalog/verified-package-versions.js";
+import { createRecipeLockfileUrl, resolveRenderedRecipeLockfileVersion } from "../dist/generation/recipe-lockfiles.js";
 const currentTransitionCohorts = [
   { label: "Current", generation: "current", portfolio: "0.12.0", site: "0.13.0", app: "0.3.0" },
 ];
@@ -310,16 +311,14 @@ async function appTransitionSource(profile, subset = 0, generation = "current", 
   const rendered = await core.renderSkeleton({
     profile,
     ...appTransitionVisualProject,
-    packageVersions: core.verifiedCapabilityPackageVersions,
+    packageVersions: packageVersionsFor(renderingContext.catalogSnapshot),
     ...(subset & 1 ? { bookingCalendly: appTransitionVisualBookingSettings } : {}),
     ...(subset & 2 ? { multilingual: true } : {}),
     ...(subset & 4 ? { analytics: appTransitionVisualAnalyticsSettings } : {}),
   }, renderingContext);
   assert.equal(rendered.ok, true, JSON.stringify(rendered));
   const files = new Map(rendered.value.files.map(({ path, content }) => [path, bytes(content)]));
-  const recipe = currentTransitionCohorts.find(cohort => cohort.generation === generation)[profile];
-  files.set("pnpm-lock.yaml", bytes(await readFile(resolve(packageRoot,
-    `lockfiles/web-recipe-${profile}-${recipe}-next-16.4.5/pnpm-lock.yaml`))));
+  files.set("pnpm-lock.yaml", bytes(await readFile(createRecipeLockfileUrl(resolveRenderedRecipeLockfileVersion(rendered.value)))));
   files.set(".egeria/project.yaml", bytes(core.serializeProjectYaml(rendered.value.project)));
   files.set(".egeria/migrations.jsonl", bytes(""));
   const surfaces = core.materializeInstalledSurfaces({
@@ -626,6 +625,8 @@ test("an archived site needs a new approval for fresh health and retains the ins
     assert.equal(execution.result.ok, true, JSON.stringify(execution.result));
     const manifest = JSON.parse(decode(repository.files.get("apps/web/package.json")));
     assert.equal(manifest.devDependencies.vitest, "5.0.3");
+    assert.equal(manifest.devDependencies["@egeria-systems/standards"], "0.1.0");
+    assert.equal(manifest.scripts.typecheck, "next typegen && tsc --noEmit");
     assert.equal(manifest.dependencies.next, "16.4.5");
     const state = core.parseStateJson(decode(repository.files.get(".egeria/state.json")));
     assert.equal(state.ok, true);
@@ -671,11 +672,42 @@ test("archived site approval refuses changed state bytes and a fresh dependency 
     assert.deepEqual(repository.writes, []);
     assertUnchanged(repository, snapshotFiles(source));
     if (source === fresh) {
-      assert.equal(core.fingerprintFileContent(source.get("pnpm-lock.yaml")), "sha256:233140ca560824db1ed90cc512f9d2f46d461141f919719c2456e214767c50dd");
+      assert.equal(core.fingerprintFileContent(source.get("pnpm-lock.yaml")), "sha256:c4963934406dafcc0524b61e7af415b3f21ffddf4884a21df72006b8a5e4f053");
       const applied = await invokeApply(repository, { toProfile: "app", approvedPlanFingerprint: replanned.planFingerprint });
       assert.equal(applied.result.ok, true, JSON.stringify(applied.result));
-      assert.equal(core.fingerprintFileContent(repository.files.get("pnpm-lock.yaml")), "sha256:dcfc7c3371e3ece8a27a92379d1ffa2016348936b305f9203c247a4f3b39936c");
+      assert.equal(core.fingerprintFileContent(repository.files.get("pnpm-lock.yaml")), "sha256:158665a26fa72aeddbabf694f7bd7ab3d996f1af088383850e13ba178485ebb1");
     }
+  }
+});
+
+test("site transition projects the owned typecheck and preserves application-owned manifest members", async () => {
+  const fresh = await loadEntries(resolve(packageRoot, "../../fixtures/generated/site-0.13.0-next-16.4.5"));
+  const legacy = await readArchivedGeneratedFixture("site");
+  for (const [source, packageVersion, expectedTypecheck] of [
+    [legacy, "0.1.0", "next typegen && tsc --noEmit"],
+    [fresh, "0.3.0", "next typegen && tsc --noEmit && node scripts/check-application-boundaries.mjs"],
+  ]) {
+    const repository = createRepository(source);
+    const manifestPath = "apps/web/package.json";
+    const manifest = JSON.parse(decode(repository.files.get(manifestPath)));
+    manifest.description = "Application-owned site metadata";
+    manifest.scripts.custom = "node custom-script.mjs";
+    repository.files.set(manifestPath, bytes(JSON.stringify(manifest) + "\n"));
+    const planned = await approvedAppPlan(repository.reader);
+    const execution = await invokeApply(repository, { toProfile: "app", approvedPlanFingerprint: planned.planFingerprint });
+    assert.equal(execution.result.ok, true, JSON.stringify(execution.result));
+    const result = JSON.parse(decode(repository.files.get(manifestPath)));
+    assert.equal(result.devDependencies["@egeria-systems/standards"], packageVersion);
+    assert.equal(result.scripts.typecheck, expectedTypecheck);
+    assert.equal(result.description, manifest.description);
+    assert.equal(result.scripts.custom, manifest.scripts.custom);
+    assert.deepEqual(repository.writes.slice(-2).map(batch => batch.map(({ path }) => path)), [
+      [".egeria/migrations.jsonl"], [".egeria/state.json"],
+    ]);
+    const snapshot = await core.readVerifiedProjectSnapshot(repository.reader);
+    assert.equal(snapshot.ok, true, JSON.stringify(snapshot));
+    const inference = await core.inferRepository({ reader: snapshot.value.reader, catalog: snapshot.value.catalog });
+    assert.ok(inference.capabilities.every(({ category }) => category === "confirmed"));
   }
 });
 
@@ -865,7 +897,7 @@ for (const profile of ["portfolio", "site"]) {
       assert.equal(manifest.dependencies.effect, "4.0.0-rc.112");
       assert.equal(manifest.dependencies.next, "16.4.5");
       assert.equal(manifest.scripts["test:integration:cloudflare"], "vitest run --config vitest.cloudflare.config.ts");
-      assert.deepEqual(repository.files.get("pnpm-lock.yaml"), bytes(await readFile(resolve(packageRoot, "lockfiles/web-recipe-app-0.3.0-next-16.4.5/pnpm-lock.yaml"))));
+      assert.deepEqual(repository.files.get("pnpm-lock.yaml"), bytes(await readFile(resolve(packageRoot, "lockfiles/web-recipe-app-0.3.0-next-16.4.5/pnpm-lock.standards-0.3.0.yaml"))));
       const state = core.parseStateJson(decode(repository.files.get(".egeria/state.json")));
       const migrations = core.parseMigrationLog(decode(repository.files.get(".egeria/migrations.jsonl")));
       assert.equal(state.ok, true, JSON.stringify(state));
@@ -916,11 +948,11 @@ for (const cohort of currentTransitionCohorts) test(`${cohort.label} incoming ap
       const state = core.parseStateJson(decode(repository.files.get(".egeria/state.json")));
       assert.equal(state.ok, true);
       assert.deepEqual(state.value.origin, { profile: "app", recipeVersion: cohort.app });
-      assert.equal(state.value.installedCapabilities.find(({ identifier }) => identifier === "standards").version, "0.9.0");
+      assert.equal(state.value.installedCapabilities.find(({ identifier }) => identifier === "standards").version, "0.11.0");
       assert.deepEqual(state.value.lastSuccessfulVerification.checks, core.appProfileTransitionPersistedVerificationChecks);
       assert.equal(JSON.parse(decode(repository.files.get("apps/web/package.json"))).devDependencies.vitest, "5.0.3");
       assert.equal(JSON.parse(decode(repository.files.get("apps/web/package.json"))).dependencies.next, "16.4.5");
-      assert.deepEqual(repository.files.get("pnpm-lock.yaml"), bytes(await readFile(resolve(packageRoot, `lockfiles/web-recipe-app-${cohort.app}-next-16.4.5/pnpm-lock.yaml`))));
+      assert.deepEqual(repository.files.get("pnpm-lock.yaml"), bytes(await readFile(resolve(packageRoot, `lockfiles/web-recipe-app-${cohort.app}-next-16.4.5/pnpm-lock.standards-0.3.0.yaml`))));
       for (const { path, kind } of plan.dispositions) if (kind === "preserve-file") assert.deepEqual(repository.files.get(path), source.get(path), path);
       assertExactChangedPaths(repository.files, snapshotFiles(source), execution.result.value.changedPaths);
     }
@@ -949,7 +981,7 @@ test("site-to-app preserves its installed deployment, consent bytes and Next gra
       const next = JSON.parse(decode(repository.files.get("apps/web/package.json"))).dependencies.next;
       assert.equal(next, "16.4.5");
       assert.deepEqual(repository.files.get("pnpm-lock.yaml"), bytes(await readFile(resolve(packageRoot,
-        "lockfiles/web-recipe-app-0.3.0-next-16.4.5/pnpm-lock.yaml"))));
+        `lockfiles/web-recipe-app-0.3.0-next-16.4.5/${retainDeployment ? "pnpm-lock.yaml" : "pnpm-lock.standards-0.3.0.yaml"}`))));
       const state = JSON.parse(decode(repository.files.get(".egeria/state.json")));
       for (const surfacePath of ["apps/web/next.config.ts", "apps/web/scripts/check-application-environment.mjs", "apps/web/src/configuration/public-build.ts", "apps/web/src/configuration/document-metadata.ts"]) {
         assert.deepEqual(repository.files.get(surfacePath), source.get(surfacePath), surfacePath);

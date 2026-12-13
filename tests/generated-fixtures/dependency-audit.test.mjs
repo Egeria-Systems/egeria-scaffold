@@ -10,6 +10,7 @@ import { generatedFixtureContracts } from "../../scripts/verify-generated-skelet
 import { createApplicationEnvironmentRenderingContext, renderSkeleton } from "../../packages/builder-core/dist/index.js";
 import { createRecipeLockfileUrl, resolveRenderedRecipeLockfileVersion } from "../../packages/builder-core/dist/generation/recipe-lockfiles.js";
 import { previousDependencyPolicy } from "../../packages/builder-core/dist/generation/recipe-lockfile-versions.js";
+import { packageVersionsFor, withStandardsView } from "../../packages/builder-core/dist/catalog/verified-package-versions.js";
 import { readArchivedGeneratedFixture, requestForFixture } from "../helpers/installed-fixture-ancestor.mjs";
 
 const instant = Date.parse("2026-11-18T16:00:00Z");
@@ -157,6 +158,7 @@ test("known graph counts still reject an otherwise valid audit", async t => {
 test("current and retained generated graphs bind their counts and reject blocking advisories", async t => {
   const previousSuffix = "-minimatch-11.0.8-ws-8.23.0-terser-5.51.3";
   const currentSuffix = "-cross-spawn-7.1.1";
+  const releasedSuffix = "-standards-0.3.0";
   const ids = new Set();
   for (const [family, dependencies, historicalDev, optionalDependencies, historicalTotal] of [
     ["portfolio", 321, 453, 180, 876], ["site", 321, 453, 180, 876], ["app", 325, 453, 188, 888],
@@ -166,8 +168,13 @@ test("current and retained generated graphs bind their counts and reject blockin
     const contract = generatedFixtureContracts.find(row => row.identifier === family);
     const committed = new URL("../../" + contract.relativeRoot + "/", import.meta.url);
     const request = requestForFixture(contract);
-    const previous = await renderSkeleton(request, {
-      ...createApplicationEnvironmentRenderingContext(request.applicationPersistence === true, request.transactionalEmailResend === true),
+    const legacyContext = withStandardsView(
+      createApplicationEnvironmentRenderingContext(request.applicationPersistence === true, request.transactionalEmailResend === true),
+      "legacy",
+    );
+    const legacyRequest = { ...request, packageVersions: packageVersionsFor(legacyContext.catalogSnapshot) };
+    const previous = await renderSkeleton(legacyRequest, {
+      ...legacyContext,
       retainDependencyPolicy: previousDependencyPolicy,
     });
     assert.equal(previous.ok, true, JSON.stringify(previous.issues));
@@ -175,15 +182,17 @@ test("current and retained generated graphs bind their counts and reject blockin
     assert.ok(previousWorkspace);
     const previousLockfile = resolveRenderedRecipeLockfileVersion(previous.value);
     assert.ok(previousLockfile?.endsWith(previousDependencyPolicy));
-    const [previousLock, currentLock, currentWorkspace] = await Promise.all([
+    const [previousLock, legacyLock, releasedLock, currentWorkspace] = await Promise.all([
       readFile(createRecipeLockfileUrl(previousLockfile)),
+      readFile(createRecipeLockfileUrl(previousLockfile.slice(0, -("-" + previousDependencyPolicy).length))),
       readFile(new URL("pnpm-lock.yaml", committed)),
       readFile(new URL("pnpm-workspace.yaml", committed)),
     ]);
     for (const [suffix, lock, workspace, countDelta] of [
       ["", archived.get("pnpm-lock.yaml"), archived.get("pnpm-workspace.yaml"), 0],
       [previousSuffix, previousLock, previousWorkspace, 1],
-      [currentSuffix, currentLock, currentWorkspace, 1],
+      [currentSuffix, legacyLock, currentWorkspace, 1],
+      [releasedSuffix, releasedLock, currentWorkspace, -10],
     ]) {
       const id = family + suffix;
       const { directory, input, adapters } = await fixture(t);
@@ -210,7 +219,7 @@ test("current and retained generated graphs bind their counts and reject blockin
       }
     }
   }
-  assert.equal(ids.size, 15);
+  assert.equal(ids.size, 20);
 });
 
 test("real generated inputs identify a known graph and bind both audit files", async t => {
@@ -220,7 +229,7 @@ test("real generated inputs identify a known graph and bind both audit files", a
   const names = ["pnpm-lock.yaml", "pnpm-workspace.yaml"];
   for (const name of names) await writeFile(join(directory, name), await readFile(new URL(name, committed)));
   const recognized = await inspectDependencyAuditInputs(directory);
-  assert.equal(recognized.graph?.id, "portfolio-cross-spawn-7.1.1");
+  assert.equal(recognized.graph?.id, "portfolio-standards-0.3.0");
   for (const name of names) {
     const path = join(directory, name);
     const original = await readFile(path);

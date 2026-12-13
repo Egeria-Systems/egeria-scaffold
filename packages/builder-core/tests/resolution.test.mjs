@@ -310,7 +310,7 @@ test("standards hybrid ownership declares generated unit, component, browser, an
   );
 
   assert.notEqual(standards, undefined);
-  assert.equal(standards.version, "0.9.0");
+  assert.equal(standards.version, "0.11.0");
   assert.equal(standards.deliveryMode, "hybrid");
   assert.deepEqual(standards.requiredPackages, [
     "@axe-core/playwright",
@@ -446,6 +446,7 @@ test("standards hybrid ownership declares generated unit, component, browser, an
     "package-resolution",
     "lint",
     "typecheck",
+    "application-provider-boundaries",
     "unit-tests",
     "component-tests",
     "browser-development",
@@ -2525,14 +2526,14 @@ test("capability package versions must be exact stable releases and issues do no
 
 test("the verified admission catalog pins exact public package releases", () => {
   assert.deepEqual(core.verifiedCapabilityPackageVersions, {
-    standards: "0.1.0",
+    standards: "0.3.0",
     observability: "0.3.0",
   });
   assert.equal(Object.isFrozen(core.verifiedCapabilityPackageVersions), true);
   assert.throws(() => {
     core.verifiedCapabilityPackageVersions.standards = "9.9.9";
   }, TypeError);
-  assert.equal(core.verifiedCapabilityPackageVersions.standards, "0.1.0");
+  assert.equal(core.verifiedCapabilityPackageVersions.standards, "0.3.0");
 
   const catalog = assertOk(core.createVerifiedCapabilityCatalog());
   assert.equal(catalog.length, 14);
@@ -2569,7 +2570,7 @@ test("the verified admission catalog pins exact public package releases", () => 
         path: "apps/web/package.json",
         section: "devDependencies",
         packageName: "@egeria-systems/standards",
-        version: "0.1.0",
+        version: "0.3.0",
       },
       {
         kind: "package",
@@ -2775,7 +2776,8 @@ test("current recipes resolve to deterministic dependency-first manifests", () =
   const retainedSite = assertOk(resolveRequest({ profile: "site" }, retainedCatalog));
   assert.deepEqual(core.createInstalledManifest(retainedSite), expectedRetainedManifest);
   assert.deepEqual(core.createInstalledManifest(site), expectedRetainedManifest.map(capability =>
-    capability.identifier === "deployment-cloudflare" ? { ...capability, version: "0.13.0" } : capability,
+    capability.identifier === "deployment-cloudflare" ? { ...capability, version: "0.13.0" }
+      : capability.identifier === "standards" ? { ...capability, version: "0.11.0" } : capability,
   ));
 });
 
@@ -3080,7 +3082,7 @@ const deploymentSnapshotCases = [
 test("current deployment snapshots select exact supported adapter packages", async (t) => {
   for (const { name, version, snapshot } of deploymentSnapshotCases) {
     await t.test(name, () => {
-      const result = core.createCapabilityCatalogSnapshot(core.verifiedCapabilityPackageVersions, {
+      const result = core.createCapabilityCatalogSnapshot({ ...core.verifiedCapabilityPackageVersions, standards: "0.1.0" }, {
         ...snapshot,
         deploymentCloudflare: version,
       });

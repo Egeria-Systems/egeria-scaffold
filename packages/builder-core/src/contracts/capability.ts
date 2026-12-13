@@ -178,6 +178,38 @@ export type CapabilityDescriptor = z.infer<typeof capabilityDescriptorSchema>;
 
 export const multilingualCapabilityVersion = "0.1.1";
 
+export const standardsVersions = {
+  legacy: { packageVersion: "0.1.0", ordinary: "0.9.0", persistence: "0.10.0" },
+  released: { packageVersion: "0.3.0", ordinary: "0.11.0", persistence: "0.12.0" },
+} as const;
+
+export type StandardsView = keyof typeof standardsVersions;
+export type StandardsCapabilityVersion = typeof standardsVersions[StandardsView]["ordinary" | "persistence"];
+
+export function standardsVersionFor(view: StandardsView, persistence: boolean): StandardsCapabilityVersion {
+  return standardsVersions[view][persistence ? "persistence" : "ordinary"];
+}
+
+export function standardsViewForVersion(persistence: boolean, version: unknown): StandardsView | undefined {
+  if (version === standardsVersionFor("released", persistence)) return "released";
+  if (version === standardsVersionFor("legacy", persistence)) return "legacy";
+  return undefined;
+}
+
+export const standardTypecheck = "next typegen && tsc --noEmit";
+const applicationBoundaryScript = "scripts/check-application-boundaries.mjs";
+export const applicationBoundaryLauncher = {
+  identifier: "builder-application-boundary-check",
+  path: `apps/web/${applicationBoundaryScript}`,
+  fingerprint: "sha256:9a7d70e26f818ba82f57e1442f463fd675684da7c94d9461d89161e9e55b8a97",
+} as const;
+
+export function standardsTypecheck(view: StandardsView, foundation: boolean): string {
+  return view === "released" && foundation
+    ? `${standardTypecheck} && node ${applicationBoundaryScript}`
+    : standardTypecheck;
+}
+
 export const publicBuildManagedFiles = [
   ["deployment-public-build-configuration", "apps/web/src/configuration/public-build.ts"],
   ["deployment-document-metadata", "apps/web/src/configuration/document-metadata.ts"],

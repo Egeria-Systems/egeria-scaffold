@@ -158,14 +158,14 @@ test("local runner contracts attribute default app journeys to their exact plain
     "multilingual", "observability", "section-composition", "site-routing", "standards",
   ]);
   assert.deepEqual(result.subjects.find(({ capability }) => capability === "standards").subject, {
-    descriptorVersion: "0.9.0", behaviorContractDigest: "sha256:278d07e3e3d57cff287b3fefed0e067f6023c530401dd901b3bdb31c91e1551c",
+    descriptorVersion: "0.11.0", behaviorContractDigest: "sha256:bc5ba9d4ac5ebc1e0976226a0123248a126f23aab963476536175b0b8efb5202",
   });
   assert.deepEqual(result.freshScaffolds.map(({ identifier }) => identifier), ["app", "app-all-optional-integrations"]);
   for (const fresh of result.freshScaffolds) {
     assert.equal(fresh.recipeVersion, "0.3.0");
     assert.deepEqual(fresh.workerIntegration, { executed: [fresh.identifier], skipped: [] });
     assert.deepEqual(fresh.appBuildEvidence, [buildEvidence(fresh.identifier)]);
-    assert.equal(fresh.installedCapabilities[0].version, "0.9.0");
+    assert.equal(fresh.installedCapabilities[0].version, "0.11.0");
   }
   assert.deepEqual(adapters.calls, ["create", "infer", "doctor", "diff", "verify", "create", "infer", "doctor", "diff", "verify"]);
   assert.doesNotMatch(JSON.stringify(result), /certified|accepted|calendly\.com|clarity123|0123456789abcdef0123456789abcdef/);

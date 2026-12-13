@@ -298,7 +298,11 @@ function mergeManifest(source: Uint8Array, target: Uint8Array, current: Uint8Arr
   const desired = record(JSON.parse(text(target)));
   const actual = record(JSON.parse(text(current)));
   validators.parseYaml(text(current));
-  const pointers = ["/dependencies/effect", "/scripts/test:integration:cloudflare", ...(profile === "portfolio" ? ["/dependencies/next", "/devDependencies/eslint-config-next"] : [])];
+  const pointers = [
+    "/dependencies/effect", "/scripts/test:integration:cloudflare",
+    ...(record(before.scripts).typecheck === record(desired.scripts).typecheck ? [] : ["/scripts/typecheck"]),
+    ...(profile === "portfolio" ? ["/dependencies/next", "/devDependencies/eslint-config-next"] : []),
+  ];
   const merged = { ...actual };
   for (const pointer of pointers) {
     const [, section, member] = pointer.split("/");

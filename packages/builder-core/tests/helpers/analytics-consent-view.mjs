@@ -88,7 +88,9 @@ async function priorConsentFixture(testContext, identifier) {
   testContext.after(() => rm(root, { recursive: true, force: true }));
   await cp(original, root, { recursive: true });
   const currentPatch = "patches/glob-unbundled-entries.patch";
+  const boundaryRunner = "apps/web/scripts/check-application-boundaries.mjs";
   await rm(join(root, currentPatch));
+  if (identifier === "app-all-optional-integrations") await rm(join(root, boundaryRunner));
   const dirents = await readdir(root, { recursive: true, withFileTypes: true });
   const paths = dirents.filter(entry => entry.isFile()).map(entry => relative(root, join(entry.parentPath, entry.name)).split(sep).join("/")).sort();
   const files = new Map(await Promise.all(paths.map(async path => [path, await readFile(join(root, path))])));
@@ -97,7 +99,10 @@ async function priorConsentFixture(testContext, identifier) {
   const restored = await withPriorObservabilityTransport(priorNavigation);
   const archived = await readArchivedGeneratedFixture(identifier);
   const state = JSON.parse(Buffer.from(restored.get(statePath)).toString());
-  state.managedSurfaces = state.managedSurfaces.filter(surface => surface.path !== currentPatch);
+  const archivedState = JSON.parse(Buffer.from(archived.get(statePath)).toString());
+  const standards = state.installedCapabilities.find(({ identifier }) => identifier === "standards");
+  standards.version = archivedState.installedCapabilities.find(({ identifier }) => identifier === "standards").version;
+  state.managedSurfaces = state.managedSurfaces.filter(surface => surface.path !== currentPatch && surface.path !== boundaryRunner);
   const dependencyPaths = ["pnpm-workspace.yaml", "pnpm-lock.yaml"];
   for (const path of dependencyPaths) {
     const content = archived.get(path);
@@ -112,7 +117,15 @@ async function priorConsentFixture(testContext, identifier) {
     "apps/web/tests/integration/health-worker.test.ts",
     "apps/web/tests/unit/health-route.test.ts",
   ] : [];
-  const archivedState = JSON.parse(Buffer.from(archived.get(statePath)).toString());
+  const standardsPaths = ["apps/web/package.json", "apps/web/eslint.config.mjs"];
+  for (const path of standardsPaths) restored.set(path, archived.get(path));
+  for (const identifier of ["standards-package", "standards-eslint-configuration", "builder-web-typecheck-script"]) {
+    const current = state.managedSurfaces.findIndex(surface => surface.identifier === identifier);
+    assert.ok(current >= 0);
+    const previous = archivedState.managedSurfaces.find(surface => surface.identifier === identifier);
+    assert.ok(previous);
+    state.managedSurfaces[current] = previous;
+  }
   for (const path of healthPaths) {
     const content = archived.get(path);
     const surface = archivedState.managedSurfaces.find(entry => entry.path === path);
@@ -129,7 +142,7 @@ async function priorConsentFixture(testContext, identifier) {
     "site-public-integrations": "5e18a44417ebd5a433998894e60bb4c0b6356ff8ba1630205864dc6e44b2d68e",
   };
   assert.equal(digest(JSON.stringify(inventory)), fixtureDigests[identifier]);
-  for (const path of [statePath, ...dependencyPaths, ...healthPaths, ...localizedNavigationPaths,
+  for (const path of [statePath, ...dependencyPaths, ...standardsPaths, ...healthPaths, ...localizedNavigationPaths,
     ...observabilityTransportPaths, ...consentWitnesses.map(w => w.path)]) {
     await writeFile(join(root, path), restored.get(path));
   }

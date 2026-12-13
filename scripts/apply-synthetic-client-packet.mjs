@@ -90,7 +90,7 @@ const expectedProjectCapabilities = [
   "multilingual",
 ];
 const expectedInstalledCapabilities = [
-  { identifier: "standards", version: "0.9.0" },
+  { identifier: "standards", version: "0.11.0" },
   { identifier: "content-files", version: "0.4.0" },
   { identifier: "section-composition", version: "0.3.0" },
   { identifier: "deployment-cloudflare", version: "0.13.0" },

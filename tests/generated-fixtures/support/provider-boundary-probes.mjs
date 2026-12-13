@@ -15,6 +15,8 @@ const execute = promisify(execFile);
 const standardsName = "@egeria-systems/standards";
 const lintExport = `${standardsName}/eslint/cloudflare-isolation`;
 const typeExport = `${standardsName}/typescript/application-boundaries`;
+const releasedVersion = "0.3.0";
+const releasedIntegrity = "sha512-wdurVmN8WunwqqagFKhBYWBTU2HNEy4hYCsSKXRNkxGMqrUorn75hkgRFeHKszb6uI04s92LHKBpdYFDNGdahA==";
 const packedFiles = [
   "LICENSE",
   "README.md",
@@ -30,7 +32,7 @@ const toPortablePath = path => path.split(sep).join("/");
 const sha256 = value => createHash("sha256").update(value).digest("hex");
 
 function commandRunner(env, diagnostic) {
-  return async (label, executable, arguments_, cwd, expectedExit = 0) => {
+  return async (label, executable, arguments_, cwd, expectedExit = 0, outputStream = "stdout") => {
     let exit = 0;
     let output;
     try {
@@ -50,7 +52,7 @@ function commandRunner(env, diagnostic) {
       ...(exit !== expectedExit ? { stdout, stderr } : {}),
     });
     assert.equal(exit, expectedExit, label);
-    return stdout;
+    return outputStream === "stderr" ? stderr : stdout;
   };
 }
 
@@ -105,7 +107,7 @@ function assertDependencyChanges(pristine, installed, builder, archiveSnapshot, 
     },
   });
   for (const [key, metadata] of Object.entries(before.packages)) {
-    if (key !== `${standardsName}@0.1.0`) assert.deepEqual(after.packages[key], metadata, key);
+    if (key !== withoutPeerContext(fallbackSnapshot)) assert.deepEqual(after.packages[key], metadata, key);
   }
   for (const [key, metadata] of Object.entries(before.snapshots)) {
     if (key !== fallbackSnapshot) assert.deepEqual(after.snapshots[key], metadata, key);
@@ -245,9 +247,9 @@ const resendSender = "@/src/infrastructure/resend/transactional-email-sender";
 const directSqlSource = 'import type { SQL } from "drizzle-orm";\nexport type DirectQuery = SQL;\n';
 const lintProbes = [
   ["domain alias re-export", "src/domain/boundary-import.ts", cloudflareReader,
-    `export { buildInformationReaderLayer } from "${cloudflareReader}";`, localRule, false],
+    `export { buildInformationReaderLayer } from "${cloudflareReader}";`, localRule],
   ["domain relative value import", "src/domain/boundary-import.ts", "../infrastructure/cloudflare/build-information-reader",
-    'import { buildInformationReaderLayer } from "../infrastructure/cloudflare/build-information-reader";\nexport const adapter = buildInformationReaderLayer;', localRule, externalRule],
+    'import { buildInformationReaderLayer } from "../infrastructure/cloudflare/build-information-reader";\nexport const adapter = buildInformationReaderLayer;', localRule],
   ["application relative type import", "src/application/boundary-import.ts", "../infrastructure/resend/transactional-email-sender",
     'import type { createResendTransactionalEmailSenderLayer } from "../infrastructure/resend/transactional-email-sender";\nexport type Sender = typeof createResendTransactionalEmailSenderLayer;', localRule],
   ["application star re-export", "src/application/boundary-import.ts", "../infrastructure/resend/transactional-email-sender",
@@ -259,12 +261,12 @@ const lintProbes = [
   ["presentation adapter import", "src/presentation/boundary-import.ts", "../infrastructure/observability/server-reporter",
     'export { reportCaughtServerError } from "../infrastructure/observability/server-reporter";', localRule],
   ["application literal dynamic import", "src/application/boundary-import.ts", resendSender,
-    `export const load = () => import("${resendSender}");`, localRule, false],
+    `export const load = () => import("${resendSender}");`, localRule],
   ["domain import type", "src/domain/boundary-import.ts", cloudflareReader,
     `export type Provider = typeof import("${cloudflareReader}");`, localRule],
   ["delivery composition import", "src/delivery/health-route.ts", "@/src/composition/server-health",
-    'export { serverHealthRouteDependencies } from "@/src/composition/server-health";', localRule, false, true],
-  ["protected Drizzle import", "src/application/boundary-direct-sql.ts", "drizzle-orm", directSqlSource, externalRule, false],
+    'export { serverHealthRouteDependencies } from "@/src/composition/server-health";', localRule, true],
+  ["protected Drizzle import", "src/application/boundary-direct-sql.ts", "drizzle-orm", directSqlSource, externalRule],
   ["ordinary unit Drizzle subpath", "tests/unit/boundary-import.test.ts", "drizzle-orm/sqlite-core",
     'export { sqliteTable } from "drizzle-orm/sqlite-core";', externalRule],
 ];
@@ -296,16 +298,14 @@ async function expectLint(run, diagnostic, web, label, path, expected) {
   }
 }
 
-async function probeLint(run, diagnostic, web, packed) {
-  for (const [name, path, specifier, source, ruleId, legacyRule, append] of lintProbes) {
-    if (!packed && legacyRule === undefined) continue;
-    const rule = packed ? ruleId : legacyRule;
+async function probeLint(run, diagnostic, web, subject) {
+  for (const [name, path, specifier, source, ruleId, append] of lintProbes) {
     const terminated = source.endsWith("\n") ? source : `${source}\n`;
     const content = append ? text => `${text}\n${terminated}` : terminated;
     await withSources(web, { [path]: content }, async () => {
       const actual = await readFile(join(web, path), "utf8");
-      await expectLint(run, diagnostic, web, `${packed ? "packed" : "registry"} ${name}`, path,
-        rule ? [expectedLintMessage(actual, specifier, rule)] : []);
+      await expectLint(run, diagnostic, web, `${subject} ${name}`, path,
+        [expectedLintMessage(actual, specifier, ruleId)]);
     });
   }
 }
@@ -410,10 +410,11 @@ function typeProbeSources({ path, source, support }) {
   return { [path]: source, ...support };
 }
 
-async function verifyOrdinaryTypecheck(run, diagnostic, root, web) {
+async function verifyOrdinaryTypecheck(run, diagnostic, web) {
   const sources = Object.assign({}, ...typeProbes.map(typeProbeSources), lawfulTypes);
   await withSources(web, sources, async () => {
-    await run("ordinary typecheck with all provider signatures", "pnpm", ["run", "typecheck"], root);
+    await run("generate route types for the compiler control", "pnpm", ["exec", "next", "typegen"], web);
+    await run("ordinary compiler with all provider signatures", "pnpm", ["exec", "tsc", "--noEmit"], web);
     const output = await run("ordinary TypeScript input list", "pnpm", ["exec", "tsc", "--listFilesOnly", "--pretty", "false"], web);
     const inputFiles = output.trimEnd().split(/\r?\n/u).map(path => {
       assert.ok(isAbsolute(path), path);
@@ -462,9 +463,8 @@ async function verifyPackedTypecheck(run, diagnostic, web, installedChecker) {
   });
 }
 
-export async function verifyPackedProviderBoundaries({ repositoryRoot, owner, root, contract, diagnostic }) {
-  const web = join(root, "apps/web");
-  const support = join(owner, "packed-support");
+async function prepareConsumer({ owner, root, contract, diagnostic }, supportName) {
+  const support = join(owner, supportName);
   const store = join(support, "store");
   const npmrc = join(support, ".npmrc");
   await mkdir(support, { mode: 0o700 });
@@ -487,27 +487,71 @@ export async function verifyPackedProviderBoundaries({ repositoryRoot, owner, ro
   assert.equal((await run("consumer pnpm version", "pnpm", ["--version"], root)).trim(), "11.28.1");
   await run("frozen install of the generated registry dependencies", "pnpm",
     ["install", "--frozen-lockfile", "--strict-peer-dependencies", "--store-dir", store], root);
-  const registryManifest = await realpath(join(web, "node_modules", standardsName, "package.json"));
-  assert.equal(JSON.parse(await readFile(registryManifest, "utf8")).version, "0.1.0");
-  diagnostic({ registryManifest });
-  await run("registry build lint", "pnpm", ["run", "lint"], root);
-  await probeLint(run, diagnostic, web, false);
-  await run("generated Cloudflare ambient declaration", "pnpm", ["run", "cf-typegen"], web);
-  await verifyOrdinaryTypecheck(run, diagnostic, root, web);
+  return { run, store };
+}
 
+export async function verifyReleasedProviderBoundaries({ repositoryRoot, owner, root, contract, diagnostic }) {
+  const web = join(root, "apps/web");
+  const manifestPath = join(web, "package.json");
+  const lockPath = join(root, "pnpm-lock.yaml");
+  const [manifest, lock] = await Promise.all([readFile(manifestPath, "utf8"), readFile(lockPath, "utf8")]);
+  const requireFromBuilder = createRequire(join(repositoryRoot, "packages/builder-core/package.json"));
+  const { parse } = requireFromBuilder("yaml");
+  const locked = parse(lock);
+  const entry = locked.importers["apps/web"].devDependencies[standardsName];
+  assert.equal(JSON.parse(manifest).devDependencies[standardsName], releasedVersion);
+  assert.equal(entry.specifier, releasedVersion);
+  assert.equal(withoutPeerContext(entry.version), releasedVersion);
+  assert.deepEqual(locked.packages[`${standardsName}@${releasedVersion}`].resolution, { integrity: releasedIntegrity });
+  const { run } = await prepareConsumer({ owner, root, contract, diagnostic }, "registry-support");
+  const registryManifest = await realpath(join(web, "node_modules", standardsName, "package.json"));
+  assert.equal(JSON.parse(await readFile(registryManifest, "utf8")).version, releasedVersion);
+  assert.ok(registryManifest.startsWith(join(root, "node_modules") + sep));
+  const requireFromWeb = createRequire(manifestPath);
+  const installedLint = requireFromWeb.resolve(lintExport);
+  const installedChecker = requireFromWeb.resolve(typeExport);
+  for (const entry of [installedLint, installedChecker]) assert.ok(entry.startsWith(dirname(registryManifest) + sep), entry);
+  diagnostic({ registryManifest, installedLint, installedChecker, integrity: releasedIntegrity, lockSha256: sha256(lock) });
+  await run("released generated lint", "pnpm", ["run", "lint"], root);
+  const [, lintPath, specifier, lintSource] = lintProbes[0];
+  await withSources(web, { [lintPath]: lintSource + "\n" }, async () => {
+    const log = await run("released generated lint rejects a concrete adapter import", "pnpm", ["run", "lint"], root, 1);
+    for (const evidence of [lintPath, specifier, localRule]) assert.ok(log.includes(evidence), log);
+    diagnostic({ path: lintPath, exit: 1, message: log });
+  });
+  await probeLint(run, diagnostic, web, "released");
+  await probeAdapterAllowances(run, diagnostic, web);
+  await run("generated Cloudflare ambient declaration", "pnpm", ["run", "cf-typegen"], web);
+  await verifyOrdinaryTypecheck(run, diagnostic, web);
+  await run("released generated typecheck", "pnpm", ["run", "typecheck"], root);
+  await withSources(web, lawfulTypes, () => run("released typecheck with lawful ports", "pnpm", ["run", "typecheck"], root));
+  for (const probe of typeProbes) {
+    await withSources(web, typeProbeSources(probe), async () => {
+      const log = await run(`released typecheck refusal: ${probe.name}`, "pnpm", ["run", "typecheck"], root, 1, "stderr");
+      assert.ok(log.includes(probe.path), log);
+      assert.ok(log.includes("error TS98001") && log.includes(probe.origin), log);
+      diagnostic({ path: probe.path, exit: 1, message: log });
+    });
+  }
+  const compilerControl = "src/application/boundary-compiler-control.ts";
+  await withSources(web, { [compilerControl]: 'export const invalid: number = "type error";\n' }, async () => {
+    const log = await run("released typecheck retains full compilation", "pnpm", ["run", "typecheck"], root, 2);
+    assert.ok(log.includes(compilerControl) && log.includes("error TS2322"), log);
+    diagnostic({ path: compilerControl, exit: 2, message: log });
+  });
+  assert.equal(await readFile(manifestPath, "utf8"), manifest);
+  assert.equal(await readFile(lockPath, "utf8"), lock);
+}
+
+export async function verifyPackedProviderBoundaries({ repositoryRoot, owner, root, contract, diagnostic }) {
+  const web = join(root, "apps/web");
+  const { run, store } = await prepareConsumer({ owner, root, contract, diagnostic }, "packed-support");
   const archive = await packStandards(run, repositoryRoot, owner);
   const { typePath } = await installPackedStandards(run, root, web, repositoryRoot, store, archive, diagnostic);
-  await withSources(web, {
-    "eslint.config.mjs": source => {
-      assert.equal(source.match(/\bcloudflareIsolation\b/gu)?.length, 2);
-      return source.replace("{ cloudflareIsolation }", "{ generatedAppProviderBoundaryConfigs }")
-        .replace("  cloudflareIsolation,", "  ...generatedAppProviderBoundaryConfigs,");
-    },
-  }, async () => {
-    await run("packed generated lint", "pnpm", ["run", "lint"], root);
-    await run("packed ordinary typecheck", "pnpm", ["run", "typecheck"], root);
-    await probeLint(run, diagnostic, web, true);
-    await probeAdapterAllowances(run, diagnostic, web);
-    await verifyPackedTypecheck(run, diagnostic, web, typePath);
-  });
+  await run("packed generated lint", "pnpm", ["run", "lint"], root);
+  await probeLint(run, diagnostic, web, "packed");
+  await probeAdapterAllowances(run, diagnostic, web);
+  await run("packed Cloudflare ambient declaration", "pnpm", ["run", "cf-typegen"], web);
+  await run("packed generated typecheck", "pnpm", ["run", "typecheck"], root);
+  await verifyPackedTypecheck(run, diagnostic, web, typePath);
 }

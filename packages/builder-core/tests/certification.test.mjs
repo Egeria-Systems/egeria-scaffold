@@ -21,7 +21,7 @@ const descriptorDigests = Object.freeze({
   "observability": "sha256:1da86ce88e9257fc0d33dfb0a9f379919c32b58f1337c4b4ae9699ded0770a16",
   "section-composition": "sha256:9f9830fd6fc0674d3851e42ca6b7f3a14b2182b60a994bc470399043b98b771e",
   "site-routing": "sha256:989b092f5d02af02fecde9cd06545119588bd2c6e684c4df52e85dc3ffc62ebb",
-  "standards": "sha256:109efca6d92a045a6e3fb8b70d7f25d34b80a4b3911d23d722ff3196566df188",
+  "standards": "sha256:782ac2e98fb0fd8d16a1c0dd314ea6952dcbba00ea89f4ca59fc667b84474a34",
   "transactional-email-resend": "sha256:77f32ddd9faf0886553ae2f40a9f5b19e16dd8b4cf9b8864169fbf7ebfc5a85f"
 });
 const descriptorVersions = Object.freeze({
@@ -37,7 +37,7 @@ const descriptorVersions = Object.freeze({
   "observability": "0.4.0",
   "section-composition": "0.3.0",
   "site-routing": "0.5.0",
-  "standards": "0.10.0",
+  "standards": "0.12.0",
   "transactional-email-resend": "0.2.0"
 });
 const expectedIdentifiers = Object.freeze([
@@ -87,7 +87,9 @@ function createRecord(identifier) {
         ? ["docs/superpowers/plans/capability-repairs/2026-11-18-multilingual-section-links", "gate", "2.md"].join("-")
         : identifier === "deployment-cloudflare"
           ? "docs/superpowers/plans/2026-11-20-deployment-job-build-identity-certification-handoff.md"
-          : "docs/superpowers/plans/2026-11-04-environment-generation-certification-handoff.md",
+          : identifier === "standards"
+            ? "docs/superpowers/plans/2026-12-12-released-standards-certification.md"
+            : "docs/superpowers/plans/2026-11-04-environment-generation-certification-handoff.md",
     evidence: [],
   };
 }
@@ -192,8 +194,8 @@ test("certification subjects bind the descriptor and required evidence", () => {
   ));
   assert.equal(defaultCatalog.some(({ identifier }) => identifier === "application-persistence"), false);
   assert.deepEqual(core.createCertificationSubject(defaultCatalog.find(({ identifier }) => identifier === "standards"), requiredEvidence.standards), {
-    descriptorVersion: "0.9.0",
-    behaviorContractDigest: "sha256:278d07e3e3d57cff287b3fefed0e067f6023c530401dd901b3bdb31c91e1551c",
+    descriptorVersion: "0.11.0",
+    behaviorContractDigest: "sha256:bc5ba9d4ac5ebc1e0976226a0123248a126f23aab963476536175b0b8efb5202",
   });
   assert.deepEqual(core.createCertificationSubject(defaultCatalog.find(({ identifier }) => identifier === "deployment-cloudflare"), requiredEvidence["deployment-cloudflare"]), {
     descriptorVersion: "0.13.0",
@@ -283,7 +285,8 @@ test("repository artifacts bind evidence to its plan, subject, revision, and rev
   const booking = recorded.records["booking-calendly"];
   booking.evidence = evidenceFor(booking, ["fresh-scaffold"]);
   const artifacts = {
-    [registry.records.standards.taskPlan]: "# current generation certification renewal",
+    [registry.records.standards.taskPlan]: "# released Standards certification renewal",
+    [registry.records["app-foundation"].taskPlan]: "# current generation certification renewal",
     [registry.records["background-job-delivery"].taskPlan]: "# current jobs recovery and composition certification renewal",
     [registry.records.multilingual.taskPlan]: "# current multilingual section-link certification renewal",
     [registry.records["deployment-cloudflare"].taskPlan]: "# current deployment public build certification renewal",
@@ -464,7 +467,9 @@ test("deployment subjects bind exact retained and fresh descriptor families", ()
     [true, true, false, "0.18.0", "sha256:2a1928592d7db02e10d8a75750f92f822fea4838d3b87837fe43d99f20a30ab9"],
   ]) {
     const { catalogSnapshot } = core.createGenerationRenderingContext(persistence, false, jobs, undefined, retained);
-    const descriptors = assertSuccess(core.createCapabilityCatalogSnapshot(core.verifiedCapabilityPackageVersions, catalogSnapshot));
+    const packages = retained === false ? core.verifiedCapabilityPackageVersions
+      : { ...core.verifiedCapabilityPackageVersions, standards: "0.1.0" };
+    const descriptors = assertSuccess(core.createCapabilityCatalogSnapshot(packages, catalogSnapshot));
     const deployment = descriptors.find(({ identifier }) => identifier === "deployment-cloudflare");
     assert.deepEqual(core.createCertificationSubject(deployment, requiredEvidence["deployment-cloudflare"]), { descriptorVersion, behaviorContractDigest });
     if (jobs && retained !== false) {

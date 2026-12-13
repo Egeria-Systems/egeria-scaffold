@@ -9,7 +9,7 @@ import { planCapabilityRemoval } from "../dist/lifecycle/plan-capability-removal
 import { applyCapabilityRemoval } from "../dist/lifecycle/apply-capability-removal.js";
 import { stringifyCanonicalJson } from "../dist/serialization/canonical-json.js";
 import { persistenceGenerationVerificationChecks } from "../dist/contracts/generation-verification.js";
-import { createGenerationRenderingContext } from "../dist/catalog/verified-package-versions.js";
+import { createGenerationRenderingContext, packageVersionsFor } from "../dist/catalog/verified-package-versions.js";
 import { createRecipeLockfileUrl, resolveRecipeLockfileVersion } from "../dist/generation/recipe-lockfiles.js";
 import { createApplicationEnvironmentProfileRecipes } from "../dist/profiles/profile-recipes.js";
 
@@ -34,7 +34,7 @@ async function repository(options = {}) {
     profile: "app", projectName: "persistence-removal", displayName: "Persistence removal",
     applicationPersistence: true, ...(options.contact ? { contactFormWeb3Forms: true } : {}), ...(options.booking ? { bookingCalendly: { mode: options.booking } } : {}), ...(options.analytics ? { analytics: options.analytics } : {}), ...(options.multilingual ? { multilingual: true } : {}),
     ...(options.transactionalEmailResend ? { transactionalEmailResend: true } : {}),
-    packageVersions: core.verifiedCapabilityPackageVersions,
+    packageVersions: packageVersionsFor(renderingContext.catalogSnapshot),
   }, renderingContext);
   assert.equal(rendered.ok, true, JSON.stringify(rendered));
   const files = new Map(rendered.value.files.map(({ path, content }) => [path, content]));
@@ -174,7 +174,7 @@ test("environment persistence removal requires reviewed evidence and permits exa
   assert.equal(removed.ok, true, JSON.stringify(removed));
   const state = core.parseStateJson(decoder.decode(repo.files.get(".egeria/state.json")), "2.0.0");
   assert.equal(state.ok, true, JSON.stringify(state));
-  assert.equal(state.value.installedCapabilities.find(({ identifier }) => identifier === "standards").version, "0.9.0");
+  assert.equal(state.value.installedCapabilities.find(({ identifier }) => identifier === "standards").version, "0.11.0");
   assert.equal(state.value.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version, "0.13.0");
   assert.ok(state.value.installedCapabilities.some(({ identifier }) => identifier === "multilingual"));
   assert.equal(repo.files.has("apps/web/src/configuration/application-database.ts"), false);
@@ -214,7 +214,7 @@ test("persistence removal requires evidence review and restores the default app 
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.deepEqual(repo.writes.slice(-2), [[".egeria/migrations.jsonl"], [".egeria/state.json"]]);
   const finalState = JSON.parse(decoder.decode(repo.files.get(".egeria/state.json")));
-  assert.equal(finalState.installedCapabilities.find(({ identifier }) => identifier === "standards").version, "0.9.0");
+  assert.equal(finalState.installedCapabilities.find(({ identifier }) => identifier === "standards").version, "0.11.0");
   assert.equal(finalState.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version, "0.13.0");
   assert.equal(finalState.installedCapabilities.some(({ identifier }) => identifier === "application-persistence"), false);
   const finalManifest = JSON.parse(decoder.decode(repo.files.get("apps/web/package.json")));
@@ -223,7 +223,7 @@ test("persistence removal requires evidence review and restores the default app 
   assert.equal(finalManifest.devDependencies["drizzle-kit"], undefined);
   assert.equal(finalManifest.devDependencies["@cloudflare/workers-types"], undefined);
   assert.equal(repo.files.has("apps/web/vitest.bindings.config.ts"), false);
-  assert.deepEqual(repo.files.get("pnpm-lock.yaml"), new Uint8Array(await readFile(new URL(`../lockfiles/${cohort.appLock}/pnpm-lock.yaml`, import.meta.url))));
+  assert.deepEqual(repo.files.get("pnpm-lock.yaml"), new Uint8Array(await readFile(new URL(`../lockfiles/${cohort.appLock}/pnpm-lock.standards-0.3.0.yaml`, import.meta.url))));
   const sourceProject = core.parseProjectYaml(decoder.decode(repo.files.get(".egeria/project.yaml"))).value;
   assert.equal(sourceProject.recipeVersion, cohort.recipe);
   const readdPlan = await core.planCapabilityAddition({ reader: repo.reader, git, capability: "application-persistence" });
@@ -265,7 +265,7 @@ test("persistence lifecycle preserves current declarations and custom metadata",
         persistent ? (retainDeployment ? "0.10.0" : "0.14.0") : (retainDeployment ? "0.9.0" : "0.13.0"));
       assert.equal(repo.files.has("apps/web/src/configuration/public-build.ts"), !retainDeployment);
       assert.equal(state.installedCapabilities.some(({ identifier }) => identifier === "transactional-email-resend"), transactionalEmailResend);
-      assert.deepEqual(repo.files.get("pnpm-lock.yaml"), new Uint8Array(await readFile(new URL(`../lockfiles/${persistent ? "web-recipe-app-0.2.7-persistence-next-16.4.5" : "web-recipe-app-0.3.0-next-16.4.5"}/pnpm-lock.yaml`, import.meta.url))));
+      assert.deepEqual(repo.files.get("pnpm-lock.yaml"), new Uint8Array(await readFile(new URL(`../lockfiles/${persistent ? "web-recipe-app-0.2.7-persistence-next-16.4.5" : "web-recipe-app-0.3.0-next-16.4.5"}/${retainDeployment ? "pnpm-lock.yaml" : "pnpm-lock.standards-0.3.0.yaml"}`, import.meta.url))));
       assert.deepEqual(repo.writes.slice(-2), [[".egeria/migrations.jsonl"], [".egeria/state.json"]]);
     };
     await assertInstalled(false);
@@ -531,7 +531,7 @@ test("other optional removal retains persistence and requires the binding verifi
     assert.equal(result.ok, bindingChecked, JSON.stringify(result));
     if (!bindingChecked) assert.equal(result.code, "CAPABILITY_VERIFICATION_FAILED");
     const state = JSON.parse(decoder.decode(repo.files.get(".egeria/state.json")));
-    assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "standards").version, "0.10.0");
+    assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "standards").version, "0.12.0");
     assert.equal(state.installedCapabilities.some(({ identifier }) => identifier === "application-persistence"), true);
     assert.equal(repo.files.has("apps/web/vitest.bindings.config.ts"), true);
   }

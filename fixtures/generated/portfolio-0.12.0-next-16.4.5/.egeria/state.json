@@ -15,7 +15,7 @@
       "stateClassifications": [
         "repository-stateful"
       ],
-      "version": "0.9.0"
+      "version": "0.11.0"
     },
     {
       "deliveryMode": "source-generated",
@@ -100,7 +100,7 @@
       "path": "apps/web/.env.example"
     },
     {
-      "fingerprint": "sha256:fbdcd712c237a946c4b6bbc38ddb6f067b4ddc50f72fc5f6190c12d9135e6848",
+      "fingerprint": "sha256:9235f874c5e24e016e8a5892b404c52f8284644034b60a2bc404e89e646fa50f",
       "fingerprintTarget": {
         "kind": "file"
       },
@@ -1546,7 +1546,7 @@
       "path": "apps/web/package.json"
     },
     {
-      "fingerprint": "sha256:d8458336de55b7e4de72711619490a857d1a1f16d2004f2d7e1d2f98ecab84df",
+      "fingerprint": "sha256:ad5cd090b18a403fbe8eb0c4e040fa0f1a63ddd6fd1e0a1d72fbc7e63761965b",
       "fingerprintTarget": {
         "kind": "file"
       },
@@ -1590,7 +1590,7 @@
       "path": "apps/web/package.json"
     },
     {
-      "fingerprint": "sha256:8e633b4f41f99d4c388915bc852f2143cf4e9f5eaad70c76a81d4f4aa629eec1",
+      "fingerprint": "sha256:a09e2d94133d00d7d72ce4dcb988afb0adf5e34fc0dd8068f9fd582899d63034",
       "fingerprintTarget": {
         "kind": "json-value",
         "pointer": "/devDependencies/@egeria-systems~1standards"

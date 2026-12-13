@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
 import * as core from "../../packages/builder-core/dist/index.js";
-import { createRecipeLockfileUrl, resolveRenderedRecipeLockfileVersion } from "../../packages/builder-core/dist/generation/recipe-lockfiles.js";
+import { packageVersionsFor, withStandardsView } from "../../packages/builder-core/dist/catalog/verified-package-versions.js";
+import { createRecipeLockfileUrl, installedRecipeLockfileVersion, resolveRenderedRecipeLockfileVersion } from "../../packages/builder-core/dist/generation/recipe-lockfiles.js";
 import { generatedFixtureContracts } from "../../scripts/verify-generated-skeletons.mjs";
 
 const repositoryRoot = new URL("../../", import.meta.url);
@@ -59,19 +60,37 @@ export async function withPriorSiteDependencyPolicy(files) {
   const fixture = generatedFixtureContracts.find(contract => contract.identifier === "site-multilingual");
   assert.ok(fixture);
   const policy = "glob-14.0.6-cross-spawn-7.1.0";
-  const rendered = await core.renderSkeleton(requestForFixture(fixture), {
-    ...core.createApplicationEnvironmentRenderingContext(),
+  const context = {
+    ...withStandardsView(core.createApplicationEnvironmentRenderingContext(), "legacy"),
     retainDependencyPolicy: policy,
-  });
+  };
+  const rendered = await core.renderSkeleton({
+    ...requestForFixture(fixture), packageVersions: packageVersionsFor(context.catalogSnapshot),
+  }, context);
   assert.equal(rendered.ok, true, JSON.stringify(rendered.issues));
   const version = resolveRenderedRecipeLockfileVersion(rendered.value);
   assert.equal(version, "site-0.13.0-next-16.4.5-" + policy);
   const workspace = rendered.value.files.find(({ path }) => path === "pnpm-workspace.yaml")?.content;
   assert.ok(workspace);
-  return withEarlierFiles(files, [
+  const archived = await readArchivedGeneratedFixture(fixture.identifier);
+  const manifestPath = "apps/web/package.json";
+  const statePath = ".egeria/state.json";
+  const legacyState = JSON.parse(Buffer.from(archived.get(statePath)).toString("utf8"));
+  const withFiles = withEarlierFiles(files, [
     ["pnpm-workspace.yaml", Buffer.from(workspace)],
     ["pnpm-lock.yaml", await readFile(createRecipeLockfileUrl(version))],
+    ["apps/web/eslint.config.mjs", Buffer.from(archived.get("apps/web/eslint.config.mjs"))],
   ], "managed");
+  withFiles.set(manifestPath, typeof files.get(manifestPath) === "string"
+    ? Buffer.from(archived.get(manifestPath)).toString("utf8") : archived.get(manifestPath));
+  const state = JSON.parse(Buffer.from(withFiles.get(statePath)).toString("utf8"));
+  state.installedCapabilities.find(({ identifier }) => identifier === "standards").version =
+    legacyState.installedCapabilities.find(({ identifier }) => identifier === "standards").version;
+  state.managedSurfaces.find(({ identifier }) => identifier === "standards-package").fingerprint =
+    legacyState.managedSurfaces.find(({ identifier }) => identifier === "standards-package").fingerprint;
+  const stateSource = JSON.stringify(state, null, 2) + "\n";
+  withFiles.set(statePath, typeof files.get(statePath) === "string" ? stateSource : new TextEncoder().encode(stateSource));
+  return withFiles;
 }
 
 export function withPriorLocalizedNavigation(files) {
@@ -122,7 +141,7 @@ export async function readArchivedGeneratedFixture(identifier) {
     readFile(new URL(".egeria/project.yaml", root)),
     readFile(new URL("tests/generated-fixtures/fixtures/installed-ancestor-controls/" + identifier + "-state.json", repositoryRoot)),
     readFile(new URL(".egeria/migrations.jsonl", root)),
-    readFile(new URL("apps/web/package.json", root), "utf8"),
+    readFile(new URL("tests/generated-fixtures/fixtures/installed-ancestor-controls/" + identifier + "-package.json", repositoryRoot), "utf8"),
   ]);
   const installed = await core.readVerifiedProjectSnapshot(core.createInMemoryRepositoryReader({
     ".egeria/project.yaml": project.toString("utf8"),
@@ -130,10 +149,16 @@ export async function readArchivedGeneratedFixture(identifier) {
     "apps/web/package.json": webManifest,
   }));
   assert.equal(installed.ok, true, JSON.stringify(installed.issues));
-  const rendered = await core.renderSkeleton(requestForFixture(fixture), installed.value.renderingContext);
+  const context = installed.value.renderingContext;
+  const rendered = await core.renderSkeleton({
+    ...requestForFixture(fixture), packageVersions: packageVersionsFor(context.catalogSnapshot),
+  }, context);
   assert.equal(rendered.ok, true, JSON.stringify(rendered.issues));
-  const version = resolveRenderedRecipeLockfileVersion(rendered.value);
+  const installedState = core.installedStateSchema.parse(JSON.parse(state.toString("utf8")));
+  const version = installedRecipeLockfileVersion(installedState);
   assert.ok(version, identifier);
+  assert.equal(resolveRenderedRecipeLockfileVersion(rendered.value), version, identifier);
+  assert.equal(Buffer.from(rendered.value.files.find(({ path }) => path === "apps/web/package.json").content).toString("utf8"), webManifest, identifier);
   const lock = await readFile(createRecipeLockfileUrl(version));
 
   const files = new Map();
@@ -150,7 +175,6 @@ export async function readArchivedGeneratedFixture(identifier) {
   const ordered = [...files].sort(([left], [right]) => codePointCompare(left, right));
   const snapshot = ordered.map(([path, bytes]) => ({ path, fingerprint: fingerprint(bytes) }));
   assert.equal(fingerprint(JSON.stringify(snapshot)), retainedFixtureDigests[identifier], identifier);
-  const installedState = core.installedStateSchema.parse(JSON.parse(state.toString("utf8")));
   assert.equal(installedState.managedSurfaces.find(({ path }) => path === "pnpm-lock.yaml").fingerprint,
     core.fingerprintFileContent(lock), identifier);
   return new Map(ordered);

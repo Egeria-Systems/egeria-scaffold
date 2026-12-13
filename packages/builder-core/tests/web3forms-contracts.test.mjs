@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readArchivedGeneratedFixture } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
+import { packageVersionsFor } from "../dist/catalog/verified-package-versions.js";
 import * as core from "../dist/index.js";
 
 const settings = { accessKey: "00000000-0000-4000-8000-000000000001" };
-const packageVersions = { standards: "0.1.0", observability: "0.3.0" };
+const packageVersions = core.verifiedCapabilityPackageVersions;
 const request = profile => ({ profile, projectName: "contact-contract", displayName: "Contact Contract", packageVersions });
 
 test("contact configuration accepts only an explicit selection", () => {
@@ -55,7 +56,7 @@ test("absent contact selection preserves the retained portfolio and excludes con
   }));
   assert.equal(installed.ok, true);
   const portfolio = { ...request("portfolio"), projectName: "acme-portfolio", displayName: "Acme Portfolio" };
-  const retained = await core.renderSkeleton(portfolio, installed.value.renderingContext);
+  const retained = await core.renderSkeleton({ ...portfolio, packageVersions: packageVersionsFor(installed.value.renderingContext.catalogSnapshot) }, installed.value.renderingContext);
   const fresh = await core.renderSkeleton(portfolio);
   assert.equal(retained.ok, true);
   assert.equal(fresh.ok, true);

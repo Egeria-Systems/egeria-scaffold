@@ -520,18 +520,25 @@ export function createTemplateCatalog(
   retainDuplicateLocalizedNavigation?: true,
   retainObservabilityTransport?: true,
   retainResendTransport?: true,
+  releasedStandards = false,
 ): ValidationResult<readonly TemplateCatalogEntry[]> {
   if (recipeVersion !== applicationEnvironmentRecipeVersions[profile]) {
     return { ok: false, issues: [{ code: "TEMPLATE_CATALOG_INVALID", path: ["recipeVersion"], context: { reason: "unsupported-recipe" } }] };
   }
   const app = profile === "app";
   const productionSite = app || profile === "site";
+  const releasedStandardsSource = "common/application-environments/released-standards/";
   const workspaceSource = retainDependencyPolicy === true
     ? "common/dependency-security/retained-transitives/pnpm-workspace.yaml"
     : retainDependencyPolicy === previousDependencyPolicy
       ? "common/dependency-security/retained-cross-spawn-7.1.0/pnpm-workspace.yaml"
       : "common/dependency-security/pnpm-workspace.yaml";
   const sources = [
+    ...(releasedStandards && (app || includeFoundation) ? [{
+      source: releasedStandardsSource + "apps/web/scripts/check-application-boundaries.mjs",
+      destinationSource: "common/apps/web/scripts/check-application-boundaries.mjs",
+      contentKind: "text" as const,
+    }] : []),
     ...(retainDependencyPolicy === true ? [] : [{
       source: "common/dependency-security/" + globModuleEntriesPatch.path,
       destinationSource: "common/" + globModuleEntriesPatch.path,
@@ -548,7 +555,9 @@ export function createTemplateCatalog(
       "common/apps/web/tests/unit/application-environment.test.ts",
       "common/docs/environments.md",
     ])),
-    ...commonTemplateSources.map(entry => entry.source === "common/pnpm-workspace.yaml"
+    ...commonTemplateSources.map(entry => releasedStandards && entry.source === "common/apps/web/eslint.config.mjs"
+      ? { ...entry, source: releasedStandardsSource + "apps/web/eslint.config.mjs", destinationSource: entry.source }
+      : entry.source === "common/pnpm-workspace.yaml"
       ? { ...entry, source: workspaceSource, destinationSource: entry.source }
       : [
       "common/apps/web/package.json.template",

@@ -174,6 +174,7 @@ const siteRoutingFiles = Object.freeze([
 const appFoundationFiles = Object.freeze([
   "apps/web/app/api/health/route.ts",
   "apps/web/docs/application-boundaries.md",
+  "apps/web/scripts/check-application-boundaries.mjs",
   "apps/web/src/application/build-information-reader.ts",
   "apps/web/src/application/health.ts",
   "apps/web/src/application/request-context.ts",
@@ -533,7 +534,7 @@ export const generatedFixtureContracts = Object.freeze([
       "observability",
     ]),
     expectedRecipeVersion: "0.12.0",
-    expectedStandardsVersion: "0.9.0",
+    expectedStandardsVersion: "0.11.0",
     expectedObservabilityVersion: "0.4.0",
     expectedContentFilesVersion: "0.4.0",
     expectedSectionCompositionVersion: "0.3.0",
@@ -574,7 +575,7 @@ export const generatedFixtureContracts = Object.freeze([
       "booking-calendly",
     ]),
     expectedRecipeVersion: "0.12.0",
-    expectedStandardsVersion: "0.9.0",
+    expectedStandardsVersion: "0.11.0",
     expectedObservabilityVersion: "0.4.0",
     expectedContentFilesVersion: "0.4.0",
     expectedSectionCompositionVersion: "0.3.0",
@@ -612,7 +613,7 @@ export const generatedFixtureContracts = Object.freeze([
       "site-routing",
     ]),
     expectedRecipeVersion: "0.13.0",
-    expectedStandardsVersion: "0.9.0",
+    expectedStandardsVersion: "0.11.0",
     expectedObservabilityVersion: "0.4.0",
     expectedContentFilesVersion: "0.4.0",
     expectedSectionCompositionVersion: "0.3.0",
@@ -653,7 +654,7 @@ export const generatedFixtureContracts = Object.freeze([
       "multilingual",
     ]),
     expectedRecipeVersion: "0.13.0",
-    expectedStandardsVersion: "0.9.0",
+    expectedStandardsVersion: "0.11.0",
     expectedObservabilityVersion: "0.4.0",
     expectedContentFilesVersion: "0.4.0",
     expectedSectionCompositionVersion: "0.3.0",
@@ -703,7 +704,7 @@ export const generatedFixtureContracts = Object.freeze([
       "multilingual",
     ]),
     expectedRecipeVersion: "0.13.0",
-    expectedStandardsVersion: "0.9.0",
+    expectedStandardsVersion: "0.11.0",
     expectedObservabilityVersion: "0.4.0",
     expectedContentFilesVersion: "0.4.0",
     expectedSectionCompositionVersion: "0.3.0",
@@ -735,7 +736,7 @@ export const generatedFixtureContracts = Object.freeze([
       "observability", "app-foundation", "site-routing",
     ]),
     expectedRecipeVersion: "0.3.0",
-    expectedStandardsVersion: "0.9.0",
+    expectedStandardsVersion: "0.11.0",
     expectedObservabilityVersion: "0.4.0",
     expectedContentFilesVersion: "0.4.0",
     expectedSectionCompositionVersion: "0.3.0",
@@ -746,7 +747,7 @@ export const generatedFixtureContracts = Object.freeze([
     expectedAnalyticsVersion: null,
     expectedMultilingualVersion: null,
     verifyGlobalError: false,
-    expectedSurfaces: 173,
+    expectedSurfaces: 174,
     visualRegression: true,
   }),
   Object.freeze({
@@ -777,7 +778,7 @@ export const generatedFixtureContracts = Object.freeze([
       "booking-calendly", "multilingual",
     ]),
     expectedRecipeVersion: "0.3.0",
-    expectedStandardsVersion: "0.9.0",
+    expectedStandardsVersion: "0.11.0",
     expectedObservabilityVersion: "0.4.0",
     expectedContentFilesVersion: "0.4.0",
     expectedSectionCompositionVersion: "0.3.0",
@@ -788,7 +789,7 @@ export const generatedFixtureContracts = Object.freeze([
     expectedAnalyticsVersion: "0.2.0",
     expectedMultilingualVersion: "0.1.1",
     verifyGlobalError: true,
-    expectedSurfaces: 216,
+    expectedSurfaces: 217,
     visualRegression: false,
   }),
   Object.freeze({
@@ -805,7 +806,7 @@ export const generatedFixtureContracts = Object.freeze([
       "observability", "app-foundation", "site-routing", "application-persistence",
     ]),
     expectedRecipeVersion: "0.3.0",
-    expectedStandardsVersion: "0.10.0",
+    expectedStandardsVersion: "0.12.0",
     expectedObservabilityVersion: "0.4.0",
     expectedContentFilesVersion: "0.4.0",
     expectedSectionCompositionVersion: "0.3.0",
@@ -817,7 +818,7 @@ export const generatedFixtureContracts = Object.freeze([
     expectedAnalyticsVersion: null,
     expectedMultilingualVersion: null,
     verifyGlobalError: false,
-    expectedSurfaces: 194,
+    expectedSurfaces: 195,
     visualRegression: false,
   }),
   Object.freeze({
@@ -827,12 +828,12 @@ export const generatedFixtureContracts = Object.freeze([
     relativeRoot: "fixtures/generated/portfolio-email-explicit-target-0.12.0-next-16.4.5",
     expectedFiles: Object.freeze([...portfolioFiles, ...appFoundationFiles, ...transactionalEmailFiles].sort(codePointCompare)),
     expectedCapabilities: Object.freeze(["standards", "content-files", "section-composition", "deployment-cloudflare", "observability", "app-foundation", "transactional-email-resend"]),
-    expectedRecipeVersion: "0.12.0", expectedStandardsVersion: "0.9.0",
+    expectedRecipeVersion: "0.12.0", expectedStandardsVersion: "0.11.0",
     expectedObservabilityVersion: "0.4.0", expectedContentFilesVersion: "0.4.0", expectedSectionCompositionVersion: "0.3.0",
     expectedDeploymentCloudflareVersion: "0.13.0", expectedAppFoundationVersion: "0.3.0",
     expectedTransactionalEmailVersion: "0.2.0", expectedApplicationPersistenceVersion: null,
     expectedSiteRoutingVersion: null, expectedBookingCalendlyVersion: null,
-    expectedAnalyticsVersion: null, expectedMultilingualVersion: null, verifyGlobalError: false, expectedSurfaces: 166, visualRegression: false,
+    expectedAnalyticsVersion: null, expectedMultilingualVersion: null, verifyGlobalError: false, expectedSurfaces: 167, visualRegression: false,
   }),
   Object.freeze({
     identifier: "app-persistence-email", profile: "app", projectName: "acme-app-persistence-email", displayName: "Acme App Persistence Email",
@@ -841,12 +842,12 @@ export const generatedFixtureContracts = Object.freeze([
     relativeRoot: "fixtures/generated/app-persistence-email-explicit-target-0.3.0-next-16.4.5",
     expectedFiles: Object.freeze([...portfolioFiles, ...appFoundationFiles, ...siteRoutingFiles, ...applicationPersistenceFiles, ...transactionalEmailFiles].sort(codePointCompare)),
     expectedCapabilities: Object.freeze(["standards", "deployment-cloudflare", "content-files", "section-composition", "observability", "app-foundation", "site-routing", "application-persistence", "transactional-email-resend"]),
-    expectedRecipeVersion: "0.3.0", expectedStandardsVersion: "0.10.0",
+    expectedRecipeVersion: "0.3.0", expectedStandardsVersion: "0.12.0",
     expectedObservabilityVersion: "0.4.0", expectedContentFilesVersion: "0.4.0", expectedSectionCompositionVersion: "0.3.0",
     expectedDeploymentCloudflareVersion: "0.14.0", expectedAppFoundationVersion: "0.3.0",
     expectedTransactionalEmailVersion: "0.2.0", expectedApplicationPersistenceVersion: "0.2.0",
     expectedSiteRoutingVersion: "0.5.0", expectedBookingCalendlyVersion: null,
-    expectedAnalyticsVersion: null, expectedMultilingualVersion: null, verifyGlobalError: false, expectedSurfaces: 203, visualRegression: false,
+    expectedAnalyticsVersion: null, expectedMultilingualVersion: null, verifyGlobalError: false, expectedSurfaces: 204, visualRegression: false,
   }),
   Object.freeze({
     identifier: "site-contact-form",
@@ -859,7 +860,7 @@ export const generatedFixtureContracts = Object.freeze([
     expectedFiles: Object.freeze([...portfolioFiles, ...siteRoutingFiles, ...contactFiles].sort(codePointCompare)),
     expectedCapabilities: Object.freeze(["standards", "content-files", "section-composition", "deployment-cloudflare", "observability", "site-routing", "contact-form-web3forms"]),
     expectedRecipeVersion: "0.13.0",
-    expectedStandardsVersion: "0.9.0",
+    expectedStandardsVersion: "0.11.0",
     expectedObservabilityVersion: "0.4.0",
     expectedContentFilesVersion: "0.4.0",
     expectedSectionCompositionVersion: "0.3.0",
@@ -880,12 +881,12 @@ export const generatedFixtureContracts = Object.freeze([
     relativeRoot: "fixtures/generated/app-jobs-recovery-composition-0.3.0-next-16.4.5",
     expectedFiles: Object.freeze([...portfolioFiles, ...siteRoutingFiles, ...appFoundationFiles, ...backgroundJobFiles].sort(codePointCompare)),
     expectedCapabilities: Object.freeze(["standards", "deployment-cloudflare", "content-files", "section-composition", "observability", "app-foundation", "site-routing", "background-job-delivery"]),
-    expectedRecipeVersion: "0.3.0", expectedStandardsVersion: "0.9.0",
+    expectedRecipeVersion: "0.3.0", expectedStandardsVersion: "0.11.0",
     expectedObservabilityVersion: "0.4.0", expectedContentFilesVersion: "0.4.0", expectedSectionCompositionVersion: "0.3.0",
     expectedDeploymentCloudflareVersion: "0.17.0", expectedAppFoundationVersion: "0.3.0", expectedBackgroundJobVersion: "0.4.0",
     expectedApplicationPersistenceVersion: null, expectedTransactionalEmailVersion: null,
     expectedSiteRoutingVersion: "0.5.0", expectedBookingCalendlyVersion: null,
-    expectedAnalyticsVersion: null, expectedMultilingualVersion: null, verifyGlobalError: false, expectedSurfaces: 186, visualRegression: false,
+    expectedAnalyticsVersion: null, expectedMultilingualVersion: null, verifyGlobalError: false, expectedSurfaces: 187, visualRegression: false,
   }),
   Object.freeze({
     identifier: "app-persistence-jobs-email", profile: "app", projectName: "acme-app-persistence-jobs-email", displayName: "Acme App Persistence Jobs Email",
@@ -894,12 +895,12 @@ export const generatedFixtureContracts = Object.freeze([
     relativeRoot: "fixtures/generated/app-persistence-jobs-email-recovery-composition-0.3.0-next-16.4.5",
     expectedFiles: Object.freeze([...portfolioFiles, ...siteRoutingFiles, ...appFoundationFiles, ...backgroundJobFiles, ...applicationPersistenceFiles, ...transactionalEmailFiles].sort(codePointCompare)),
     expectedCapabilities: Object.freeze(["standards", "deployment-cloudflare", "content-files", "section-composition", "observability", "app-foundation", "site-routing", "application-persistence", "transactional-email-resend", "background-job-delivery"]),
-    expectedRecipeVersion: "0.3.0", expectedStandardsVersion: "0.10.0",
+    expectedRecipeVersion: "0.3.0", expectedStandardsVersion: "0.12.0",
     expectedObservabilityVersion: "0.4.0", expectedContentFilesVersion: "0.4.0", expectedSectionCompositionVersion: "0.3.0",
     expectedDeploymentCloudflareVersion: "0.18.0", expectedAppFoundationVersion: "0.3.0", expectedBackgroundJobVersion: "0.4.0",
     expectedApplicationPersistenceVersion: "0.2.0", expectedTransactionalEmailVersion: "0.2.0",
     expectedSiteRoutingVersion: "0.5.0", expectedBookingCalendlyVersion: null,
-    expectedAnalyticsVersion: null, expectedMultilingualVersion: null, verifyGlobalError: false, expectedSurfaces: 216, visualRegression: false,
+    expectedAnalyticsVersion: null, expectedMultilingualVersion: null, verifyGlobalError: false, expectedSurfaces: 217, visualRegression: false,
   }),
 ]);
 
@@ -939,9 +940,9 @@ const requiredPublicPackages = [
   {
     name: "@egeria-systems/standards",
     field: "devDependencies",
-    version: "0.1.0",
+    version: "0.3.0",
     integrity:
-      "sha512-BmDwcX0T6KT271C4N24jCKn6ymKTqDAFpJjsG6LNpmIoTAz0xApIcqpHFl9dHOqlB2xdhdHwKYfSiELUp04E0Q==",
+      "sha512-wdurVmN8WunwqqagFKhBYWBTU2HNEy4hYCsSKXRNkxGMqrUorn75hkgRFeHKszb6uI04s92LHKBpdYFDNGdahA==",
   },
 ];
 
@@ -1102,7 +1103,7 @@ function expectedWebManifest(projectName, eslintConfigNextVersion, appFoundation
     },
     devDependencies: {
       "@axe-core/playwright": "4.12.1",
-      "@egeria-systems/standards": "0.1.0",
+      "@egeria-systems/standards": "0.3.0",
       "@playwright/test": "1.62.1",
       "@tailwindcss/postcss": "4.3.3",
       "@testing-library/dom": "10.4.1",
@@ -1165,7 +1166,7 @@ function expectedWebManifest(projectName, eslintConfigNextVersion, appFoundation
       "test:unit": "vitest run --project unit",
       "test:unit:watch": "vitest --project unit",
       "test:watch": "vitest",
-      typecheck: "next typegen && tsc --noEmit",
+      typecheck: "next typegen && tsc --noEmit" + (appFoundation ? " && node scripts/check-application-boundaries.mjs" : ""),
     },
     type: "module",
     version: "0.0.0",
@@ -1548,14 +1549,14 @@ async function inspectFixture(root, contract, fixed = false) {
     fail("FIXTURE_EFFECT_BOUNDARY_INVALID");
   }
   const expectedLockFingerprint = persistence
-    ? "9a6a6886d73d4d5567b09edc7be5b6d8888019224f3d26cfaa399d1b8ec5c339"
+    ? "ec5a5e267e6140836f02b040f04612a2d329cd241ddd4ad33a8c8ee756f37705"
     : contract.profile === "portfolio"
       ? contract.expectedAppFoundationVersion === undefined
-        ? "fbdcd712c237a946c4b6bbc38ddb6f067b4ddc50f72fc5f6190c12d9135e6848"
-        : "9ff7746af66fc70c15299816048b319a2b77b9493a535611979ecc745beebba8"
+        ? "9235f874c5e24e016e8a5892b404c52f8284644034b60a2bc404e89e646fa50f"
+        : "f883b0e19a249325af7c68632778669917bdb5590a03fe7976bd1667bfb2799e"
       : contract.expectedAppFoundationVersion === undefined
-        ? "233140ca560824db1ed90cc512f9d2f46d461141f919719c2456e214767c50dd"
-        : "dcfc7c3371e3ece8a27a92379d1ffa2016348936b305f9203c247a4f3b39936c";
+        ? "c4963934406dafcc0524b61e7af415b3f21ffddf4884a21df72006b8a5e4f053"
+        : "158665a26fa72aeddbabf694f7bd7ab3d996f1af088383850e13ba178485ebb1";
   if (fingerprint(lockfile) !== expectedLockFingerprint) {
     fail("FIXTURE_LOCKFILE_INVALID");
   }
@@ -1585,19 +1586,19 @@ function contractForIdentifier(identifier) {
 }
 
 const currentFixtureDigests = Object.freeze({
-  "portfolio": "6e78f8750871e23ddf2b084c5d6bfcdbece55cda0fe5382270c9a044e003c3f4",
-  "portfolio-calendly": "262a48f1d06e8d4429df734c22f8f9d3872213c54f51a19dd63357826d4ae2e9",
-  "site": "e0510bebee9250d46fa6141f4a65a23f9b6b997bc73fab17c42d718b97b39f74",
-  "site-multilingual": "c25e2b86f8d5e15b7ed79f5d9a0d7af1e95ee4680edc4b5ad50b104b43f060db",
-  "site-public-integrations": "b3153a7f58bef964c7a63639ffb0887ddb9b9b83c66dd2de814d589f214363a6",
-  "app": "71c48698c2be1f5b40aa0fad58bf1efc89d0dfbec0b9f9b286cc6ea175a07b1c",
-  "app-all-optional-integrations": "06156210a5a471526a63657c8fccb6741beab5f56ff12a2677409f9c5df3a22a",
-  "app-persistence": "4240416e99846c84ec1a68f1929c560c01a9ab9bdc70133d04c70b96168d521a",
-  "portfolio-email": "46474cc52e408c70c24d7ba7e7446b0c9d6118faac9ad1fad8b776dec43cfb74",
-  "app-persistence-email": "e797e4fb8c1c55b69c8377807e8ec6a5dd94716562ff157c2a069676af73fe40",
-  "site-contact-form": "3878b08fafd70727aa7542735c01afac8888987a2bcc7907883278fceb0f0f5f",
-  "app-jobs": "e0d4ead2a6926d2ab0de51ae0fcacd9dd9de506643ad1e7bb5f0a6be7b556e9a",
-  "app-persistence-jobs-email": "c62694048bcac7ffbc785be22c156110badc33c39b9b6c8db4ed340e0f811cef",
+  "portfolio": "10a5ea9b1753080fa9a079985e0d4697c9c73ef1318cfb5d0ea09cd79c381700",
+  "portfolio-calendly": "b41b6c5e1b186c053b77d38cbed840432a890bb9ed5214c685d68b48dcc62ea0",
+  "site": "e4c66294eb2313a48eb0655b94def50fdbce922a43ea150d4c5072135ebb3f04",
+  "site-multilingual": "4b92472fb82a332366ebbb18b97ec29e150ecf300dedc007cc3907ad7fac60cc",
+  "site-public-integrations": "101a8217b831bb1e70ecf656f5295a06370058edc736e9e49bcb0b5e003fac83",
+  "app": "358b3ebd45dcf277bde7a4c359112c06794b4aac31a7951d56c4099a4c4f24b0",
+  "app-all-optional-integrations": "d83a56f0a4b24960cc004b14d392aac097f922705332a3c6955de6a8e27da186",
+  "app-persistence": "04c2eddb1d586b022a32ddfb39db7eaebd9365987b70c895256b009c8fbe3e60",
+  "portfolio-email": "71adc295002abb1637d99653f40af0cae802ad1ce8e2770a926bc4f016c998ec",
+  "app-persistence-email": "24dcfff470de84c9875a91896547eeff5a0715f92f25e44d815454df298d9dd1",
+  "site-contact-form": "06e97a414923e8f9d256aaf63ebc9988903aad5a1f460f3b4d395e5c32584e98",
+  "app-jobs": "b5f18503d5debe04efb05882361f59f665eab78fdef5a0a71ef338d375f94888",
+  "app-persistence-jobs-email": "dd987d3aca9b4d05d3ecf80259c8eaca7f7e865a3c97c2eb4d50c1a501edcc37",
 });
 
 function providerBoundaryProjectContract(identifier) {
