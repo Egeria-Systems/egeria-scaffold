@@ -145,7 +145,7 @@ function assertPortablePublicLockfile(lockfile) {
     /^\s+['"]?(?:file|link|workspace):/mu,
   );
   assert.doesNotMatch(lockfile, /(?:^|[{,]\s*)tarball:/mu);
-  assert.match(lockfile, /@egeria-systems\/standards@0\.1\.0/u);
+  assert.match(lockfile, /@egeria-systems\/standards@0\.3\.0/u);
   assert.match(lockfile, /@egeria-systems\/observability@0\.3\.0/u);
   assert.match(lockfile, /@axe-core\/playwright@4\.12\.1/u);
   assert.match(lockfile, /@playwright\/test@1\.62\.1/u);
@@ -220,7 +220,9 @@ test("representative current app fixtures retain exact descriptor ownership, pro
       assert.equal(foundation.managedSurfaces.length, 18 + 2, "eighteen files and two package members");
       assert.deepEqual(foundation.managedSurfaces.filter(({ fingerprintTarget }) => fingerprintTarget.kind === "json-value")
         .map(({ fingerprintTarget }) => fingerprintTarget.pointer).sort(), ["/dependencies/effect", "/scripts/test:integration:cloudflare"]);
-      assert.deepEqual(await readFile(join(root, "pnpm-lock.yaml")), await readFile(resolve(repositoryRoot, fixture.expectedApplicationPersistenceVersion ? "packages/builder-core/lockfiles/web-recipe-app-0.2.7-persistence-next-16.4.5/pnpm-lock.yaml" : "packages/builder-core/lockfiles/web-recipe-app-0.3.0-next-16.4.5/pnpm-lock.yaml")));
+      const recipe = fixture.expectedApplicationPersistenceVersion ? "app-0.2.7-persistence" : "app-0.3.0";
+      const seed = `packages/builder-core/lockfiles/web-recipe-${recipe}-next-16.4.5/pnpm-lock.standards-0.3.0.yaml`;
+      assert.deepEqual(await readFile(join(root, "pnpm-lock.yaml")), await readFile(resolve(repositoryRoot, seed)));
       const wrangler = JSON.parse(await readFile(join(root, "apps/web/wrangler.jsonc"), "utf8"));
       assert.ok(wrangler.compatibility_flags.includes("enable_request_signal"));
       assert.equal(state.managedSurfaces.find(({ path }) => path === "apps/web/wrangler.jsonc").owner.identifier, "deployment-cloudflare");
@@ -442,10 +444,10 @@ test("compiled project generation matches every committed fixture identifier", a
   }
 });
 
-test("generated app enforces the installed packed provider boundaries", async (context) => {
+test("generated app enforces the installed released provider boundaries", async (context) => {
   const selected = generatedFixtureShardIdentifiers(process.env.EGERIA_GENERATED_FIXTURE_SHARD);
   if (!selected.includes(generatedFixtureContracts[0].identifier)) {
-    context.skip("The packed provider boundary is verified on fixture shard 1.");
+    context.skip("The released provider boundary is verified on fixture shard 1.");
     return;
   }
 
@@ -455,7 +457,7 @@ test("generated app enforces the installed packed provider boundaries", async (c
   const expectedLockfile = await readFile(resolve(repositoryRoot, lockfileFixture.relativeRoot, "pnpm-lock.yaml"));
   const expectedLockFingerprint = createHash("sha256").update(expectedLockfile).digest("hex");
   const capabilities = [
-    ["standards", "0.10.0"],
+    ["standards", "0.12.0"],
     ["deployment-cloudflare", "0.14.0"],
     ["content-files", "0.4.0"],
     ["section-composition", "0.3.0"],
@@ -469,16 +471,16 @@ test("generated app enforces the installed packed provider boundaries", async (c
   const selectedCapabilities = capabilities.map(([name]) => name);
   assert.equal(generatedFixtureContracts.some(fixture => fixture.identifier === identifier), false);
   assert.deepEqual(contract.expectedCapabilities, selectedCapabilities);
-  assert.equal(contract.expectedFiles.length, 156);
-  assert.equal(contract.expectedSurfaces, 220);
+  assert.equal(contract.expectedFiles.length, 157);
+  assert.equal(contract.expectedSurfaces, 221);
   const rendered = await core.renderSkeleton(requestForFixture(contract));
   assert.equal(rendered.ok, true, JSON.stringify(rendered.issues));
   assert.deepEqual(rendered.value.resolved.capabilities.map(({ identifier, version }) => [identifier, version]), capabilities);
-  assert.equal(rendered.value.surfaces.length, 217);
+  assert.equal(rendered.value.surfaces.length, 218);
 
   const cli = await lstat(cliEntry);
   assert.equal(cli.isFile(), true, "The compiled CLI is invoked by Node.");
-  const owner = await readPathIdentity(await realpath(await mkdtemp(join(tmpdir(), "egeria-packed-provider-boundaries-"))));
+  const owner = await readPathIdentity(await realpath(await mkdtemp(join(tmpdir(), "egeria-released-provider-boundaries-"))));
   const roots = [join(owner.path, "first"), join(owner.path, "second")];
   const snapshots = [];
   try {
@@ -503,7 +505,7 @@ test("generated app enforces the installed packed provider boundaries", async (c
       const state = core.installedStateSchema.parse(JSON.parse(await readFile(join(root, ".egeria/state.json"), "utf8")));
       assert.deepEqual(state.installedCapabilities.map(({ identifier, version }) => [identifier, version]), capabilities);
       assert.deepEqual(state.origin, { profile: "app", recipeVersion: "0.3.0" });
-      assert.equal(state.managedSurfaces.length, 220);
+      assert.equal(state.managedSurfaces.length, 221);
       assert.equal((await readFile(join(root, ".egeria/migrations.jsonl"))).length, 0);
       const lock = await readFile(join(root, "pnpm-lock.yaml"), "utf8");
       assertPortablePublicLockfile(lock);
@@ -524,7 +526,7 @@ test("generated app enforces the installed packed provider boundaries", async (c
     }
     context.diagnostic(JSON.stringify({ pristine: verification, matchingFiles: snapshots[0].length }));
 
-    const disposable = join(owner.path, "packed-consumer");
+    const disposable = join(owner.path, "released-consumer");
     await cp(roots[1], disposable, { recursive: true, errorOnExist: true, force: false });
     assert.deepEqual(await snapshotTree(disposable, true), snapshots[1]);
     const probePath = join(disposable, "apps/web/src/domain/unadmitted-probe.ts");
@@ -533,14 +535,18 @@ test("generated app enforces the installed packed provider boundaries", async (c
     await rm(probePath);
     assert.deepEqual(await snapshotTree(disposable, true), snapshots[1]);
 
-    const { verifyPackedProviderBoundaries } = await import("./support/provider-boundary-probes.mjs");
-    await verifyPackedProviderBoundaries({
+    const { verifyReleasedProviderBoundaries, verifyPackedProviderBoundaries } = await import("./support/provider-boundary-probes.mjs");
+    const probeInput = {
       repositoryRoot,
       owner: owner.path,
-      root: disposable,
       contract,
       diagnostic: value => context.diagnostic(JSON.stringify(value)),
-    });
+    };
+    await verifyReleasedProviderBoundaries({ ...probeInput, root: disposable });
+    const packed = join(owner.path, "packed-consumer");
+    await cp(roots[1], packed, { recursive: true, errorOnExist: true, force: false });
+    assert.deepEqual(await snapshotTree(packed, true), snapshots[1]);
+    await verifyPackedProviderBoundaries({ ...probeInput, root: packed });
   } finally {
     try {
       for (const [index, expected] of snapshots.entries()) {

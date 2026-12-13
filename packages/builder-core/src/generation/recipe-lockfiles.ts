@@ -1,5 +1,6 @@
 import { parseDocument } from "yaml";
 import type { InstalledState } from "../contracts/state.js";
+import { standardsTypecheck, standardsVersions, standardsViewForVersion, type StandardsView } from "../contracts/capability.js";
 import { fingerprintFileContent, fingerprintJsonValue } from "../ownership/fingerprint.js";
 import type { RenderedSkeleton } from "./render-skeleton.js";
 import { applicationEnvironmentRecipeVersions } from "../contracts/profile.js";
@@ -40,6 +41,15 @@ const dependencyPolicies = [
     retained: { workspace: "sha256:25f93c3fceeaa13d129748db36f171706ee5ceef5c55a1e529ffcff762057c6b", lock: "sha256:041c4684a58db5b9e12753ce9f132fd02623cd0d8c87fc6d9a27b9d18a35a6ae" } },
 ] as const;
 
+const releasedLockFingerprints: Readonly<Record<EnvironmentLockfileKey, string>> = {
+  "portfolio-0.12.0": "sha256:9235f874c5e24e016e8a5892b404c52f8284644034b60a2bc404e89e646fa50f",
+  "site-0.13.0": "sha256:c4963934406dafcc0524b61e7af415b3f21ffddf4884a21df72006b8a5e4f053",
+  "app-0.3.0": "sha256:158665a26fa72aeddbabf694f7bd7ab3d996f1af088383850e13ba178485ebb1",
+  "app-0.2.7": "sha256:158665a26fa72aeddbabf694f7bd7ab3d996f1af088383850e13ba178485ebb1",
+  "app-0.2.7-persistence": "sha256:ec5a5e267e6140836f02b040f04612a2d329cd241ddd4ad33a8c8ee756f37705",
+  "portfolio-0.11.7-foundation": "sha256:f883b0e19a249325af7c68632778669917bdb5590a03fe7976bd1667bfb2799e",
+};
+
 function recipeFamily(profile: string, foundation: boolean, persistence: boolean): EnvironmentLockfileKey {
   if (persistence) return "app-0.2.7-persistence";
   if (profile === "app") return "app-0.3.0";
@@ -72,17 +82,23 @@ export function installedRecipeLockfileVersion(state: InstalledState): RecipeLoc
   const profile = state.origin.profile;
   if (state.origin.recipeVersion !== applicationEnvironmentRecipeVersions[profile]) return undefined;
   const installed = state.installedCapabilities.map(capability => capability.identifier);
-  const key = recipeFamily(profile, installed.includes("app-foundation"), installed.includes("application-persistence"));
+  const persistence = installed.includes("application-persistence");
+  const standardsView = standardsViewForVersion(persistence, state.installedCapabilities.find(({ identifier }) => identifier === "standards")?.version);
+  if (standardsView === undefined) return undefined;
+  const key = recipeFamily(profile, installed.includes("app-foundation"), persistence);
   const workspace = managedFile(state, "builder-workspace-configuration", "pnpm-workspace.yaml");
   const lock = managedFile(state, "builder-dependency-lockfile", "pnpm-lock.yaml");
   if (!workspace || lock === null || state.ejections.includes("pnpm-lock.yaml")) return undefined;
   const policy = dependencyPolicy(key, workspace);
   // Read-only render state can precede the lock. A verifier may also have supplied a custom lock.
-  if (!policy || (lock !== undefined && lock !== policy.lock && dependencyPolicies.some(row =>
-    row.current.lock === lock || row.previous.lock === lock || row.retained.lock === lock))) return undefined;
+  if (!policy || (standardsView === "released" && policy.retained !== undefined)) return undefined;
+  const expectedLock = standardsView === "released" ? releasedLockFingerprints[key] : policy.lock;
+  if (lock !== undefined && lock !== expectedLock &&
+      (dependencyPolicies.some(row => row.current.lock === lock || row.previous.lock === lock || row.retained.lock === lock) ||
+        Object.values(releasedLockFingerprints).some(fingerprint => fingerprint === lock))) return undefined;
   const patch = managedFile(state, globModuleEntriesPatch.identifier, globModuleEntriesPatch.path);
   if (patch !== (policy.retained === true ? undefined : globModuleEntriesPatch.fingerprint)) return undefined;
-  return recipeLockfileVersion(key, policy.retained);
+  return recipeLockfileVersion(key, policy.retained, standardsView);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -131,19 +147,30 @@ export function resolveRecipeLockfileVersion(
   if (!environment) return undefined;
   const dependencies = manifest.dependencies;
   const development = manifest.devDependencies;
+  let standardsView: StandardsView;
+  if (development["@egeria-systems/standards"] === standardsVersions.released.packageVersion) {
+    standardsView = "released";
+  } else if (development["@egeria-systems/standards"] === standardsVersions.legacy.packageVersion) {
+    standardsView = "legacy";
+  } else {
+    return undefined;
+  }
   if (!declaresCurrentNext(manifest) || development.vitest !== "5.0.3" ||
       development["eslint-config-next"] !== (profile === "portfolio" ? "16.3.0" : "16.3.3")) return undefined;
   const foundation = dependencies.effect !== undefined;
   if ((foundation && dependencies.effect !== "4.0.0-rc.112") || (profile === "app" && !foundation)) return undefined;
+  if (!isRecord(manifest.scripts) || manifest.scripts.typecheck !== standardsTypecheck(standardsView, foundation)) return undefined;
   const persistence = dependencies["drizzle-orm"] !== undefined || development["drizzle-kit"] !== undefined;
   if (persistence) {
     if (profile !== "app" || dependencies["drizzle-orm"] !== "0.45.2" ||
         development["drizzle-kit"] !== "0.31.10" || development["@cloudflare/workers-types"] !== "5.20261006.1") return undefined;
   }
   const key = recipeFamily(profile, foundation, persistence);
-  if (workspace === undefined) return recipeLockfileVersion(key);
+  if (workspace === undefined) return recipeLockfileVersion(key, undefined, standardsView);
   const policy = dependencyPolicy(key, fingerprintFileContent(workspace));
-  return policy && recipeLockfileVersion(key, policy.retained);
+  return policy && (standardsView === "legacy" || policy.retained === undefined)
+    ? recipeLockfileVersion(key, policy.retained, standardsView)
+    : undefined;
 }
 
 export function resolveRenderedRecipeLockfileVersion(rendered: RenderedSkeleton): RecipeLockfileVersion | undefined {

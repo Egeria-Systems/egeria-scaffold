@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { prepareCapabilityDependencyChange } from "../dist/lifecycle/prepare-capability-dependency-change.js";
 import { renderSkeleton } from "../dist/generation/render-skeleton.js";
-import { createApplicationEnvironmentRenderingContext, createGenerationRenderingContext, verifiedCapabilityPackageVersions } from "../dist/catalog/verified-package-versions.js";
+import { createApplicationEnvironmentRenderingContext, createGenerationRenderingContext, packageVersionsFor, verifiedCapabilityPackageVersions, withStandardsView } from "../dist/catalog/verified-package-versions.js";
 import { createInMemoryRepositoryReader } from "../dist/repository/repository-reader.js";
 const decoder = new TextDecoder();
 const request = { profile: "app", projectName: "test-app", displayName: "Test app", packageVersions: verifiedCapabilityPackageVersions };
@@ -12,7 +12,7 @@ const currentContext = (persistence = false) => ({ ...createGenerationRenderingC
 const ordinary = (await renderSkeleton(request, currentContext())).value;
 const persistent = (await renderSkeleton({ ...request, applicationPersistence: true }, currentContext(true))).value;
 const manifest = (rendered) => JSON.parse(decoder.decode(rendered.files.find(({ path }) => path === "apps/web/package.json").content));
-const lock = async (persistent) => readFile(new URL(`../lockfiles/${persistent ? "web-recipe-app-0.2.7-persistence-next-16.4.5" : "web-recipe-app-0.3.0-next-16.4.5"}/pnpm-lock.yaml`, import.meta.url), "utf8");
+const lock = async (persistent) => readFile(new URL(`../lockfiles/${persistent ? "web-recipe-app-0.2.7-persistence-next-16.4.5" : "web-recipe-app-0.3.0-next-16.4.5"}/pnpm-lock.standards-0.3.0.yaml`, import.meta.url), "utf8");
 async function reader(rendered, modify = (value) => value, lockSource) {
   return createInMemoryRepositoryReader({
     "package.json": decoder.decode(rendered.files.find(({ path }) => path === "package.json").content),
@@ -37,7 +37,7 @@ test("persistence switches exact locks and package members while retaining custo
 
 test("dependency-changing selections stay within their installed workspace and lock policy", async () => {
   const policies = [
-    [undefined, "pnpm-lock.yaml"],
+    [undefined, "pnpm-lock.standards-0.3.0.yaml"],
     ["glob-14.0.6-cross-spawn-7.1.0", "pnpm-lock.glob-14.0.6-cross-spawn-7.1.0.yaml"],
     [true, "pnpm-lock.glob-14.0.3-cross-spawn-7.0.6.yaml"],
   ];
@@ -49,8 +49,8 @@ test("dependency-changing selections stay within their installed workspace and l
     for (const [retained, lockfile] of policies) {
       const render = async (selected, policy) => {
         const context = createGenerationRenderingContext(selected && option === "applicationPersistence", selected && option === "transactionalEmailResend");
-        const result = await renderSkeleton({ ...request, profile, ...(selected && { [option]: true }) },
-          policy === undefined ? context : { ...context, retainDependencyPolicy: policy });
+        const installedContext = policy === undefined ? context : { ...withStandardsView(context, "legacy"), retainDependencyPolicy: policy };
+        const result = await renderSkeleton({ ...request, profile, packageVersions: packageVersionsFor(installedContext.catalogSnapshot), ...(selected && { [option]: true }) }, installedContext);
         assert.equal(result.ok, true, JSON.stringify(result));
         if (typeof policy === "string") {
           const workspace = result.value.files.find(file => file.path === "pnpm-workspace.yaml");
@@ -140,7 +140,7 @@ test("current persistence dependency replacement refuses swapped source locks", 
 });
 
 test("environment persistence dependency changes preserve custom members and reuse both exact locks", async () => {
-  const environmentLock = async persistent => readFile(new URL(`../lockfiles/${persistent ? "web-recipe-app-0.2.7-persistence-next-16.4.5" : "web-recipe-app-0.3.0-next-16.4.5"}/pnpm-lock.yaml`, import.meta.url), "utf8");
+  const environmentLock = async persistent => readFile(new URL(`../lockfiles/${persistent ? "web-recipe-app-0.2.7-persistence-next-16.4.5" : "web-recipe-app-0.3.0-next-16.4.5"}/pnpm-lock.standards-0.3.0.yaml`, import.meta.url), "utf8");
   const ordinaryCandidate = (await renderSkeleton(request, createApplicationEnvironmentRenderingContext())).value;
   const persistentCandidate = (await renderSkeleton({ ...request, applicationPersistence: true }, createApplicationEnvironmentRenderingContext(true))).value;
   for (const [current, desired, removing] of [[ordinaryCandidate, persistentCandidate, false], [persistentCandidate, ordinaryCandidate, true]]) {

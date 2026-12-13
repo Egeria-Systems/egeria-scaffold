@@ -16,15 +16,16 @@ const compiledPaths = [
   "packages/builder-core/dist/ownership/fingerprint.js",
   "packages/builder-core/dist/serialization/canonical-json.js",
 ];
-const lockPath = key => `packages/builder-core/lockfiles/web-recipe-${key}/pnpm-lock.yaml`;
+const lockPath = (key, file = "pnpm-lock.yaml") => `packages/builder-core/lockfiles/web-recipe-${key}/${file}`;
+const releasedLockPath = key => lockPath(`${key}-next-16.4.5`, "pnpm-lock.standards-0.3.0.yaml");
 const currentLockPaths = new Map([
   "portfolio-0.12.0", "site-0.13.0", "app-0.3.0",
   "portfolio-0.11.7-foundation", "app-0.2.7", "app-0.2.7-persistence",
-].map(key => [lockPath(key), lockPath(`${key}-next-16.4.5`)]));
+].map(key => [lockPath(key), releasedLockPath(key)]));
 // These two historical inventory slots exist only in the disposable copy.
 const syntheticAliasSources = new Map([
-  [lockPath("portfolio-0.11.7"), lockPath("portfolio-0.12.0-next-16.4.5")],
-  [lockPath("site-0.12.7"), lockPath("site-0.13.0-next-16.4.5")],
+  [lockPath("portfolio-0.11.7"), releasedLockPath("portfolio-0.12.0")],
+  [lockPath("site-0.12.7"), releasedLockPath("site-0.13.0")],
 ]);
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 const subsetKey = subset => [...subset].sort().join("+") || "none";
@@ -70,7 +71,7 @@ export async function createSyntheticAppTransitionAdmission(context) {
     assert.deepEqual(await readFile(join(root, path)), await readFile(source), path);
   }
   const originalSourceFiles = await Promise.all(sourcePaths.map(async path => ({ path, sha256: sha256(await readFile(join(root, path))) })));
-  const targetLockfileFingerprint = `sha256:${sha256(await readFile(join(root, "packages/builder-core/lockfiles/web-recipe-app-0.3.0-next-16.4.5/pnpm-lock.yaml")))}`;
+  const targetLockfileFingerprint = `sha256:${sha256(await readFile(join(root, releasedLockPath("app-0.3.0"))))}`;
   for (const prepared of preparedProjects.values()) {
     const locks = prepared.files.filter(({ path }) => path === "pnpm-lock.yaml");
     assert.equal(locks.length, 1);

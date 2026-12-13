@@ -904,7 +904,7 @@ test("application persistence creation reaches installed state through the gener
     const state = assertSuccess(core.parseStateJson(await readFile(join(destination, ".egeria/state.json"), "utf8")));
     assert.equal(project.selectedCapabilities.includes("application-persistence"), true);
     assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "application-persistence")?.version, "0.2.0");
-    assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "standards")?.version, "0.10.0");
+    assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "standards")?.version, "0.12.0");
     assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare")?.version, "0.14.0");
   } finally {
     await rm(owner, { recursive: true, force: false });
@@ -940,7 +940,7 @@ test("environment persistence creation reaches installed state through the gener
     const state = assertSuccess(core.parseStateJson(await readFile(join(destination, ".egeria/state.json"), "utf8")));
     assert.equal(project.selectedCapabilities.includes("application-persistence"), true);
     assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "application-persistence")?.version, "0.2.0");
-    assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "standards")?.version, "0.10.0");
+    assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "standards")?.version, "0.12.0");
     assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare")?.version, "0.14.0");
   } finally {
     await rm(owner, { recursive: true, force: false });
@@ -5522,6 +5522,96 @@ test("the built entry emits one JSON line with exact process exits", async () =>
   });
 });
 
+for (const [archivedFixture, packageVersion] of [[true, "0.1.0"], [false, "0.3.0"]]) {
+  test(`compiled diagnostics report owned manifest drift for installed Standards ${packageVersion}`, async () => {
+    await withGitFixture("app", async ({ linked }) => {
+      const path = "apps/web/package.json";
+      const source = JSON.parse(await readFile(join(linked, path), "utf8"));
+      assert.equal(source.devDependencies["@egeria-systems/standards"], packageVersion);
+      const ordinaryTypecheck = "next typegen && tsc --noEmit";
+      const boundaryTypecheck = `${ordinaryTypecheck} && node scripts/check-application-boundaries.mjs`;
+      assert.equal(source.scripts.typecheck, archivedFixture ? ordinaryTypecheck : boundaryTypecheck);
+      const changes = [
+        ["standards-package", { ...source, devDependencies: { ...source.devDependencies,
+          "@egeria-systems/standards": archivedFixture ? "0.3.0" : "0.1.0" } }],
+        ["builder-web-typecheck-script", { ...source, scripts: { ...source.scripts,
+          typecheck: archivedFixture ? boundaryTypecheck : ordinaryTypecheck } }],
+      ];
+      for (const [identifier, manifest] of changes) {
+        await writeFile(join(linked, path), JSON.stringify(manifest, null, 2) + "\n");
+        const before = await gitRepositorySnapshot(linked);
+        for (const command of ["infer", "doctor", "diff"]) {
+          const output = await executeBuilt([command, "--directory", linked]);
+          assert.equal(output.exitCode, command === "infer" ? 0 : 1, output.stderr);
+          assert.equal(output.stderr, "", command);
+          const { ok, result } = JSON.parse(output.stdout);
+          assert.equal(ok, true, command);
+          if (command === "infer") {
+            assert.equal(result.state.kind, "valid");
+            assert.equal(result.surfaces.find(surface => surface.identifier === identifier)?.status, "drifted");
+          } else if (command === "doctor") {
+            assert.equal(result.healthy, false);
+            assert.ok(result.diagnostics.some(diagnostic => diagnostic.code === "MANAGED_SURFACE_DRIFT" &&
+              diagnostic.path === path && diagnostic.context.status === "drifted"));
+          } else {
+            assert.equal(result.equal, false);
+            assert.ok(result.differences.some(difference => difference.kind === "managed-surface-drift" &&
+              difference.path === path));
+          }
+          assert.deepEqual(await gitRepositorySnapshot(linked), before);
+        }
+      }
+    }, { archivedFixture });
+  });
+}
+
+for (const [profile, lockFamily] of [["site", "app-0.3.0"], ["app", "app-0.2.7-persistence"]]) {
+  for (const [version, descriptor, seed, archivedFixture] of [
+    ["0.1.0", profile === "site" ? "0.9.0" : "0.10.0", "pnpm-lock.glob-14.0.3-cross-spawn-7.0.6.yaml", true],
+    ["0.3.0", profile === "site" ? "0.11.0" : "0.12.0", "pnpm-lock.standards-0.3.0.yaml", false],
+  ]) {
+    testForScope("app-transitions", `compiled ${profile} lifecycle preserves Standards family ${version} with production verification`, { timeout: 20 * 60_000 }, async () => {
+      const manifestPath = "apps/web/package.json";
+      await withGitFixture(profile, async ({ linked }) => {
+        const before = await gitRepositorySnapshot(linked);
+        const adding = profile === "app";
+        const operation = adding ? "add" : "profile-transition";
+        const flags = ["--directory", linked, ...(adding ? ["--capability", "application-persistence"] : ["--to-profile", "app"])];
+        const planned = await executeBuilt([`plan-${operation}`, ...flags]);
+        assert.equal(planned.exitCode, 0, planned.stderr);
+        assert.deepEqual(await gitRepositorySnapshot(linked), before);
+        const approval = JSON.parse(planned.stdout);
+        const { planFingerprint } = adding ? approval.result : approval.plan;
+        const stale = await executeBuilt([`apply-${operation}`, ...flags, "--approved-plan", `sha256:${"0".repeat(64)}`]);
+        assert.equal(stale.exitCode, 1, stale.stderr);
+        assert.deepEqual(await gitRepositorySnapshot(linked), before);
+        const applied = await executeBuilt([`apply-${operation}`, ...flags, "--approved-plan", planFingerprint]);
+        assert.equal(applied.exitCode, 0, applied.stderr);
+        assert.equal(JSON.parse(applied.stdout).result.status, "verified-final-diff-approval-required");
+        const manifest = JSON.parse(await readFile(join(linked, manifestPath), "utf8"));
+        assert.equal(manifest.devDependencies["@egeria-systems/standards"], version);
+        assert.equal(manifest.description, "Application-owned local lifecycle witness");
+        assert.equal(manifest.scripts.custom, "node custom-script.mjs");
+        const expectedCheck = "next typegen && tsc --noEmit" + (archivedFixture ? "" : " && node scripts/check-application-boundaries.mjs");
+        assert.equal(manifest.scripts.typecheck, expectedCheck);
+        const state = assertSuccess(core.parseStateJson(await readFile(join(linked, ".egeria/state.json"), "utf8")));
+        assert.equal(state.installedCapabilities.find(value => value.identifier === "standards")?.version, descriptor);
+        const seedPath = resolve(repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${lockFamily}-next-16.4.5`, seed);
+        assert.deepEqual(await readFile(join(linked, "pnpm-lock.yaml")), await readFile(seedPath));
+        await assertExactInstalledAgreement(linked);
+      }, {
+        archivedFixture,
+        async preparePrimary(root) {
+          const path = join(root, manifestPath);
+          const manifest = JSON.parse(await readFile(path, "utf8"));
+          manifest.description = "Application-owned local lifecycle witness";
+          manifest.scripts.custom = "node custom-script.mjs";
+          await writeFile(path, JSON.stringify(manifest, null, 2) + "\n");
+        },
+      });
+    });
+  }
+}
 
 for (const cohort of lifecycleCohorts) for (const profile of ["portfolio", "site"]) {
   testForScope("app-transitions", profile === "portfolio" ? `compiled ${cohort.label} portfolio app transition refuses without admitted visuals` : `compiled ${cohort.label} app transition from ${profile} completes production verification`, async () => {
@@ -5550,7 +5640,7 @@ for (const cohort of lifecycleCohorts) for (const profile of ["portfolio", "site
       assert.deepEqual(state.origin, { profile: "app", recipeVersion: cohort.app });
       assert.deepEqual(state.lastSuccessfulVerification.checks, core.appProfileTransitionPersistedVerificationChecks);
       assert.equal(JSON.parse(await readFile(join(linked, "apps/web/package.json"), "utf8")).devDependencies.vitest, "5.0.3");
-      assert.deepEqual(await readFile(join(linked, "pnpm-lock.yaml")), await readFile(resolve(repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${cohort.appLock}/pnpm-lock.yaml`)));
+      assert.deepEqual(await readFile(join(linked, "pnpm-lock.yaml")), await readFile(resolve(repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${cohort.appLock}/pnpm-lock.standards-0.3.0.yaml`)));
       await assertExactInstalledAgreement(linked);
     }, cohort.generation);
   });
@@ -5745,7 +5835,7 @@ for (const cohort of lifecycleCohorts) for (const profile of ["portfolio", "site
         }
         const foundationLock = profile === "portfolio" ? cohort.portfolioFoundationLock : cohort.siteFoundationLock;
         assert.deepEqual(await readFile(join(linked, "pnpm-lock.yaml")), await readFile(resolve(
-          repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${foundationLock}/pnpm-lock.yaml`,
+          repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${foundationLock}/pnpm-lock.standards-0.3.0.yaml`,
         )));
         await commitAll(linked, `${operation} transactional email`);
         const diagnosis = await executeBuilt(["doctor", "--directory", linked]);
@@ -6446,7 +6536,7 @@ test("application environment CLI generates exact jobs compositions with simulat
       assert.equal(verifications, 1);
       const state = assertSuccess(core.parseStateJson(await readFile(join(destination, ".egeria/state.json"), "utf8")));
       const versions = Object.fromEntries(state.installedCapabilities.map(({ identifier, version }) => [identifier, version]));
-      assert.equal(versions.standards, persistence ? "0.10.0" : "0.9.0");
+      assert.equal(versions.standards, persistence ? "0.12.0" : "0.11.0");
       assert.equal(versions["deployment-cloudflare"], persistence ? "0.18.0" : "0.17.0");
       assert.equal(versions["background-job-delivery"], "0.4.0");
       assert.equal(versions["app-foundation"], "0.3.0");

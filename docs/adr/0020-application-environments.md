@@ -125,7 +125,7 @@ No other architecture is superseded. In particular, retain materialized recipes 
 
 ### Public environment generation activation
 
-The authored integration candidate selects one schema-2 public path: `portfolio@0.12.0`, `site@0.13.0`, and `app@0.3.0`. Project and state schema versions are `2.0.0`; builder compatibility remains `0.0.0`, and public standards/observability package pins remain `0.1.0`/`0.3.0`. There is no legacy generation switch or executable schema-1 installed fallback. Historical templates, fixtures, lockfiles and receipts remain immutable evidence.
+The authored integration candidate selects one schema-2 public path through `portfolio@0.12.0`, `site@0.13.0`, and `app@0.3.0`. Project and state schema versions are `2.0.0` and builder compatibility is `0.0.0`. The [current generation boundary](../architecture/capability-model.md#current-environment-generation) owns the current and retained public package pins. Schema-1 installed controls refuse. Historical templates, fixtures, lockfiles and receipts remain immutable evidence.
 
 This activation replaces only the recipe endpoints retained by [ADR-0013](0013-convergent-app-profile.md) and [ADR-0015](0015-vitest-five-generation.md): `portfolio@0.12.0 -> app@0.3.0` and `site@0.13.0 -> app@0.3.0`, each over the eight analytics/booking/multilingual subsets. It retains the two incoming responsibilities, source-content preservation and every transaction safeguard. Hosted-contact, email/retained-foundation, persistence and jobs-bearing sources refuse. Portfolio admission remains closed until exact new visual inputs and all four image/manifest approvals are satisfied. There is no outgoing app, portfolio-to-site or capability-upgrade edge.
 

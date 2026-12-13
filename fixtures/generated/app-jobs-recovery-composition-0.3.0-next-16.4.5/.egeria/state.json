@@ -15,7 +15,7 @@
       "stateClassifications": [
         "repository-stateful"
       ],
-      "version": "0.9.0"
+      "version": "0.11.0"
     },
     {
       "deliveryMode": "hybrid",
@@ -385,6 +385,19 @@
       "path": "apps/web/tests/integration/health-worker.test.ts"
     },
     {
+      "fingerprint": "sha256:9a7d70e26f818ba82f57e1442f463fd675684da7c94d9461d89161e9e55b8a97",
+      "fingerprintTarget": {
+        "kind": "file"
+      },
+      "identifier": "builder-application-boundary-check",
+      "mergeStrategy": "replace-file",
+      "owner": {
+        "kind": "builder-kernel"
+      },
+      "ownership": "managed",
+      "path": "apps/web/scripts/check-application-boundaries.mjs"
+    },
+    {
       "fingerprint": "sha256:ca516aaec0fe920784fa003ec7c31dd797d0d46662deb8cbd02825222d0f443d",
       "fingerprintTarget": {
         "kind": "file"
@@ -411,7 +424,7 @@
       "path": "apps/web/.env.example"
     },
     {
-      "fingerprint": "sha256:dcfc7c3371e3ece8a27a92379d1ffa2016348936b305f9203c247a4f3b39936c",
+      "fingerprint": "sha256:158665a26fa72aeddbabf694f7bd7ab3d996f1af088383850e13ba178485ebb1",
       "fingerprintTarget": {
         "kind": "file"
       },
@@ -873,7 +886,7 @@
       "path": "apps/web/package.json"
     },
     {
-      "fingerprint": "sha256:c1850885b2eaf24bf28769efab035e68cd60206d1cde61228959b3049fe20cac",
+      "fingerprint": "sha256:cb155d7bf606d3b764a85cabe3c67c96aa751251b0f93ffc62f62555eb204773",
       "fingerprintTarget": {
         "kind": "json-value",
         "pointer": "/scripts/typecheck"
@@ -2263,7 +2276,7 @@
       "path": "apps/web/package.json"
     },
     {
-      "fingerprint": "sha256:d8458336de55b7e4de72711619490a857d1a1f16d2004f2d7e1d2f98ecab84df",
+      "fingerprint": "sha256:ad5cd090b18a403fbe8eb0c4e040fa0f1a63ddd6fd1e0a1d72fbc7e63761965b",
       "fingerprintTarget": {
         "kind": "file"
       },
@@ -2307,7 +2320,7 @@
       "path": "apps/web/package.json"
     },
     {
-      "fingerprint": "sha256:8e633b4f41f99d4c388915bc852f2143cf4e9f5eaad70c76a81d4f4aa629eec1",
+      "fingerprint": "sha256:a09e2d94133d00d7d72ce4dcb988afb0adf5e34fc0dd8068f9fd582899d63034",
       "fingerprintTarget": {
         "kind": "json-value",
         "pointer": "/devDependencies/@egeria-systems~1standards"

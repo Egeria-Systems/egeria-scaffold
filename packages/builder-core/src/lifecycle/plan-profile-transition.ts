@@ -5,8 +5,8 @@ import { loadAppTransitionContentValidators, type AppTransitionContentValidators
 import { appTransitionBaselinePaths, appTransitionVisualProject, appTransitionVisualBookingSettings, appTransitionVisualAnalyticsSettings, verifyAppTransitionVisualInputRecord, prepareAppProfileTransition, selectAppTransitionVisuals, type AppTransitionDisposition, type AppTransitionVisualEvidence, type AppTransitionPreparation, type AppTransitionFailureCode } from "./app-profile-transition.js";
 
 import { createCapabilityCatalogSnapshot } from "../catalog/capability-catalog.js";
-import { readVerifiedProjectSnapshot, verifiedCapabilityPackageVersions } from "../catalog/verified-package-versions.js";
-import type { ManagedSurfaceDescriptor } from "../contracts/capability.js";
+import { packageVersionsFor, readVerifiedProjectSnapshot } from "../catalog/verified-package-versions.js";
+import { standardsViewForVersion, type ManagedSurfaceDescriptor } from "../contracts/capability.js";
 import type { ContractIssue } from "../contracts/result.js";
 import type { InstalledSurface } from "../contracts/state.js";
 import {
@@ -447,7 +447,8 @@ export async function prepareAppProfileTransitionExecution(input: Readonly<{
   if (project.originProfile !== "portfolio" && project.originProfile !== "site") {
     return planningFailure("PROFILE_TRANSITION_SOURCE_UNSUPPORTED");
   }
-  const catalog = createCapabilityCatalogSnapshot(verifiedCapabilityPackageVersions, renderingContext.catalogSnapshot);
+  const packageVersions = packageVersionsFor(renderingContext.catalogSnapshot);
+  const catalog = createCapabilityCatalogSnapshot(packageVersions, renderingContext.catalogSnapshot);
   if (!catalog.ok) {
     return planningFailure("PROJECT_INSPECTION_INVALID");
   }
@@ -458,7 +459,7 @@ export async function prepareAppProfileTransitionExecution(input: Readonly<{
     return planningFailure("PROJECT_STATE_INCOMPATIBLE");
   }
   const renderInput = {
-    projectName: project.project.name, displayName: project.project.displayName, packageVersions: verifiedCapabilityPackageVersions, ...(project.capabilitySettings["booking-calendly"] === undefined ? {} : { bookingCalendly: project.capabilitySettings["booking-calendly"] }), ...(project.capabilitySettings.analytics === undefined ? {} : { analytics: project.capabilitySettings.analytics }), ...(project.selectedCapabilities.includes("multilingual") ? { multilingual: true as const } : {})
+    projectName: project.project.name, displayName: project.project.displayName, packageVersions, ...(project.capabilitySettings["booking-calendly"] === undefined ? {} : { bookingCalendly: project.capabilitySettings["booking-calendly"] }), ...(project.capabilitySettings.analytics === undefined ? {} : { analytics: project.capabilitySettings.analytics }), ...(project.selectedCapabilities.includes("multilingual") ? { multilingual: true as const } : {})
   };
   const sourceResult = await renderSkeleton({ ...renderInput, profile: project.originProfile }, renderingContext);
   const targetResult = await renderSkeleton({ ...renderInput, profile: "app" }, renderingContext);
@@ -524,8 +525,9 @@ export async function prepareAppProfileTransitionExecution(input: Readonly<{
   const currentLock = await reader.readBytes?.("pnpm-lock.yaml");
   const fromLock = resolveRenderedRecipeLockfileVersion(source);
   const toLock = resolveRenderedRecipeLockfileVersion(target);
-  const expectedTargetLock = recipeLockfileVersion(`app-${targetRecipeVersion}`, renderingContext.retainDependencyPolicy);
-  if (fromLock === undefined || toLock !== expectedTargetLock) {
+  const standardsView = standardsViewForVersion(false, renderingContext.catalogSnapshot.standards);
+  if (standardsView === undefined || fromLock === undefined ||
+      toLock !== recipeLockfileVersion(`app-${targetRecipeVersion}`, renderingContext.retainDependencyPolicy, standardsView)) {
     return planningFailure("PROJECT_INSPECTION_INVALID");
   }
   const sourceLock = new Uint8Array(await readFile(createRecipeLockfileUrl(fromLock)));

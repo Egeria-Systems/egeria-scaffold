@@ -4,6 +4,9 @@ import {
   deploymentVersionsFor,
   multilingualCapabilityVersion,
   publicBuildManagedFiles,
+  standardsVersions,
+  standardsVersionFor,
+  standardsViewForVersion,
   supportedDeploymentViews,
   type BackgroundJobDeliveryVersion,
   type CapabilityDescriptor,
@@ -11,6 +14,8 @@ import {
   type InferenceProbe,
   type ManagedSurfaceDescriptor,
   type RetainedDeploymentView,
+  type StandardsCapabilityVersion,
+  type StandardsView,
 } from "../contracts/capability.js";
 import { semanticVersionSchema } from "../contracts/identifiers.js";
 import type {
@@ -28,7 +33,7 @@ export type CapabilityPackageVersions = Readonly<{
 }>;
 
 export type CapabilityCatalogSnapshot = Readonly<{
-  standards: "0.9.0" | "0.10.0";
+  standards: StandardsCapabilityVersion;
   siteRouting: "0.5.0";
   appFoundation: "0.3.0";
   deploymentCloudflare: DeploymentCapabilityVersion;
@@ -38,7 +43,7 @@ export type CapabilityCatalogSnapshot = Readonly<{
 }>;
 
 export const applicationEnvironmentCatalogSnapshot: CapabilityCatalogSnapshot = Object.freeze({
-  standards: "0.9.0",
+  standards: standardsVersions.released.ordinary,
   siteRouting: "0.5.0",
   appFoundation: "0.3.0",
   deploymentCloudflare: deploymentVersionsFor(false, false).current,
@@ -47,7 +52,7 @@ export const applicationEnvironmentCatalogSnapshot: CapabilityCatalogSnapshot = 
 
 export const applicationEnvironmentPersistenceCatalogSnapshot: CapabilityCatalogSnapshot = Object.freeze({
   ...applicationEnvironmentCatalogSnapshot,
-  standards: "0.10.0",
+  standards: standardsVersions.released.persistence,
   deploymentCloudflare: deploymentVersionsFor(true, false).current,
   applicationPersistence: "0.2.0",
 });
@@ -64,17 +69,25 @@ export const applicationEnvironmentPersistenceJobsCatalogSnapshot: CapabilityCat
   backgroundJobDelivery: backgroundJobDeliveryVersions.current,
 });
 
-export function applicationEnvironmentSnapshotFor(persistence: boolean, jobs: boolean, retainDeployment: RetainedDeploymentView): CapabilityCatalogSnapshot {
+export function applicationEnvironmentSnapshotFor(
+  persistence: boolean,
+  jobs: boolean,
+  retainDeployment: RetainedDeploymentView,
+  standardsView: StandardsView = retainDeployment === false ? "released" : "legacy",
+): CapabilityCatalogSnapshot {
   const snapshot = jobs
     ? (persistence ? applicationEnvironmentPersistenceJobsCatalogSnapshot : applicationEnvironmentJobsCatalogSnapshot)
     : (persistence ? applicationEnvironmentPersistenceCatalogSnapshot : applicationEnvironmentCatalogSnapshot);
   const versions = deploymentVersionsFor(persistence, jobs);
   const retainedVersion = retainDeployment === true ? versions.retained
     : retainDeployment === "public-build" ? versions.publicBuild : undefined;
-  if (retainedVersion === undefined) return snapshot;
   return {
-    ...snapshot, deploymentCloudflare: retainedVersion,
-    ...(jobs ? { backgroundJobDelivery: backgroundJobDeliveryVersions.retained } : {}),
+    ...snapshot,
+    standards: standardsVersionFor(standardsView, persistence),
+    ...(retainedVersion === undefined ? {} : {
+      deploymentCloudflare: retainedVersion,
+      ...(jobs ? { backgroundJobDelivery: backgroundJobDeliveryVersions.retained } : {}),
+    }),
   };
 }
 
@@ -87,7 +100,10 @@ export function retainsDeploymentConfiguration(snapshot: CapabilityCatalogSnapsh
 
 const supportedEnvironmentSnapshots = [false, true].flatMap(persistence =>
   [false, true].flatMap(jobs =>
-    supportedDeploymentViews(jobs).map(retainDeployment => applicationEnvironmentSnapshotFor(persistence, jobs, retainDeployment))));
+    supportedDeploymentViews(jobs).flatMap(retainDeployment => [
+      applicationEnvironmentSnapshotFor(persistence, jobs, retainDeployment, "legacy"),
+      ...(retainDeployment === false ? [applicationEnvironmentSnapshotFor(persistence, jobs, false, "released")] : []),
+    ])));
 
 export const applicationEnvironmentScripts = Object.freeze({
   "check:environment": "node scripts/check-application-environment.mjs --local",
@@ -1290,6 +1306,9 @@ function createDescriptors(
         "package-resolution",
         "lint",
         "typecheck",
+        ...(standardsViewForVersion(persistence, snapshot.standards) === "released"
+          ? ["application-provider-boundaries"]
+          : []),
         "unit-tests",
         "component-tests",
         "browser-development",
@@ -2001,7 +2020,12 @@ export function createCapabilityCatalogSnapshot(
     Object.keys(snapshotInput).length === Object.keys(candidate).length &&
     Object.entries(candidate).every(([key, value]) => Reflect.get(snapshotInput, key) === value));
 
-  if (!semanticVersionSchema.safeParse(packageVersions.standards).success) {
+  const standardsView = supportedSnapshot === undefined ? undefined
+    : standardsViewForVersion(supportedSnapshot.applicationPersistence !== undefined, supportedSnapshot.standards);
+  const knownStandardsPin = packageVersions.standards === standardsVersions.legacy.packageVersion ||
+    packageVersions.standards === standardsVersions.released.packageVersion;
+  if (!semanticVersionSchema.safeParse(packageVersions.standards).success ||
+      (knownStandardsPin && standardsView !== undefined && packageVersions.standards !== standardsVersions[standardsView].packageVersion)) {
     versionIssues.push(createPackageVersionIssue("standards", "@egeria-systems/standards"));
   }
   if (!semanticVersionSchema.safeParse(packageVersions.observability).success) {
@@ -2042,6 +2066,7 @@ export function createCapabilityCatalog(
 ): ValidationResult<readonly CapabilityDescriptor[]> {
   return createCapabilityCatalogSnapshot(
     packageVersions,
-    applicationEnvironmentPersistenceJobsCatalogSnapshot,
+    applicationEnvironmentSnapshotFor(true, true, false,
+      packageVersions.standards === standardsVersions.legacy.packageVersion ? "legacy" : "released"),
   );
 }

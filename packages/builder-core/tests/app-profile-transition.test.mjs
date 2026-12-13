@@ -4,7 +4,7 @@ import { registerHooks } from "node:module";
 import test from "node:test";
 import { readArchivedGeneratedFixture } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
 import { createSyntheticAppTransitionAdmission } from "../../../tests/helpers/synthetic-app-transition-admission.mjs";
-import { createGenerationRenderingContext } from "../dist/catalog/verified-package-versions.js";
+import { createGenerationRenderingContext, packageVersionsFor, withStandardsView } from "../dist/catalog/verified-package-versions.js";
 import { createApplicationEnvironmentProfileRecipes } from "../dist/profiles/profile-recipes.js";
 const currentTransitionCohorts = [
   { label: "Current", generation: "current", portfolio: "0.12.0", site: "0.13.0", app: "0.3.0" },
@@ -29,17 +29,18 @@ const git = { ok: true, identity: {
 const checks = ["contracts", "pre-state-inference", "lockfile", "frozen-install", "lint", "typecheck", "unit-tests", "component-tests", "next-build", "opennext-build", "post-state-inference"];
 async function fixture(profile, subset = 0, project = { projectName: "transition-test", displayName: "Private display sentinel" }, generation = "current", retainDependencyPolicy) {
   const request = {
-    profile, ...project, packageVersions: core.verifiedCapabilityPackageVersions, ...(subset & 1 ? { bookingCalendly } : {}), ...(subset & 2 ? { multilingual: true } : {}), ...(subset & 4 ? { analytics } : {})
+    profile, ...project, ...(subset & 1 ? { bookingCalendly } : {}), ...(subset & 2 ? { multilingual: true } : {}), ...(subset & 4 ? { analytics } : {})
   };
   const context = retainDependencyPolicy === undefined ? currentTransitionContexts[generation] : {
-    ...currentTransitionContexts[generation], retainDependencyPolicy,
+    ...withStandardsView(currentTransitionContexts[generation], "legacy"), retainDependencyPolicy,
   };
-  const rendered = await core.renderSkeleton(request, context);
+  const packageVersions = packageVersionsFor(context.catalogSnapshot);
+  const rendered = await core.renderSkeleton({ ...request, packageVersions }, context);
   assert.equal(rendered.ok, true, JSON.stringify(rendered.issues));
-  const target = await core.renderSkeleton({ ...request, profile: "app" }, context);
+  const target = await core.renderSkeleton({ ...request, profile: "app", packageVersions }, context);
   assert.equal(target.ok, true);
   const files = new Map(rendered.value.files.map(({ path, content }) => [path, new Uint8Array(content)]));
-  const lockfile = retainDependencyPolicy === undefined ? "pnpm-lock.yaml" : `pnpm-lock.${retainDependencyPolicy}.yaml`;
+  const lockfile = retainDependencyPolicy === undefined ? "pnpm-lock.standards-0.3.0.yaml" : `pnpm-lock.${retainDependencyPolicy}.yaml`;
   if (retainDependencyPolicy !== undefined) {
     assert.match(decoder.decode(files.get("pnpm-workspace.yaml")), /"eslint@9\.39\.5>cross-spawn": "7\.1\.0"/u);
   }
@@ -570,7 +571,7 @@ test("synthetic wrapper admission refuses changed runtime and lock identities wh
   const cohorts = [
     { context: currentTransitionContexts.current, lock: "app-0.3.0-next-16.4.5" },
   ];
-  const lockFingerprints = await Promise.all(cohorts.map(async ({ lock }) => core.fingerprintFileContent(new Uint8Array(await readFile(new URL(`../lockfiles/web-recipe-${lock}/pnpm-lock.yaml`, import.meta.url))))));
+  const lockFingerprints = await Promise.all(cohorts.map(async ({ lock }) => core.fingerprintFileContent(new Uint8Array(await readFile(new URL(`../lockfiles/web-recipe-${lock}/pnpm-lock.standards-0.3.0.yaml`, import.meta.url))))));
   for (const [cohortIndex, cohort] of cohorts.entries()) {
   const targetLockfileFingerprint = lockFingerprints[cohortIndex];
   for (let subset = 0; subset < 8; subset++) {
@@ -657,7 +658,7 @@ test("historical visual candidates remain inert alongside exact current admissio
     const manifest = JSON.parse(decoder.decode(prepared.value.files.find(({ path }) => path === "apps/web/package.json").content));
     assert.equal(manifest.dependencies.next, generation.next);
     const optionalCapabilities = source.value.project.selectedCapabilities.filter(identifier => ["analytics", "booking-calendly", "multilingual"].includes(identifier));
-    const targetLockfileFingerprint = core.fingerprintFileContent(new Uint8Array(await readFile(new URL(`../lockfiles/web-recipe-${generation.lock}/pnpm-lock.yaml`, import.meta.url))));
+    const targetLockfileFingerprint = core.fingerprintFileContent(new Uint8Array(await readFile(new URL(`../lockfiles/web-recipe-${generation.lock}/pnpm-lock.standards-0.3.0.yaml`, import.meta.url))));
     const identity = { optionalCapabilities, influencingFingerprints: prepared.value.influencingFingerprints, targetLockfileFingerprint };
     assert.equal(policy.verifyAppTransitionVisualInputRecord(identity).ok, false, "new inputs do not inherit historical admission");
     assert.equal(policy.verifyAppTransitionVisualInputRecord({ ...identity, targetLockfileFingerprint: candidate.targetLockfileFingerprint }).ok, false);
@@ -700,7 +701,7 @@ for (const cohort of currentTransitionCohorts) test(`${cohort.label} incoming ap
       const result = await plan(f, await reviewed(f));
       assert.equal(result.ok, true, JSON.stringify(result));
       assert.equal(result.value.target.recipeVersion, cohort.app);
-      assert.equal(result.value.target.capabilities.find(({ identifier }) => identifier === "standards").version, "0.9.0");
+      assert.equal(result.value.target.capabilities.find(({ identifier }) => identifier === "standards").version, "0.11.0");
       assert.equal(result.value.actions.some(({ kind }) => kind.includes("delete")), false);
       assert.equal(result.value.actions.filter(({ path }) => path === "pnpm-lock.yaml").length, 1);
       assert.deepEqual(result.value.requiredApprovals, ["transform", "verified-final-diff"]);
@@ -782,12 +783,13 @@ test("current preparation fingerprints and canonical admission protect exact bas
   const { loadAppTransitionContentValidators } = await import("../dist/lifecycle/app-transition-content-validation.js");
   const { createApplicationEnvironmentProfileRecipes } = await import("../dist/profiles/profile-recipes.js");
   const context = { ...createGenerationRenderingContext(), profiles: createApplicationEnvironmentProfileRecipes() };
-  const previousDependencyContext = { ...context, retainDependencyPolicy: "glob-14.0.6-cross-spawn-7.1.0" };
+  const legacyContext = withStandardsView(context, "legacy");
+  const previousDependencyContext = { ...legacyContext, retainDependencyPolicy: "glob-14.0.6-cross-spawn-7.1.0" };
   const priorTransportContext = { ...previousDependencyContext, retainObservabilityTransport: true };
   const priorNavigationContext = { ...priorTransportContext, retainDuplicateLocalizedNavigation: true };
   const priorSessionContext = { ...priorNavigationContext, retainAnalyticsConsentSession: true };
-  const sectionContext = { ...context, retainAnalyticsConsentSession: true, retainPublicContentRouting: true };
-  const preSectionContext = { ...createGenerationRenderingContext(false, false, false, undefined, false, true, true), retainAnalyticsConsentSession: true };
+  const sectionContext = { ...legacyContext, retainAnalyticsConsentSession: true, retainPublicContentRouting: true };
+  const preSectionContext = { ...withStandardsView(createGenerationRenderingContext(false, false, false, undefined, false, true, true), "legacy"), retainAnalyticsConsentSession: true };
   const predecessorContext = { ...createGenerationRenderingContext(false, false, false, undefined, true, true, true), retainAnalyticsConsentSession: true };
   const retainedContext = createGenerationRenderingContext(false, false, false, true, true, true, true);
   const subsets = {};
@@ -820,8 +822,9 @@ test("current preparation fingerprints and canonical admission protect exact bas
   ]);
   async function prepare(request, renderingContext, historicalHealth = false) {
     const validators = await loadAppTransitionContentValidators(renderingContext);
-    const source = await core.renderSkeleton({ ...request, profile: "portfolio" }, renderingContext);
-    const target = await core.renderSkeleton({ ...request, profile: "app" }, renderingContext);
+    const packageVersions = packageVersionsFor(renderingContext.catalogSnapshot);
+    const source = await core.renderSkeleton({ ...request, profile: "portfolio", packageVersions }, renderingContext);
+    const target = await core.renderSkeleton({ ...request, profile: "app", packageVersions }, renderingContext);
     assert.equal(source.ok, true); assert.equal(target.ok, true);
     const currentFiles = new Map(source.value.files.map(({ path, content }) => [path, content]));
     const before = [...currentFiles].map(([path, content]) => [path, Buffer.from(content)]);
@@ -846,6 +849,7 @@ test("current preparation fingerprints and canonical admission protect exact bas
   }
   const appLockfiles = new URL("../lockfiles/web-recipe-app-0.3.0-next-16.4.5/", import.meta.url);
   const targetLockfileFingerprint = core.fingerprintFileContent(await readFile(new URL("pnpm-lock.yaml", appLockfiles)));
+  const releasedTargetLockfileFingerprint = core.fingerprintFileContent(await readFile(new URL("pnpm-lock.standards-0.3.0.yaml", appLockfiles)));
   const previousTargetLockfileFingerprint = core.fingerprintFileContent(await readFile(new URL("pnpm-lock.glob-14.0.6-cross-spawn-7.1.0.yaml", appLockfiles)));
   const retainedTargetLockfileFingerprint = core.fingerprintFileContent(await readFile(new URL("pnpm-lock.glob-14.0.3-cross-spawn-7.0.6.yaml", appLockfiles)));
   assert.equal(targetLockfileFingerprint, "sha256:dcfc7c3371e3ece8a27a92379d1ffa2016348936b305f9203c247a4f3b39936c");
@@ -870,7 +874,7 @@ test("current preparation fingerprints and canonical admission protect exact bas
     const priorNavigation = await prepare(request, priorNavigationContext);
     const priorTransport = await prepare(request, priorTransportContext);
     const previous = await prepare(request, previousDependencyContext);
-    const current = await prepare(request, context);
+    const current = await prepare(request, legacyContext);
     const optionalCapabilities = current.source.project.selectedCapabilities.filter(identifier => ["analytics", "booking-calendly", "multilingual"].includes(identifier));
     const priorFingerprints = retained.prepared.influencingFingerprints;
     const predecessorFingerprints = predecessor.prepared.influencingFingerprints;
@@ -925,7 +929,11 @@ test("current preparation fingerprints and canonical admission protect exact bas
     assert.deepEqual(currentFingerprints.filter((entry, i) => entry.fingerprint !== previousFingerprints[i].fingerprint)
       .map(entry => entry.path), ["pnpm-workspace.yaml"]);
     assert.equal(currentFingerprints.some(({ path }) => path === "apps/web/tests/unit/localized-content.test.ts"), false);
-    const identity = { optionalCapabilities, influencingFingerprints: currentFingerprints, targetLockfileFingerprint };
+    const released = await prepare(request, context);
+    const identity = {
+      optionalCapabilities, influencingFingerprints: released.prepared.influencingFingerprints,
+      targetLockfileFingerprint: releasedTargetLockfileFingerprint,
+    };
     const retainedIdentity = { optionalCapabilities, influencingFingerprints: priorFingerprints, targetLockfileFingerprint: retainedTargetLockfileFingerprint };
     assert.equal(policy.verifyAppTransitionVisualInputRecord(identity).ok, false, "current preparation remains unadmitted");
     assert.equal(policy.verifyAppTransitionVisualInputRecord(retainedIdentity).ok, false, "retained preparation remains unadmitted");
@@ -933,8 +941,8 @@ test("current preparation fingerprints and canonical admission protect exact bas
       assert.equal(policy.verifyAppTransitionVisualInputRecord({ ...retainedIdentity, influencingFingerprints }).ok, false);
     }
     assert.equal(syntheticPolicy.verifyAppTransitionVisualInputRecord(identity).ok, true);
-    for (const targetLockfileFingerprint of [previousTargetLockfileFingerprint, retainedTargetLockfileFingerprint]) {
-      assert.equal(syntheticPolicy.verifyAppTransitionVisualInputRecord({ ...identity, targetLockfileFingerprint }).ok, false);
+    for (const otherLockfileFingerprint of [targetLockfileFingerprint, previousTargetLockfileFingerprint, retainedTargetLockfileFingerprint]) {
+      assert.equal(syntheticPolicy.verifyAppTransitionVisualInputRecord({ ...identity, targetLockfileFingerprint: otherLockfileFingerprint }).ok, false);
     }
     const baselines = await Promise.all(policy.appTransitionBaselinePaths.map(async (path, index) => ({
       path, content: await readFile(new URL(`../templates/portfolio/apps/web/tests/visual/home-visual.spec.ts-snapshots/app-transition-${subset & 2 ? "multilingual-" : ""}home-${index === 0 ? "desktop" : "mobile"}-chromium-linux.png`, import.meta.url)),

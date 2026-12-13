@@ -94,9 +94,9 @@ test("email composes with explicit app persistence without altering persistence 
 });
 
 for (const [profile, lockfile] of [
-  ["portfolio", "portfolio-0.11.7-foundation-next-16.4.5"],
-  ["site", "app-0.2.7-next-16.4.5"],
-  ["app", "app-0.3.0-next-16.4.5"],
+  ["portfolio", "portfolio-0.11.7-foundation-next-16.4.5-standards-0.3.0"],
+  ["site", "app-0.2.7-next-16.4.5-standards-0.3.0"],
+  ["app", "app-0.3.0-next-16.4.5-standards-0.3.0"],
 ]) {
   test(`environment email selection preserves ${profile} identity without persistence`, async () => {
     const rendered = await renderSkeleton(
@@ -111,7 +111,7 @@ for (const [profile, lockfile] of [
     assert.equal(project.recipeVersion, { portfolio: "0.12.0", site: "0.13.0", app: "0.3.0" }[profile]);
     assert.equal(versions["transactional-email-resend"], "0.2.0");
     assert.equal(versions["app-foundation"], "0.3.0");
-    assert.equal(versions.standards, "0.9.0");
+    assert.equal(versions.standards, "0.11.0");
     assert.equal(versions["deployment-cloudflare"], "0.13.0");
     assert.equal(versions["application-persistence"], undefined);
     assert.equal(versions["site-routing"], profile === "portfolio" ? undefined : "0.5.0");
@@ -142,10 +142,10 @@ test("environment email composes with independently selected current persistence
   assert.equal(versions["transactional-email-resend"], "0.2.0");
   assert.equal(versions["app-foundation"], "0.3.0");
   assert.equal(versions["application-persistence"], "0.2.0");
-  assert.equal(versions.standards, "0.10.0");
+  assert.equal(versions.standards, "0.12.0");
   assert.equal(versions["deployment-cloudflare"], "0.14.0");
   const manifest = JSON.parse(new TextDecoder().decode(files.find(({ path }) => path === "apps/web/package.json").content));
-  assert.equal(resolveRecipeLockfileVersion(project, manifest), "app-0.2.7-persistence-next-16.4.5");
+  assert.equal(resolveRecipeLockfileVersion(project, manifest), "app-0.2.7-persistence-next-16.4.5-standards-0.3.0");
 });
 
 for (const profile of ["portfolio", "site"]) {

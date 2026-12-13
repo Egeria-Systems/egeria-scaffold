@@ -1,4 +1,4 @@
-import { deploymentViewForVersion, publicBuildManagedFiles, supportedDeploymentViews, type CapabilityDescriptor, type RetainedDeploymentView } from "../contracts/capability.js";
+import { deploymentViewForVersion, publicBuildManagedFiles, standardsTypecheck, standardsVersionFor, standardsVersions, standardsViewForVersion, supportedDeploymentViews, type CapabilityDescriptor, type RetainedDeploymentView, type StandardsView } from "../contracts/capability.js";
 import type { ProfileRecipe } from "../contracts/profile.js";
 import { projectConfigurationSchema, type ProjectConfiguration } from "../contracts/project.js";
 import type { ValidationResult } from "../contracts/result.js";
@@ -11,6 +11,7 @@ import { createApplicationEnvironmentProfileRecipes } from "../profiles/profile-
 import { createCachingRepositoryReader } from "../repository/cache-reader.js";
 import type { RepositoryReader } from "../repository/repository-reader.js";
 import { createInstalledManifest } from "../manifest/create-installed-manifest.js";
+import { fingerprintJsonValue } from "../ownership/fingerprint.js";
 import { resolveCapabilities } from "../resolution/resolve-capabilities.js";
 import { stringifyCanonicalJson } from "../serialization/canonical-json.js";
 import { parseProjectYaml, parseStateJson } from "../state/codecs.js";
@@ -19,12 +20,30 @@ import {
   createCapabilityCatalog,
   createCapabilityCatalogSnapshot,
   retainsDeploymentConfiguration,
+  type CapabilityCatalogSnapshot,
+  type CapabilityPackageVersions,
 } from "./capability-catalog.js";
 
 export const verifiedCapabilityPackageVersions = Object.freeze({
-  standards: "0.1.0",
+  standards: standardsVersions.released.packageVersion,
   observability: "0.3.0",
 } as const);
+
+export function packageVersionsFor(snapshot: CapabilityCatalogSnapshot): CapabilityPackageVersions {
+  const view = standardsViewForVersion(snapshot.applicationPersistence !== undefined, snapshot.standards);
+  return view === "legacy" ? { ...verifiedCapabilityPackageVersions, standards: standardsVersions.legacy.packageVersion }
+    : verifiedCapabilityPackageVersions;
+}
+
+export function withStandardsView(
+  context: ApplicationEnvironmentRenderingContext,
+  view: StandardsView,
+): ApplicationEnvironmentRenderingContext {
+  const snapshot = context.catalogSnapshot;
+  return { ...context, catalogSnapshot: {
+    ...snapshot, standards: standardsVersionFor(view, snapshot.applicationPersistence !== undefined),
+  } };
+}
 
 export function createVerifiedCapabilityCatalog(): ValidationResult<readonly CapabilityDescriptor[]> {
   return createCapabilityCatalog(verifiedCapabilityPackageVersions);
@@ -98,7 +117,7 @@ export function createCapabilityChangeRenderingContext(
     preserveInstalledAnalyticsConsent: boolean;
   }>,
 ): ApplicationEnvironmentRenderingContext {
-  const context = createGenerationRenderingContext(
+  const context = withStandardsView(createGenerationRenderingContext(
     target.applicationPersistence,
     target.retainAppFoundation,
     false,
@@ -107,7 +126,7 @@ export function createCapabilityChangeRenderingContext(
     installed.retainSections,
     installed.retainPublicContentRouting,
     installed.retainPersistenceTarget,
-  );
+  ), standardsViewForVersion(installed.catalogSnapshot.applicationPersistence !== undefined, installed.catalogSnapshot.standards) ?? "released");
   return withInstalledChoices(
     context,
     target.preserveInstalledAnalyticsConsent && installed.retainAnalyticsConsentSession === true,
@@ -278,6 +297,35 @@ function installedHealthDeliveryView(state: InstalledState): "retained" | "curre
   return view;
 }
 
+const standardsConfigFingerprints = {
+  legacy: "sha256:d8458336de55b7e4de72711619490a857d1a1f16d2004f2d7e1d2f98ecab84df",
+  released: "sha256:ad5cd090b18a403fbe8eb0c4e040fa0f1a63ddd6fd1e0a1d72fbc7e63761965b",
+} as const;
+
+function hasStandardsManifestFingerprint(
+  state: InstalledState,
+  identifier: string,
+  pointer: string,
+  value: string,
+  capabilityOwned = false,
+): boolean {
+  const manifestPath = "apps/web/package.json";
+  const declarations = state.managedSurfaces.filter(surface => surface.identifier === identifier ||
+    (surface.path === manifestPath && surface.fingerprintTarget.kind === "json-value" && surface.fingerprintTarget.pointer === pointer));
+  const [surface] = declarations;
+  return declarations.length === 1 && surface?.identifier === identifier && surface.path === manifestPath &&
+    (capabilityOwned ? surface.owner.kind === "capability" && surface.owner.identifier === "standards" : surface.owner.kind === "builder-kernel") &&
+    surface.ownership === "merge-managed" && surface.mergeStrategy === "json-property" &&
+    surface.fingerprintTarget.kind === "json-value" && surface.fingerprintTarget.pointer === pointer &&
+    surface.fingerprint === fingerprintJsonValue(value);
+}
+
+function hasStandardsStateAnchors(state: InstalledState, view: StandardsView, foundation: boolean): boolean {
+  return recordedSourceFingerprint(state, "standards", "standards-eslint-configuration", "apps/web/eslint.config.mjs", "managed") === standardsConfigFingerprints[view] &&
+    hasStandardsManifestFingerprint(state, "standards-package", "/devDependencies/@egeria-systems~1standards", standardsVersions[view].packageVersion, true) &&
+    hasStandardsManifestFingerprint(state, "builder-web-typecheck-script", "/scripts/typecheck", standardsTypecheck(view, foundation));
+}
+
 export function createVerifiedProjectSnapshot(
   project: ProjectConfiguration | undefined,
   state: InstalledState | undefined,
@@ -297,6 +345,12 @@ export function createVerifiedProjectSnapshot(
   if (consentView === undefined) return invalidProjectSnapshot();
   const persistence = projectValue.selectedCapabilities.includes("application-persistence");
   const jobs = projectValue.selectedCapabilities.includes("background-job-delivery");
+  const hasInstalledFoundation = stateValue.installedCapabilities.some(({ identifier }) => identifier === "app-foundation");
+  const standardsVersion = stateValue.installedCapabilities.find(({ identifier }) => identifier === "standards")?.version;
+  const standardsView = standardsViewForVersion(persistence, standardsVersion);
+  if (standardsView === undefined || !hasStandardsStateAnchors(stateValue, standardsView, hasInstalledFoundation)) {
+    return invalidProjectSnapshot();
+  }
   const deploymentVersion = stateValue.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare")?.version;
   const deploymentView = deploymentViewForVersion(persistence, jobs, deploymentVersion);
   if (deploymentView === undefined) return invalidProjectSnapshot();
@@ -320,7 +374,7 @@ export function createVerifiedProjectSnapshot(
   if (publicContentRouting === undefined) return invalidProjectSnapshot();
   const persistenceTarget = persistence ? installedPersistenceTarget(projectValue, stateValue) : "current";
   if (persistenceTarget === undefined) return invalidProjectSnapshot();
-  const context = createGenerationRenderingContext(
+  const context = withStandardsView(createGenerationRenderingContext(
     persistence,
     projectValue.selectedCapabilities.includes("app-foundation"),
     jobs,
@@ -329,8 +383,8 @@ export function createVerifiedProjectSnapshot(
     retainsSectionTemplates ? true : undefined,
     publicContentRouting.routing === "retained" ? true : undefined,
     persistenceTarget === "retained" ? true : undefined,
-  );
-  const catalog = createCapabilityCatalogSnapshot(verifiedCapabilityPackageVersions, context.catalogSnapshot);
+  ), standardsView);
+  const catalog = createCapabilityCatalogSnapshot(packageVersionsFor(context.catalogSnapshot), context.catalogSnapshot);
   if (!catalog.ok) return catalog;
   const resolved = resolveCapabilities({ profile: projectValue.originProfile, requestedCapabilities: projectValue.selectedCapabilities }, catalog.value, context.profiles);
   if (!resolved.ok) return invalidProjectSnapshot();
@@ -338,7 +392,6 @@ export function createVerifiedProjectSnapshot(
   if (canonicalInstalledManifest(expectedManifest) !== canonicalInstalledManifest(stateValue.installedCapabilities)) {
     return invalidProjectSnapshot();
   }
-  const hasInstalledFoundation = stateValue.installedCapabilities.some(({ identifier }) => identifier === "app-foundation");
   const healthDelivery = hasInstalledFoundation ? installedHealthDeliveryView(stateValue) : "current";
   if (healthDelivery === undefined) return invalidProjectSnapshot();
   const observabilityTransport = installedObservabilityTransportView(projectValue, stateValue);
@@ -427,14 +480,18 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
       "retainObservabilityTransport" in value && value.retainObservabilityTransport === true;
     const retainResendTransport = typeof value === "object" && value !== null &&
       "retainResendTransport" in value && value.retainResendTransport === true;
+    const snapshot = typeof value === "object" && value !== null && "catalogSnapshot" in value ? value.catalogSnapshot : undefined;
+    const standardsVersion = typeof snapshot === "object" && snapshot !== null && "standards" in snapshot ? snapshot.standards : undefined;
     const serialized = stringifyCanonicalJson(value);
     return [false, true].some((persistence) =>
       [false, true].some((retainFoundation) =>
         [false, true].some((jobs) => supportedDeploymentViews(jobs).some(retainDeployment => {
-          const context = createApplicationEnvironmentRenderingContext(
+          const standardsView = standardsViewForVersion(persistence, standardsVersion);
+          if (standardsView === undefined || (standardsView === "released" && (retainDeployment !== false || retainDependencyPolicy !== undefined))) return false;
+          const context = withStandardsView(createApplicationEnvironmentRenderingContext(
             persistence, retainFoundation, jobs, retainAnalyticsConsent, retainDeployment,
             retainSections, retainPublicContentRouting, retainPersistenceTarget,
-          );
+          ), standardsView);
           return serialized === stringifyCanonicalJson(withInstalledChoices(
             context, priorSession, retainDependencyPolicy, retainHealthDelivery, retainDuplicateLocalizedNavigation,
             retainObservabilityTransport, retainResendTransport,

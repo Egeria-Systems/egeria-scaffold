@@ -528,12 +528,16 @@ The [bounded jobs repair](../roadmaps/program-roadmap.md#one-time-2026-11-15-bac
 
 The public parser, runner, codecs and renderer now share schema `2.0.0` and the three recipes `portfolio@0.12.0`, `site@0.13.0` and `app@0.3.0`. This is an authored source candidate with acceptance still open. Literal provider destinations are rejected before adapter access; configuration supplies destinations at their owning build/runtime boundary. Missing, unknown, retired or mixed installed controls refuse and never select default generation implicitly. Read-only inference, diagnostics and diff do not install dependencies.
 
-| Installed selection | Standards | Retained deployment | Fresh deployment | Foundation when selected |
-| --- | --- | --- | --- | --- |
-| Plain | `0.9.0` | `0.9.0` | `0.13.0` | `0.3.0` |
-| Persistence | `0.10.0` | `0.10.0` | `0.14.0` | `0.3.0` |
-| Jobs | `0.9.0` | `0.11.0` or `0.15.0` | `0.17.0` | `0.3.0` |
-| Persistence and jobs | `0.10.0` | `0.12.0` or `0.16.0` | `0.18.0` | `0.3.0` |
+| Installed selection | Legacy Standards | Released Standards | Retained deployment | Fresh deployment | Foundation when selected |
+| --- | --- | --- | --- | --- | --- |
+| Plain | `0.9.0` | `0.11.0` | `0.9.0` | `0.13.0` | `0.3.0` |
+| Persistence | `0.10.0` | `0.12.0` | `0.10.0` | `0.14.0` | `0.3.0` |
+| Jobs | `0.9.0` | `0.11.0` | `0.11.0` or `0.15.0` | `0.17.0` | `0.3.0` |
+| Persistence and jobs | `0.10.0` | `0.12.0` | `0.12.0` or `0.16.0` | `0.18.0` | `0.3.0` |
+
+Fresh recipes use the public `@egeria-systems/standards@0.3.0` package from the emitted frozen lock. Generated lint enforces the released provider import policy. Projects with App Foundation run the published public-signature check after `next typegen && tsc --noEmit`. Application code uses provider-neutral ports, and concrete integrations stay in their established adapters and composition roots.
+
+The installed Standards descriptor, package pin, ESLint configuration, typecheck command and lock identify one family. Legacy installs keep npm `0.1.0` and their exact archived controls. Persistence changes and incoming app transitions retain the installed family. The released Standards certification record is pending. [Standards capability registry](../../certifications/capabilities.json)
 
 The four retained jobs deployment versions pair with jobs `0.3.0`. Fresh jobs `0.4.0` pairs only with deployment `0.17.0` or `0.18.0`, selected by persistence. [ADR-0019](../adr/0019-background-job-delivery.md#contract-owners-and-evidence) owns the checked consumption attempt. Mixed tuples refuse.
 

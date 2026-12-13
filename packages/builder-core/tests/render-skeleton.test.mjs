@@ -9,6 +9,7 @@ import test from "node:test";
 import { parseDocument } from "yaml";
 import { assertInstalledConsent, consentWitnesses, readConsentView } from "./helpers/analytics-consent-view.mjs";
 
+import { packageVersionsFor, withStandardsView } from "../dist/catalog/verified-package-versions.js";
 import { createTemplateCatalog } from "../dist/generation/template-catalog.js";
 import {
   deriveTemplateDestination,
@@ -24,7 +25,7 @@ const tokens = {
 test("current recipes own the lint patch and select exact optional dependency families", async () => {
   const core = await import("../dist/index.js");
   const { createGenerationRenderingContext, createVerifiedProjectSnapshot } = await import("../dist/catalog/verified-package-versions.js");
-  const { resolveRecipeLockfileVersion } = await import("../dist/generation/recipe-lockfiles.js");
+  const { createRecipeLockfileUrl, resolveRecipeLockfileVersion } = await import("../dist/generation/recipe-lockfiles.js");
   const recipes = { portfolio: "0.12.0", site: "0.13.0", app: "0.3.0" };
   const patchPath = "patches/next-eslint-plugin-next.patch";
   const patch = await readFile(new URL("../templates/common/literal-lint-roots/patches/next-eslint-plugin-next.patch", import.meta.url));
@@ -52,7 +53,7 @@ test("current recipes own the lint patch and select exact optional dependency fa
         : profile === "site" && foundation ? "app-0.2.7"
         : profile === "portfolio" && foundation ? "portfolio-0.11.7-foundation"
         : profile + "-" + recipes[profile];
-      const expectedLock = retainedLock + "-next-16.4.5";
+      const expectedLock = retainedLock + "-next-16.4.5-standards-0.3.0";
       assert.equal(resolveRecipeLockfileVersion(current.project, manifest), expectedLock);
       for (const next of ["16.3.8", "16.4.0", "^16.4.5", "16.4.6"]) {
         assert.equal(resolveRecipeLockfileVersion(current.project, { ...manifest, dependencies: { ...manifest.dependencies, next } }), undefined);
@@ -60,7 +61,7 @@ test("current recipes own the lint patch and select exact optional dependency fa
       for (const vitest of ["4.1.10", "4.1.11", "5.0.0", "^5.0.3"]) {
         assert.equal(resolveRecipeLockfileVersion(current.project, { ...manifest, devDependencies: { ...manifest.devDependencies, vitest } }), undefined);
       }
-      const lockfile = parseDocument(await readFile(new URL("../lockfiles/web-recipe-" + expectedLock + "/pnpm-lock.yaml", import.meta.url), "utf8")).toJS();
+      const lockfile = parseDocument(await readFile(createRecipeLockfileUrl(expectedLock), "utf8")).toJS();
       assert.deepEqual(lockfile.overrides, policy.overrides);
       assert.deepEqual(assertSuccess(createVerifiedProjectSnapshot(current.project, renderingState(core, current))).renderingContext, createGenerationRenderingContext(options.applicationPersistence === true, foundation, options.backgroundJobDelivery === true));
     }
@@ -73,10 +74,10 @@ test("current recipes own the lint patch and select exact optional dependency fa
 test("current installed projects preserve their exact generated dependency bytes", async () => {
   const core = await import("../dist/index.js");
   const { readVerifiedProjectSnapshot } = await import("../dist/catalog/verified-package-versions.js");
-  const { resolveRecipeLockfileVersion } = await import("../dist/generation/recipe-lockfiles.js");
+  const { createRecipeLockfileUrl, resolveRecipeLockfileVersion } = await import("../dist/generation/recipe-lockfiles.js");
   for (const [root, profile, projectName, displayName, persistent, lock] of [
-    ["portfolio-0.12.0-next-16.4.5", "portfolio", "acme-portfolio", "Acme Portfolio", false, "portfolio-0.12.0-next-16.4.5"],
-    ["app-persistence-0.3.0-next-16.4.5", "app", "acme-app-persistence", "Acme App Persistence", true, "app-0.2.7-persistence-next-16.4.5"],
+    ["portfolio-0.12.0-next-16.4.5", "portfolio", "acme-portfolio", "Acme Portfolio", false, "portfolio-0.12.0-next-16.4.5-standards-0.3.0"],
+    ["app-persistence-0.3.0-next-16.4.5", "app", "acme-app-persistence", "Acme App Persistence", true, "app-0.2.7-persistence-next-16.4.5-standards-0.3.0"],
   ]) {
     const fixture = new URL("../../../fixtures/generated/" + root + "/", import.meta.url);
     const reader = core.createFileSystemRepositoryReader(fileURLToPath(fixture));
@@ -125,7 +126,7 @@ test("persistence target views preserve installed bytes independently of public 
     profile: "app", projectName: "acme-app-persistence", displayName: "Acme App Persistence",
     packageVersions: core.verifiedCapabilityPackageVersions, applicationPersistence: true,
   };
-  const installed = assertSuccess(await core.renderSkeleton(request, snapshot.renderingContext));
+  const installed = assertSuccess(await core.renderSkeleton({ ...request, packageVersions: packageVersionsFor(snapshot.renderingContext.catalogSnapshot) }, snapshot.renderingContext));
   const fresh = assertSuccess(await core.renderSkeleton(request));
   const persistencePaths = new Set([
     "apps/web/src/configuration/application-database.ts",
@@ -158,8 +159,9 @@ test("persistence target views preserve installed bytes independently of public 
   assert.equal(installed.files.some(file => file.path === globPatch), false);
   assert.equal(createHash("sha256").update(fresh.files.find(file => file.path === globPatch).content).digest("hex"),
     "d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca");
+  const standardsPaths = new Set(["apps/web/eslint.config.mjs", "apps/web/package.json", "apps/web/scripts/check-application-boundaries.mjs"]);
   const sharedFiles = ({ files }) => snapshotBytes(files.filter(({ path }) =>
-    path !== workspacePath && path !== globPatch && !persistencePaths.has(path) && !healthPaths.has(path) && !transportPaths.has(path)));
+    path !== workspacePath && path !== globPatch && !standardsPaths.has(path) && !persistencePaths.has(path) && !healthPaths.has(path) && !transportPaths.has(path)));
   assert.deepEqual(sharedFiles(fresh), sharedFiles(installed));
 
   const mappingPath = "apps/web/src/configuration/application-database.ts";
@@ -260,7 +262,7 @@ test("installed rendering binds the workspace policy to its family and recognize
   for (const result of [select(workspace, lock), select(workspace), select(workspace, { ...lock, fingerprint: core.fingerprintFileContent(Buffer.from("verifier-provided lock")) })]) {
     const snapshot = assertSuccess(result);
     const reconstructed = assertSuccess(await core.renderSkeleton({ profile: "site", projectName: project.project.name, displayName: project.project.displayName,
-      packageVersions: core.verifiedCapabilityPackageVersions }, snapshot.renderingContext));
+      packageVersions: packageVersionsFor(snapshot.renderingContext.catalogSnapshot) }, snapshot.renderingContext));
     assert.deepEqual(reconstructed.files.find(f => f.path === workspace.path).content, files.get(workspace.path));
   }
   for (const result of [
@@ -296,7 +298,7 @@ test("installed dependency views bind the current managed glob patch to its work
   ]) assert.equal(createVerifiedProjectSnapshot(current.project, { ...state, managedSurfaces: [...neighbors, ...declarations] }).ok, false);
   assert.equal(createVerifiedProjectSnapshot({ ...current.project, ejectedAreas: [path] }, state).ok, false);
   assert.equal(createVerifiedProjectSnapshot(current.project, { ...state, ejections: [path] }).ok, false);
-  const archived = assertSuccess(await core.renderSkeleton(request, { ...core.createApplicationEnvironmentRenderingContext(), retainDependencyPolicy: true }));
+  const archived = assertSuccess(await core.renderSkeleton({ ...request, packageVersions: { ...request.packageVersions, standards: "0.1.0" } }, { ...withStandardsView(core.createApplicationEnvironmentRenderingContext(), "legacy"), retainDependencyPolicy: true }));
   const archivedState = renderingState(core, archived);
   assert.equal(archived.files.some(file => file.path === path), false);
   assert.equal(archivedState.managedSurfaces.some(surface => surface.path === path), false);
@@ -6214,7 +6216,7 @@ test("rendering returns isolated byte arrays and performs no repository write", 
 
 const applicationEnvironmentContext = {
   projectSchemaVersion: "2.0.0",
-  catalogSnapshot: { standards: "0.9.0", siteRouting: "0.5.0", appFoundation: "0.3.0", deploymentCloudflare: "0.13.0", transactionalEmailResend: "0.2.0" },
+  catalogSnapshot: { standards: "0.11.0", siteRouting: "0.5.0", appFoundation: "0.3.0", deploymentCloudflare: "0.13.0", transactionalEmailResend: "0.2.0" },
   profiles: [
     { identifier: "portfolio", schemaVersion: "1.0.0", recipeVersion: "0.12.0", defaultCapabilities: ["standards", "content-files", "section-composition", "deployment-cloudflare", "observability"] },
     { identifier: "site", schemaVersion: "1.0.0", recipeVersion: "0.13.0", defaultCapabilities: ["standards", "content-files", "section-composition", "deployment-cloudflare", "observability", "site-routing"] },
@@ -6243,7 +6245,7 @@ test("fresh jobs require a source revision when Next generates a build ID", asyn
   for (const [withJobs, retained] of [[true, false], [true, "public-build"], [true, true], [false, false]]) {
     const context = core.createGenerationRenderingContext(false, false, withJobs, undefined, retained);
     const rendered = assertSuccess(await core.renderSkeleton({ profile: "app", projectName: "jobs-build",
-      displayName: "Jobs build", packageVersions: core.verifiedCapabilityPackageVersions,
+      displayName: "Jobs build", packageVersions: packageVersionsFor(context.catalogSnapshot),
       ...(withJobs ? { backgroundJobDelivery: true } : {}) }, context));
     const root = await mkdtemp(join(tmpdir(), "jobs-build-id-"));
     try {
@@ -6692,7 +6694,7 @@ test("environment analytics rendering composes every profile with selection-only
 
 test("fresh security declarations match their locked Next across supported dependency families", async () => {
   const core = await import("../dist/index.js");
-  const { resolveRecipeLockfileVersion } = await import("../dist/generation/recipe-lockfiles.js");
+  const { createRecipeLockfileUrl, resolveRecipeLockfileVersion } = await import("../dist/generation/recipe-lockfiles.js");
   for (const profile of ["portfolio", "site", "app"]) {
     for (const options of [{}, { transactionalEmailResend: true }, { backgroundJobDelivery: true }, ...(profile === "app" ? [{ applicationPersistence: true }, { applicationPersistence: true, transactionalEmailResend: true }, { applicationPersistence: true, backgroundJobDelivery: true }] : [])]) {
       const rendered = assertSuccess(await core.renderSkeleton({ profile, projectName: "declared-next", displayName: "Declared Next", packageVersions: core.verifiedCapabilityPackageVersions, ...options }));
@@ -7312,7 +7314,7 @@ test("environment release workflows freeze one source then gate separate staging
 
 test("current generation owns literal lint patches across foundation and persistence combinations", async () => {
   const core = await import("../dist/index.js");
-  const { resolveRecipeLockfileVersion } = await import("../dist/generation/recipe-lockfiles.js");
+  const { createRecipeLockfileUrl, resolveRecipeLockfileVersion } = await import("../dist/generation/recipe-lockfiles.js");
   const patchPath = "patches/next-eslint-plugin-next.patch";
   const patch = await readFile(new URL("../templates/common/literal-lint-roots/patches/next-eslint-plugin-next.patch", import.meta.url));
   for (const profile of ["portfolio", "site", "app"]) {
@@ -7333,8 +7335,8 @@ test("current generation owns literal lint patches across foundation and persist
         : profile === "app" ? "app-0.3.0-next-16.4.5"
         : foundation ? profile === "portfolio" ? "portfolio-0.11.7-foundation-next-16.4.5" : "app-0.2.7-next-16.4.5"
         : profile === "portfolio" ? "portfolio-0.12.0-next-16.4.5" : "site-0.13.0-next-16.4.5";
-      assert.equal(resolveRecipeLockfileVersion(rendered.project, manifest), expectedLock);
-      const lock = parseDocument(await readFile(new URL(`../lockfiles/web-recipe-${expectedLock}/pnpm-lock.yaml`, import.meta.url), "utf8")).toJS();
+      assert.equal(resolveRecipeLockfileVersion(rendered.project, manifest), `${expectedLock}-standards-0.3.0`);
+      const lock = parseDocument(await readFile(new URL(`../lockfiles/web-recipe-${expectedLock}/pnpm-lock.standards-0.3.0.yaml`, import.meta.url), "utf8")).toJS();
       assert.equal(lock.patchedDependencies[plugin], createHash("sha256").update(patch).digest("hex"));
     }
   }

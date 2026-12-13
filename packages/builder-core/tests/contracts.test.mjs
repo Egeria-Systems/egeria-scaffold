@@ -1434,7 +1434,8 @@ test("default state parsing enforces the exact current tuple and verification ve
 
 test("application environment catalog admits only the complete common tuple with owned target surfaces", () => {
   const snapshot = { standards: "0.9.0", siteRouting: "0.5.0", appFoundation: "0.3.0", deploymentCloudflare: "0.9.0", transactionalEmailResend: "0.2.0" };
-  const result = contracts.createCapabilityCatalogSnapshot(contracts.verifiedCapabilityPackageVersions, snapshot);
+  const legacyPackages = { ...contracts.verifiedCapabilityPackageVersions, standards: "0.1.0" };
+  const result = contracts.createCapabilityCatalogSnapshot(legacyPackages, snapshot);
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.deepEqual(result.value.map(({ identifier }) => identifier).sort(), ["analytics", "app-foundation", "booking-calendly", "contact-form-web3forms", "content-files", "deployment-cloudflare", "multilingual", "observability", "section-composition", "site-routing", "standards", "transactional-email-resend"]);
   for (const persistence of [false, true]) for (const jobs of [false, true]) {
@@ -1442,7 +1443,7 @@ test("application environment catalog admits only the complete common tuple with
     const candidate = contracts.createCapabilityCatalogSnapshot(contracts.verifiedCapabilityPackageVersions, context.catalogSnapshot);
     assert.equal(candidate.ok, true, JSON.stringify(candidate));
     const standards = candidate.value.find(({ identifier }) => identifier === "standards");
-    assert.equal(standards.version, persistence ? "0.10.0" : "0.9.0");
+    assert.equal(standards.version, persistence ? "0.12.0" : "0.11.0");
     assert.deepEqual(standards.environmentVariables, ["DEPLOY_URL", "EXPECTED_REVISION"]);
     assert.deepEqual(standards.secrets, ["CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET", "GITHUB_TOKEN"]);
   }
@@ -1493,10 +1494,10 @@ test("public generation selects the exact environment tuple", () => {
     ["portfolio", "0.12.0"], ["site", "0.13.0"], ["app", "0.3.0"],
   ]);
   const publicContext = snapshots.createGenerationRenderingContext();
-  assert.equal(publicContext.catalogSnapshot.standards, "0.9.0");
-  assert.equal(snapshots.createGenerationRenderingContext(true).catalogSnapshot.standards, "0.10.0");
+  assert.equal(publicContext.catalogSnapshot.standards, "0.11.0");
+  assert.equal(snapshots.createGenerationRenderingContext(true).catalogSnapshot.standards, "0.12.0");
   const internal = contracts.createApplicationEnvironmentRenderingContext();
-  assert.equal(internal.catalogSnapshot.standards, "0.9.0");
+  assert.equal(internal.catalogSnapshot.standards, "0.11.0");
   assert.equal(internal.profiles.find(({ identifier }) => identifier === "portfolio").recipeVersion, "0.12.0");
 });
 
@@ -1566,7 +1567,6 @@ test("current deployment families preserve supported installed combinations and 
         assert.equal(contracts.parseStateJson(JSON.stringify(candidate)).ok, true, label);
         assert.equal(snapshots.createVerifiedProjectSnapshot(project, candidate).ok, true, label);
       }
-      const retainedDeploymentVersion = jobsVersion === undefined ? (persistence ? "0.10.0" : "0.9.0") : undefined;
 
       for (const version of [
         "0.3.1", "0.4.1", "0.5.1", "0.6.1",
@@ -1577,7 +1577,7 @@ test("current deployment families preserve supported installed combinations and 
           installedCapabilities: installedCapabilities.map(capability =>
             capability.identifier === "deployment-cloudflare" ? { ...capability, version } : capability),
         };
-        assert.equal(contracts.parseStateJson(JSON.stringify(changed)).ok, version === retainedDeploymentVersion, `${label}: deployment ${version}`);
+        assert.equal(contracts.parseStateJson(JSON.stringify(changed)).ok, false, `${label}: deployment ${version}`);
         assert.equal(snapshots.createVerifiedProjectSnapshot(project, changed).ok, false, label);
       }
 

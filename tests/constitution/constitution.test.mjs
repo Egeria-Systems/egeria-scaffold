@@ -4525,6 +4525,7 @@ test("executable capability certification ownership is current", async () => {
     ["background-job-delivery", "docs/superpowers/plans/2026-11-20-background-job-checked-attempt-certification-handoff.md"],
     ["deployment-cloudflare", "docs/superpowers/plans/2026-11-20-deployment-job-build-identity-certification-handoff.md"],
     ["multilingual", `docs/superpowers/plans/capability-repairs/2026-11-18-multilingual-section-links-${compactLabel("gate", "-", "2")}.md`],
+    ["standards", "docs/superpowers/plans/2026-12-12-released-standards-certification.md"],
   ]);
   for (const [identifier, record] of Object.entries(registry.records)) {
     assert.match(record.status, /^(?:pending|certified)$/u, identifier);

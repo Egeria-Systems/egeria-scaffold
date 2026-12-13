@@ -26,7 +26,7 @@ async function assertCohort(repo, cohort, profile, persistent = false) {
   assert.equal(project.ok, true, JSON.stringify(project));
   assert.deepEqual(state.value.origin, { profile, recipeVersion: cohort.versions[profile] });
   assert.equal(project.value.recipeVersion, cohort.versions[profile]);
-  assert.deepEqual(repo.files.get("pnpm-lock.yaml"), new Uint8Array(await readFile(new URL(`../lockfiles/${persistent ? cohort.persistenceLock : cohort.foundationLocks[profile]}/pnpm-lock.yaml`, import.meta.url))));
+  assert.deepEqual(repo.files.get("pnpm-lock.yaml"), new Uint8Array(await readFile(new URL(`../lockfiles/${persistent ? cohort.persistenceLock : cohort.foundationLocks[profile]}/pnpm-lock.standards-0.3.0.yaml`, import.meta.url))));
 }
 
 async function repository(profile = "portfolio", options = {}) {

@@ -24,14 +24,14 @@ import { parse as parseYaml } from "yaml";
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const portfolioRecipeLockfile = resolve(
   packageRoot,
-  "lockfiles/web-recipe-portfolio-0.12.0-next-16.4.5/pnpm-lock.yaml",
+  "lockfiles/web-recipe-portfolio-0.12.0-next-16.4.5/pnpm-lock.standards-0.3.0.yaml",
 );
 const portfolioRecipeIdentity = Object.freeze({
   originProfile: "portfolio",
   recipeVersion: "0.12.0",
 });
 const core = await import(pathToFileURL(resolve(packageRoot, "dist/index.js")));
-const { createGenerationRenderingContext } = await import(
+const { createGenerationRenderingContext, withStandardsView } = await import(
   pathToFileURL(resolve(packageRoot, "dist/catalog/verified-package-versions.js")),
 );
 const verifierModule = await import(
@@ -77,7 +77,7 @@ test("application environment dependency locks reject retired recipe identities"
     const manifestBytes = rendered.files.find(({ path }) => path === "apps/web/package.json").content;
     const manifest = JSON.parse(new TextDecoder().decode(manifestBytes));
     assert.equal(manifest.dependencies.next, "16.4.5");
-    assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(rendered.project, manifest), `${profile}-${candidateVersion}-next-16.4.5`);
+    assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(rendered.project, manifest), `${profile}-${candidateVersion}-next-16.4.5-standards-0.3.0`);
     assert.equal(recipeLockfiles.resolveRecipeLockfileVersion({ ...rendered.project, recipeVersion: retainedVersion }, manifest), undefined);
     for (const [section, key, version] of [
       ["dependencies", "next", "16.3.1"],
@@ -90,7 +90,7 @@ test("application environment dependency locks reject retired recipe identities"
       }), undefined);
     }
     assert.equal(recipeLockfiles.resolveRecipeLockfileVersion({ ...rendered.project, recipeVersion: "unknown" }, manifest), undefined);
-    const lockPath = resolve(packageRoot, `lockfiles/web-recipe-${profile}-${candidateVersion}-next-16.4.5/pnpm-lock.yaml`);
+    const lockPath = resolve(packageRoot, `lockfiles/web-recipe-${profile}-${candidateVersion}-next-16.4.5/pnpm-lock.standards-0.3.0.yaml`);
     const lockBytes = await readFile(lockPath);
     const lock = parseYaml(lockBytes.toString("utf8"));
     const workspace = parseYaml(new TextDecoder().decode(rendered.files.find(({ path }) => path === "pnpm-workspace.yaml").content));
@@ -260,8 +260,8 @@ test("application environment generation rejects malformed and mismatched select
 });
 
 for (const [profile, expectedLock] of [
-  ["portfolio", "portfolio-0.11.7-foundation-next-16.4.5"],
-  ["site", "app-0.2.7-next-16.4.5"],
+  ["portfolio", "portfolio-0.11.7-foundation-next-16.4.5-standards-0.3.0"],
+  ["site", "app-0.2.7-next-16.4.5-standards-0.3.0"],
 ]) {
   test(`environment ${profile} email foundation prepares the matching security lock`, async () => {
     for (const transactionalEmailResend of [true, false]) {
@@ -359,7 +359,8 @@ test("new projects use current dependencies while preserving other installed ren
         verifier: { ...createFakeVerifier().verifier, prepareLockfile: verifierModule.prepareLockfile },
       }));
       for (const path of paths) {
-        const expected = path === routing && context === historical ? retainedRouting : current.get(path);
+        const expected = path === routing && context === historical ? retainedRouting :
+          path === "pnpm-lock.yaml" && context === historical ? "sha256:233140ca560824db1ed90cc512f9d2f46d461141f919719c2456e214767c50dd" : current.get(path);
         assert.equal(core.fingerprintFileContent(await readFile(join(destination, path))), expected, path);
         assert.equal(generated.state.managedSurfaces.find(surface => surface.path === path).fingerprint, expected, path);
       }
@@ -454,9 +455,10 @@ test("app lockfile selection requires exact profile, recipe, Next, ESLint, and E
   const identity = { originProfile: "app", recipeVersion: "0.3.0" };
   const manifest = {
     dependencies: { next: "16.4.5", effect: "4.0.0-rc.112" },
-    devDependencies: { "eslint-config-next": "16.3.3", vitest: "5.0.3" },
+    devDependencies: { "@egeria-systems/standards": "0.3.0", "eslint-config-next": "16.3.3", vitest: "5.0.3" },
+    scripts: { typecheck: "next typegen && tsc --noEmit && node scripts/check-application-boundaries.mjs" },
   };
-  assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(identity, manifest), "app-0.3.0-next-16.4.5");
+  assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(identity, manifest), "app-0.3.0-next-16.4.5-standards-0.3.0");
   for (const changed of [
     { ...identity, originProfile: "site" },
     { ...identity, recipeVersion: "0.2.0" },
@@ -472,8 +474,8 @@ test("app lockfile selection requires exact profile, recipe, Next, ESLint, and E
       ...manifest, [section]: { ...manifest[section], [key]: "16.3.0" },
     }), undefined);
   }
-  assert.equal(new URL(recipeLockfiles.createRecipeLockfileUrl("app-0.3.0-next-16.4.5")).pathname,
-    resolve(packageRoot, "lockfiles/web-recipe-app-0.3.0-next-16.4.5/pnpm-lock.yaml"));
+  assert.equal(new URL(recipeLockfiles.createRecipeLockfileUrl("app-0.3.0-next-16.4.5-standards-0.3.0")).pathname,
+    resolve(packageRoot, "lockfiles/web-recipe-app-0.3.0-next-16.4.5/pnpm-lock.standards-0.3.0.yaml"));
 });
 
 test("Worker integration verifier records execution only for the exact owned script", async () => {
@@ -645,8 +647,8 @@ test("persistence binding verification refuses missing or substituted commands a
 
 test("persistence lock selection requires the exact compatible optional packages", () => {
   const identity = { originProfile: "app", recipeVersion: "0.3.0" };
-  const manifest = { dependencies: { next: "16.4.5", effect: "4.0.0-rc.112", "drizzle-orm": "0.45.2" }, devDependencies: { "eslint-config-next": "16.3.3", vitest: "5.0.3", "drizzle-kit": "0.31.10", "@cloudflare/workers-types": "5.20261006.1" } };
-  assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(identity, manifest), "app-0.2.7-persistence-next-16.4.5");
+  const manifest = { dependencies: { next: "16.4.5", effect: "4.0.0-rc.112", "drizzle-orm": "0.45.2" }, devDependencies: { "eslint-config-next": "16.3.3", vitest: "5.0.3", "@egeria-systems/standards": "0.3.0", "drizzle-kit": "0.31.10", "@cloudflare/workers-types": "5.20261006.1" }, scripts: { typecheck: "next typegen && tsc --noEmit && node scripts/check-application-boundaries.mjs" } };
+  assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(identity, manifest), "app-0.2.7-persistence-next-16.4.5-standards-0.3.0");
   assert.equal(recipeLockfiles.resolveRecipeLockfileVersion({ ...identity, recipeVersion: "0.2.0" }, manifest), undefined);
   for (const [section, key] of [["dependencies", "drizzle-orm"], ["devDependencies", "drizzle-kit"], ["devDependencies", "@cloudflare/workers-types"]]) {
     for (const version of [undefined, "latest", "0.1.0", "5.20260730.1"]) {
@@ -654,7 +656,7 @@ test("persistence lock selection requires the exact compatible optional packages
     }
   }
   assert.equal(recipeLockfiles.resolveRecipeLockfileVersion({ ...identity, recipeVersion: "0.1.0" }, manifest), undefined);
-  assert.equal(recipeLockfiles.createRecipeLockfileUrl("app-0.2.7-persistence-next-16.4.5").pathname, resolve(packageRoot, "lockfiles/web-recipe-app-0.2.7-persistence-next-16.4.5/pnpm-lock.yaml"));
+  assert.equal(recipeLockfiles.createRecipeLockfileUrl("app-0.2.7-persistence-next-16.4.5-standards-0.3.0").pathname, resolve(packageRoot, "lockfiles/web-recipe-app-0.2.7-persistence-next-16.4.5/pnpm-lock.standards-0.3.0.yaml"));
 });
 
 test("environment persistence uses current dependency locks and refuses retired cohorts", async () => {
@@ -664,7 +666,7 @@ test("environment persistence uses current dependency locks and refuses retired 
   }, core.createApplicationEnvironmentRenderingContext(true)));
   const manifestBytes = rendered.files.find(({ path }) => path === "apps/web/package.json").content;
   const manifest = JSON.parse(new TextDecoder().decode(manifestBytes));
-  const bytes = await readFile(resolve(packageRoot, "lockfiles/web-recipe-app-0.2.7-persistence-next-16.4.5/pnpm-lock.yaml"));
+  const bytes = await readFile(resolve(packageRoot, "lockfiles/web-recipe-app-0.2.7-persistence-next-16.4.5/pnpm-lock.standards-0.3.0.yaml"));
   const lock = parseYaml(bytes.toString("utf8"));
   for (const [importer, path] of [[".", "package.json"], ["apps/web", "apps/web/package.json"]]) {
     const actual = JSON.parse(new TextDecoder().decode(rendered.files.find(file => file.path === path).content));
@@ -682,7 +684,7 @@ test("environment persistence uses current dependency locks and refuses retired 
   assert.deepEqual(lock.patchedDependencies, patchHashes);
   assert.equal(rendered.project.recipeVersion, "0.3.0");
   assert.equal(manifest.dependencies.next, "16.4.5");
-  assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(rendered.project, manifest), "app-0.2.7-persistence-next-16.4.5");
+  assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(rendered.project, manifest), "app-0.2.7-persistence-next-16.4.5-standards-0.3.0");
   assert.equal(recipeLockfiles.resolveRecipeLockfileVersion({ originProfile: "app", recipeVersion: "0.2.2" }, manifest), undefined);
   assert.equal(recipeLockfiles.resolveRecipeLockfileVersion({ originProfile: "app", recipeVersion: "0.2.3" }, manifest), undefined);
   assert.equal(recipeLockfiles.resolveRecipeLockfileVersion({ originProfile: "app", recipeVersion: "0.2.7" }, manifest), undefined);
@@ -893,7 +895,8 @@ test("lockfile preparation rejects a byte-identical replacement root", async (co
     join(source, "apps/web/package.json"),
     `${JSON.stringify({
       dependencies: { next: "16.4.5" },
-      devDependencies: { "eslint-config-next": "16.3.0", vitest: "5.0.3" },
+      devDependencies: { "eslint-config-next": "16.3.0", vitest: "5.0.3", "@egeria-systems/standards": "0.3.0" },
+      scripts: { typecheck: "next typegen && tsc --noEmit" },
     })}\n`,
   );
 
@@ -1783,7 +1786,7 @@ test("portfolio and site generation writes exact state-last repositories", async
         generated.state.installedCapabilities.find(
           ({ identifier }) => identifier === "standards",
         )?.version,
-        "0.9.0",
+        "0.11.0",
       );
       assert.equal(
         generated.state.installedCapabilities.find(
@@ -1877,7 +1880,7 @@ test("portfolio and site generation writes exact state-last repositories", async
       assert.equal(generated.state.managedSurfaces.find(surface => surface.identifier === "builder-web-package-next").fingerprint, core.fingerprintJsonValue("16.4.5"));
       assert.equal(
         webManifest.devDependencies["@egeria-systems/standards"],
-        "0.1.0",
+        "0.3.0",
       );
       assert.equal(
         webManifest.devDependencies["@axe-core/playwright"],
@@ -2529,8 +2532,9 @@ test("the generation core has no shell, Git, provider, or overwrite surface", as
 test("current dependency locks reject Vitest declaration drift", () => {
   for (const [originProfile, recipeVersion, eslint, lock] of [["portfolio", "0.12.0", "16.3.0", "portfolio-0.12.0"], ["site", "0.13.0", "16.3.3", "site-0.13.0"], ["app", "0.3.0", "16.3.3", "app-0.3.0"]]) {
     const identity = { originProfile, recipeVersion };
-    const manifest = { dependencies: { next: "16.4.5", ...(originProfile === "app" ? { effect: "4.0.0-rc.112" } : {}) }, devDependencies: { "eslint-config-next": eslint, vitest: "5.0.3" } };
-    assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(identity, manifest), lock + "-next-16.4.5");
+    const manifest = { dependencies: { next: "16.4.5", ...(originProfile === "app" ? { effect: "4.0.0-rc.112" } : {}) }, devDependencies: { "eslint-config-next": eslint, vitest: "5.0.3", "@egeria-systems/standards": "0.3.0" },
+      scripts: { typecheck: originProfile === "app" ? "next typegen && tsc --noEmit && node scripts/check-application-boundaries.mjs" : "next typegen && tsc --noEmit" } };
+    assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(identity, manifest), lock + "-next-16.4.5-standards-0.3.0");
     assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(identity, { ...manifest, dependencies: { ...manifest.dependencies, next: "^16.4.5" } }), undefined);
     for (const vitest of [undefined, "4.1.10", "4.1.11", "5.0.0", "5.0.1", "5.0.2", "^5.0.3"]) assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(identity, { ...manifest, devDependencies: { ...manifest.devDependencies, vitest } }), undefined);
     for (const section of ["dependencies", "devDependencies"]) {
@@ -2589,9 +2593,9 @@ test("security lock selection requires complete exact recipe manifests", async (
     assert.equal(manifest.devDependencies.vitest, "5.0.3");
     assert.equal(manifest.dependencies.effect, profile === "app" || options.transactionalEmailResend ? "4.0.0-rc.112" : undefined);
     const selected = recipeLockfiles.resolveRecipeLockfileVersion(rendered.project, manifest);
-    assert.equal(selected, expected);
-    const expectedPath = resolve(packageRoot, "lockfiles/web-recipe-" + expected + "/pnpm-lock.yaml");
-    assert.equal(fileURLToPath(recipeLockfiles.createRecipeLockfileUrl(expected)), expectedPath);
+    assert.equal(selected, expected + "-standards-0.3.0");
+    const expectedPath = resolve(packageRoot, "lockfiles/web-recipe-" + expected + "/pnpm-lock.standards-0.3.0.yaml");
+    assert.equal(fileURLToPath(recipeLockfiles.createRecipeLockfileUrl(selected)), expectedPath);
     const bytes = await readFile(expectedPath);
     const lock = parseYaml(bytes.toString("utf8"));
     const workspace = parseYaml(new TextDecoder().decode(rendered.files.find(({ path }) => path === "pnpm-workspace.yaml").content));
@@ -2602,26 +2606,29 @@ test("security lock selection requires complete exact recipe manifests", async (
       assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(rendered.project, { ...manifest, [section]: { ...manifest[section], [key]: "9.9.9" } }), undefined);
     }
     assert.equal(recipeLockfiles.resolveRecipeLockfileVersion({ ...rendered.project, recipeVersion: "0.99.0" }, manifest), undefined);
-    const historical = assertSuccess(await core.renderSkeleton(request, {
-      ...createGenerationRenderingContext(options.applicationPersistence, options.transactionalEmailResend), retainDependencyPolicy: true,
-    }));
-    const previous = assertSuccess(await core.renderSkeleton(request, {
-      ...createGenerationRenderingContext(options.applicationPersistence, options.transactionalEmailResend),
+    const archivedRequest = { ...request, packageVersions: { ...request.packageVersions, standards: "0.1.0" } };
+    const archivedContext = withStandardsView(createGenerationRenderingContext(options.applicationPersistence, options.transactionalEmailResend), "legacy");
+    const legacy = assertSuccess(await core.renderSkeleton(archivedRequest, archivedContext));
+    const historical = assertSuccess(await core.renderSkeleton(archivedRequest, { ...archivedContext, retainDependencyPolicy: true }));
+    const previous = assertSuccess(await core.renderSkeleton(archivedRequest, {
+      ...archivedContext,
       retainDependencyPolicy: "glob-14.0.6-cross-spawn-7.1.0",
     }));
     const patchedGlob = "14.0.6(patch_hash=d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca)";
     for (const [view, suffix, glob, spawn] of [
-      [rendered, "", patchedGlob, "7.1.1"],
+      [rendered, ".standards-0.3.0", patchedGlob, "7.1.1"],
+      [legacy, "", patchedGlob, "7.1.1"],
       [previous, ".glob-14.0.6-cross-spawn-7.1.0", patchedGlob, "7.1.0"],
       [historical, ".glob-14.0.3-cross-spawn-7.0.6", "14.0.3", "7.0.6"],
     ]) {
       const version = suffix === "" ? expected : expected + "-" + suffix.slice(1);
+      const viewManifest = view.files.find(file => file.path === "apps/web/package.json").content;
       const policy = view.files.find(file => file.path === "pnpm-workspace.yaml").content;
-      assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(view.project, manifest, policy), version);
+      assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(view.project, JSON.parse(new TextDecoder().decode(viewManifest)), policy), version);
       selectedVersions.add(version);
       await withTestRoot(async root => {
         await mkdir(join(root, "apps/web"), { recursive: true });
-        await writeFile(join(root, "apps/web/package.json"), manifestBytes);
+        await writeFile(join(root, "apps/web/package.json"), viewManifest);
         await writeFile(join(root, "pnpm-workspace.yaml"), policy);
         assertSuccess(await verifierModule.prepareLockfile(root, view.project));
         const actual = await readFile(join(root, "pnpm-lock.yaml"));
@@ -2658,17 +2665,23 @@ test("security lock selection requires complete exact recipe manifests", async (
 
 
 test("installed cross-spawn controls distinguish the previous workspace from the fresh lock", async context => {
-  const root = new URL("../../../fixtures/generated/app-0.3.0-next-16.4.5/", import.meta.url);
-  const [project, stateText, manifest] = await Promise.all(
-    [".egeria/project.yaml", ".egeria/state.json", "apps/web/package.json"].map(path => readFile(new URL(path, root), "utf8")),
-  );
-  const state = JSON.parse(stateText);
+  const { readArchivedGeneratedFixture } = await import("../../../tests/helpers/installed-fixture-ancestor.mjs");
+  const archive = await readArchivedGeneratedFixture("app");
+  const text = path => new TextDecoder().decode(archive.get(path));
+  const project = text(".egeria/project.yaml");
+  const manifest = text("apps/web/package.json");
+  const state = JSON.parse(text(".egeria/state.json"));
+  const currentState = JSON.parse(await readFile(new URL(
+    "../../../fixtures/generated/app-0.3.0-next-16.4.5/.egeria/state.json", import.meta.url,
+  ), "utf8"));
+  const patch = currentState.managedSurfaces.find(({ path }) => path === "patches/glob-unbundled-entries.patch");
+  assert.ok(patch);
   const previousWorkspace = "sha256:d2d778675e50a17d6aab90faaa70bd0fa761f71e87a3ecb0df019707685d5e41";
   const previousLock = "sha256:f4d6328477b11be1cfb1cd1656d7f9751ffe274e272af1a7b11f2a0639d1f523";
   const freshLock = "sha256:dcfc7c3371e3ece8a27a92379d1ffa2016348936b305f9203c247a4f3b39936c";
   const installed = lock => ({
     ...state,
-    managedSurfaces: state.managedSurfaces.map(surface => {
+    managedSurfaces: [...state.managedSurfaces, patch].map(surface => {
       if (surface.path === "pnpm-workspace.yaml") return { ...surface, fingerprint: previousWorkspace };
       if (surface.path === "pnpm-lock.yaml") return { ...surface, fingerprint: lock };
       return surface;

@@ -104,7 +104,7 @@ async function installedEntries(profile, options = {}) {
     "pnpm-lock.yaml",
     new Uint8Array(
       await readFile(
-        resolve(packageRoot, `lockfiles/web-recipe-${profile}-${cohort.versions[profile]}-next-16.4.5/pnpm-lock.yaml`),
+        resolve(packageRoot, `lockfiles/web-recipe-${profile}-${cohort.versions[profile]}-next-16.4.5/pnpm-lock.standards-0.3.0.yaml`),
       ),
     ),
   );
@@ -423,7 +423,7 @@ test("installed optional lifecycle ignores changed generation defaults", async (
           const state = core.parseStateJson(repository.files.get(".egeria/state.json"));
           assert.equal(state.ok, true);
           assert.deepEqual(state.value.origin, { profile, recipeVersion: { portfolio: "0.12.0", site: "0.13.0", app: "0.3.0" }[profile] });
-          assert.equal(state.value.installedCapabilities.find(({ identifier }) => identifier === "standards").version, "0.9.0");
+          assert.equal(state.value.installedCapabilities.find(({ identifier }) => identifier === "standards").version, "0.11.0");
         } finally {
           core.profileRecipes.push(...recipes);
         }
@@ -2383,7 +2383,7 @@ for (const cohort of currentCohorts) test(`${cohort.label} optional lifecycle pr
         const state = core.parseStateJson(repository.files.get(".egeria/state.json"));
         assert.equal(state.ok, true);
         assert.deepEqual(state.value.origin, { profile, recipeVersion: cohort.versions[profile] });
-        assert.equal(state.value.installedCapabilities.find(({ identifier }) => identifier === "standards").version, "0.9.0");
+        assert.equal(state.value.installedCapabilities.find(({ identifier }) => identifier === "standards").version, "0.11.0");
         assert.equal(state.value.lastSuccessfulVerification.checks.includes("worker-integration"), profile === "app");
         const expected = await installedEntries(profile, { ...options, [operation.option]: operation.kind === "addition" });
         for (const [path, content] of expected) if (!path.startsWith(".egeria/")) assert.deepEqual(repository.files.get(path), content, path);
@@ -2409,7 +2409,7 @@ async function environmentContactEntries(profile = "portfolio", options = {}) {
       verifier: {
         async prepareLockfile(root) {
           const version = profile === "portfolio" ? "portfolio-0.12.0" : profile === "site" ? "site-0.13.0" : "app-0.3.0";
-          await writeFile(join(root, "pnpm-lock.yaml"), await readFile(resolve(packageRoot, `lockfiles/web-recipe-${version}-next-16.4.5/pnpm-lock.yaml`)));
+          await writeFile(join(root, "pnpm-lock.yaml"), await readFile(resolve(packageRoot, `lockfiles/web-recipe-${version}-next-16.4.5/${options.retainDeployment ? "pnpm-lock.yaml" : "pnpm-lock.standards-0.3.0.yaml"}`)));
           return { ok: true, value: undefined };
         },
         async verifyInIsolatedCopy() { return { ok: true, value: { checks } }; },

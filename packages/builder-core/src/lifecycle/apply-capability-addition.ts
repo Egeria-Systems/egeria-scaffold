@@ -5,7 +5,7 @@ import {
   createCapabilityChangeRenderingContext,
   readVerifiedProjectSnapshot,
   isApplicationEnvironmentRenderingContext,
-  verifiedCapabilityPackageVersions,
+  packageVersionsFor,
 } from "../catalog/verified-package-versions.js";
 import { createCapabilityCatalogSnapshot } from "../catalog/capability-catalog.js";
 import { prepareCapabilityDependencyChange } from "./prepare-capability-dependency-change.js";
@@ -499,20 +499,21 @@ export async function applyCapabilityAddition(input: Readonly<{
   if (!snapshot.ok) {
     return failure("PROJECT_INSPECTION_INVALID", "precondition", "not-required");
   }
+  const environmentContext = snapshot.value.renderingContext;
+  const packageVersions = packageVersionsFor(environmentContext.catalogSnapshot);
   const commonRenderRequest = {
     profile: controls.project.value.originProfile,
     projectName: controls.project.value.project.name,
     displayName: controls.project.value.project.displayName,
     ...(controls.project.value.selectedCapabilities.includes("multilingual") ? { multilingual: true as const } : {}),
-    packageVersions: verifiedCapabilityPackageVersions,
+    packageVersions,
   };
-  const environmentContext = snapshot.value.renderingContext;
   const environmentTargetContext = createCapabilityChangeRenderingContext(environmentContext, {
     applicationPersistence: input.capability === "application-persistence" || controls.project.value.selectedCapabilities.includes("application-persistence"),
     retainAppFoundation: controls.project.value.selectedCapabilities.includes("app-foundation"),
     preserveInstalledAnalyticsConsent: true,
   });
-  const targetCatalog = createCapabilityCatalogSnapshot(verifiedCapabilityPackageVersions, environmentTargetContext.catalogSnapshot);
+  const targetCatalog = createCapabilityCatalogSnapshot(packageVersions, environmentTargetContext.catalogSnapshot);
   if (!targetCatalog.ok) return failure("PROJECT_INSPECTION_INVALID", "precondition", "not-required");
   const environmentProject = controls.project.value;
   const environmentRenderRequest = {

@@ -557,7 +557,7 @@ test("a freshly rendered Calendly app is verified without adding an immutable fi
     const { renderSkeleton } = await import("../../packages/builder-core/dist/index.js");
     const rendered = await renderSkeleton({
       profile: "app", projectName: "acme-app", displayName: "Acme App",
-      packageVersions: { standards: "0.1.0", observability: "0.3.0" },
+      packageVersions: { standards: "0.3.0", observability: "0.3.0" },
       bookingCalendly: { mode: "popup" },
     });
     assert.equal(rendered.ok, true);
@@ -671,7 +671,7 @@ test("fixture inspection accepts only the exact portable generated trees", async
       contract.expectedRecipeVersion,
       contract.profile === "app" ? "0.3.0" : contract.profile === "site" ? "0.13.0" : "0.12.0",
     );
-    assert.equal(contract.expectedStandardsVersion, ["app-persistence", "app-persistence-email", "app-persistence-jobs-email"].includes(contract.identifier) ? "0.10.0" : "0.9.0");
+    assert.equal(contract.expectedStandardsVersion, ["app-persistence", "app-persistence-email", "app-persistence-jobs-email"].includes(contract.identifier) ? "0.12.0" : "0.11.0");
     assert.equal(contract.expectedObservabilityVersion, "0.4.0");
     assert.equal(contract.expectedContentFilesVersion, "0.4.0");
     const deploymentVersions = {
@@ -703,9 +703,9 @@ test("fixture inspection accepts only the exact portable generated trees", async
     );
     const surfaces = {
       portfolio: 137, "portfolio-calendly": 146, site: 153, "site-multilingual": 170,
-      "site-public-integrations": 212, app: 173, "app-all-optional-integrations": 216,
-      "app-persistence": 194, "portfolio-email": 166, "app-persistence-email": 203,
-      "site-contact-form": 169, "app-jobs": 186, "app-persistence-jobs-email": 216,
+      "site-public-integrations": 212, app: 174, "app-all-optional-integrations": 217,
+      "app-persistence": 195, "portfolio-email": 167, "app-persistence-email": 204,
+      "site-contact-form": 169, "app-jobs": 187, "app-persistence-jobs-email": 217,
     };
     assert.equal(contract.expectedSurfaces, surfaces[contract.identifier]);
     assert.equal(contract.visualRegression, ["portfolio", "portfolio-calendly", "site", "app"].includes(contract.identifier));
@@ -899,7 +899,9 @@ test("fixture inspection accepts only the exact portable generated trees", async
 test("generated fixture text and visual baseline attributes are explicit", async () => {
   const controlDirectory = "tests/generated-fixtures/fixtures/installed-ancestor-controls";
   const controls = (await readdir(resolve(repositoryRoot, controlDirectory))).sort();
-  assert.equal(controls.length, 16);
+  assert.equal(controls.filter(name => name.endsWith("-state.json")).length, 16);
+  assert.deepEqual(controls.filter(name => name.endsWith("-package.json")),
+    generatedFixtureContracts.map(({ identifier }) => identifier + "-package.json").sort());
   const fixturePaths = [
     ...generatedFixtureContracts.map(({ relativeRoot }) => `${relativeRoot}/package.json`),
     ...controls.map(name => controlDirectory + "/" + name),
@@ -989,7 +991,7 @@ test("fixture inspection rejects artifacts, local sources, altered integrity, an
     const lockfilePath = join(integrityRoot, "pnpm-lock.yaml");
     const lockfile = await readFile(lockfilePath, "utf8");
     const alteredLockfile = lockfile.replace(
-      "sha512-BmDwcX0T6KT271C4N24jCKn6ymKTqDAFpJjsG6LNpmIoTAz0xApIcqpHFl9dHOqlB2xdhdHwKYfSiELUp04E0Q==",
+      "sha512-wdurVmN8WunwqqagFKhBYWBTU2HNEy4hYCsSKXRNkxGMqrUorn75hkgRFeHKszb6uI04s92LHKBpdYFDNGdahA==",
       "sha512-invalid",
     );
     assert.notEqual(alteredLockfile, lockfile);

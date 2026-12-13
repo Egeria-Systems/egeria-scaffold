@@ -1096,10 +1096,16 @@ test("filesystem addition writer preserves live files across commit races and st
   ]);
 });
 
-test("application persistence addition preserves custom scripts and installs the reviewed tuple only after binding verification", async () => {
-  const repository = createRepository(await fixtureEntries("app"));
+for (const [standards, deployment, packageVersion, lockfile, entries] of [
+  ["0.10.0", "0.10.0", "0.1.0", "pnpm-lock.glob-14.0.3-cross-spawn-7.0.6.yaml", async () =>
+    new Map([...await readArchivedGeneratedFixture("app")].map(([path, data]) => [path, Buffer.from(data).toString("utf8")]))],
+  ["0.12.0", "0.14.0", "0.3.0", "pnpm-lock.standards-0.3.0.yaml", () => fixtureEntries("app")],
+]) test(`application persistence addition preserves the installed Standards family at ${packageVersion}`, async () => {
+  const repository = createRepository(await entries());
   const manifest = JSON.parse(repository.files.get("apps/web/package.json"));
   manifest.scripts.custom = "node custom.mjs";
+  manifest.description = "An application-owned description";
+  const initialState = repository.files.get(".egeria/state.json");
   repository.files.set("apps/web/package.json", `${JSON.stringify(manifest, null, 2)}\n`);
   const plan = await approvedPlan(repository.reader, "application-persistence");
   assert.ok(plan.actions.some(({ path }) => path === "pnpm-lock.yaml"));
@@ -1107,19 +1113,66 @@ test("application persistence addition preserves custom scripts and installs the
     root, capability: "application-persistence", approvedPlanFingerprint: plan.planFingerprint,
     reader: repository.reader, writer: repository.writer,
     inspectWorktree: async () => git, inspectCreateTargets: async () => ({ ok: true }), inspectExpectedChanges: async () => ({ ok: true }),
-    verifier: { verifyInIsolatedCopy: async () => ({ ok: true, value: { checks: core.persistenceGenerationVerificationChecks } }) },
+    verifier: { async verifyInIsolatedCopy() {
+      assert.equal(repository.files.get(".egeria/state.json"), initialState);
+      assert.equal(repository.files.get(".egeria/migrations.jsonl"), "");
+      return { ok: true, value: { checks: core.persistenceGenerationVerificationChecks } };
+    } },
     now: () => "2026-09-14T00:00:00Z",
   });
   assert.equal(result.ok, true, JSON.stringify(result));
   const state = JSON.parse(repository.files.get(".egeria/state.json"));
-  assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "standards").version, "0.10.0");
-  assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version, "0.14.0");
+  assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "standards").version, standards);
+  assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version, deployment);
   assert.ok(state.lastSuccessfulVerification.checks.includes("binding-integration"));
-  assert.equal(JSON.parse(repository.files.get("apps/web/package.json")).scripts.custom, "node custom.mjs");
-  assert.equal(repository.files.get("pnpm-lock.yaml"), await readFile(resolve(packageRoot, "lockfiles/web-recipe-app-0.2.7-persistence-next-16.4.5/pnpm-lock.yaml"), "utf8"));
+  const installedManifest = JSON.parse(repository.files.get("apps/web/package.json"));
+  assert.equal(installedManifest.devDependencies["@egeria-systems/standards"], packageVersion);
+  assert.equal(installedManifest.scripts.typecheck, manifest.scripts.typecheck);
+  assert.equal(installedManifest.scripts.custom, manifest.scripts.custom);
+  assert.equal(installedManifest.description, manifest.description);
+  assert.equal(repository.files.get("pnpm-lock.yaml"), await readFile(resolve(packageRoot, "lockfiles/web-recipe-app-0.2.7-persistence-next-16.4.5", lockfile), "utf8"));
   assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "application-persistence").version, "0.2.0");
   assert.equal(result.value.migration, "add-application-persistence-0-2-0");
   assert.deepEqual(repository.writes.slice(-2), [[".egeria/migrations.jsonl"], [".egeria/state.json"]]);
+  const snapshot = await core.readVerifiedProjectSnapshot(repository.reader);
+  assert.equal(snapshot.ok, true, JSON.stringify(snapshot));
+  const inference = await core.inferRepository({ reader: snapshot.value.reader, catalog: snapshot.value.catalog });
+  assert.ok(inference.capabilities.every(({ category }) => category === "confirmed"), JSON.stringify(inference.capabilities));
+});
+
+test("persistence plan and apply refuse independently mixed Standards controls before effects", async () => {
+  const source = await fixtureEntries("app");
+  const legacy = await readArchivedGeneratedFixture("app");
+  const original = createRepository(source);
+  const approval = await approvedPlan(original.reader, "application-persistence");
+  const manifestPath = "apps/web/package.json";
+  const statePath = ".egeria/state.json";
+  const manifest = JSON.parse(source.get(manifestPath));
+  const state = JSON.parse(source.get(statePath));
+  state.installedCapabilities.find(({ identifier }) => identifier === "standards").version = "0.9.0";
+  const changes = [
+    [statePath, JSON.stringify(state)],
+    [manifestPath, JSON.stringify({ ...manifest, devDependencies: { ...manifest.devDependencies, "@egeria-systems/standards": "0.1.0" } })],
+    ["apps/web/eslint.config.mjs", Buffer.from(legacy.get("apps/web/eslint.config.mjs")).toString("utf8")],
+    [manifestPath, JSON.stringify({ ...manifest, scripts: { ...manifest.scripts, typecheck: "next typegen && tsc --noEmit" } })],
+    ["pnpm-lock.yaml", Buffer.from(legacy.get("pnpm-lock.yaml")).toString("utf8")],
+  ];
+  for (const [path, content] of changes) {
+    const repository = createRepository(source);
+    repository.files.set(path, content);
+    const before = [...repository.files];
+    const capability = "application-persistence";
+    const planned = await core.planCapabilityAddition({ reader: repository.reader, git, capability });
+    assert.equal(planned.ok, false, path);
+    const applied = await core.applyCapabilityAddition({
+      root, capability, approvedPlanFingerprint: approval.planFingerprint,
+      reader: repository.reader, writer: repository.writer, inspectWorktree: async () => git,
+      verifier: { verifyInIsolatedCopy: async () => assert.fail("mixed Standards controls reached verification") },
+    });
+    assert.equal(applied.ok, false, path);
+    assert.deepEqual(repository.writes, []);
+    assert.deepEqual([...repository.files], before);
+  }
 });
 
 test("persistence addition refuses a mixed Next.js patch before writing or verifying", async () => {
@@ -1206,7 +1259,7 @@ test("optional addition to a persistent app retains the binding verification lan
   });
   assert.equal(result.ok, true, JSON.stringify(result));
   const state = JSON.parse(repository.files.get(".egeria/state.json"));
-  assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "standards").version, "0.10.0");
+  assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "standards").version, "0.12.0");
   assert.ok(state.lastSuccessfulVerification.checks.includes("binding-integration"));
   assert.ok(state.installedCapabilities.some(({ identifier }) => identifier === "multilingual"));
 });
@@ -1224,7 +1277,7 @@ async function environmentContactEntries(profile = "portfolio", options = {}) {
       verifier: {
         async prepareLockfile(root) {
           const version = profile === "portfolio" ? "portfolio-0.12.0" : profile === "site" ? "site-0.13.0" : "app-0.3.0";
-          await writeFile(join(root, "pnpm-lock.yaml"), await readFile(resolve(packageRoot, `lockfiles/web-recipe-${version}-next-16.4.5/pnpm-lock.yaml`)));
+          await writeFile(join(root, "pnpm-lock.yaml"), await readFile(resolve(packageRoot, `lockfiles/web-recipe-${version}-next-16.4.5/${options.retainDeployment ? "pnpm-lock.yaml" : "pnpm-lock.standards-0.3.0.yaml"}`)));
           return { ok: true, value: undefined };
         },
         async verifyInIsolatedCopy() { return { ok: true, value: { checks } }; },
@@ -1300,7 +1353,7 @@ test("environment persistence addition verifies bindings before changing control
     const state = core.parseStateJson(repository.files.get(".egeria/state.json"), "2.0.0");
     assert.equal(state.ok, true);
     assert.deepEqual(state.value.appliedMigrations, ["add-application-persistence-0-2-0"]);
-    assert.equal(state.value.installedCapabilities.find(({ identifier }) => identifier === "standards").version, "0.10.0");
+    assert.equal(state.value.installedCapabilities.find(({ identifier }) => identifier === "standards").version, "0.12.0");
     for (const identifier of ["contact-form-web3forms", "booking-calendly", "multilingual"]) assert.ok(state.value.installedCapabilities.some(capability => capability.identifier === identifier));
     assert.deepEqual(repository.writes.slice(-2), [[".egeria/migrations.jsonl"], [".egeria/state.json"]]);
   }
