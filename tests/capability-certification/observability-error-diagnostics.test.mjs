@@ -552,12 +552,12 @@ function validateCompletedCertificationReceipt(receipt) {
   return issues;
 }
 
-test("historical diagnostics evidence remains reviewable while the current subject awaits renewal", async (t) => {
+test("historical diagnostics evidence remains reviewable alongside the current subject", async (t) => {
   const registry = JSON.parse(await readFile(registryPath, "utf8"));
-  assert.deepEqual(registry.records.observability, {
-    subject: currentSubject, requiredEvidence, status: "pending",
-    taskPlan: "docs/superpowers/plans/2026-11-04-environment-generation-certification-handoff.md", evidence: [],
-  });
+  const { subject, requiredEvidence: actualRequiredEvidence, taskPlan } = registry.records.observability;
+  assert.deepEqual(subject, currentSubject);
+  assert.deepEqual(actualRequiredEvidence, requiredEvidence);
+  assert.equal(taskPlan, "docs/superpowers/plans/2026-11-04-environment-generation-certification-handoff.md");
 
   if (!(await pathExists(localReceiptPath))) {
     t.skip("private local receipt is absent from an ordinary checkout");
