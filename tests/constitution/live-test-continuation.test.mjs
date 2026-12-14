@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
@@ -122,7 +122,6 @@ async function fixture(t) {
   t.after(() => rm(directory, { recursive: true, force: true }));
   const bin = join(directory, "bin");
   const trace = join(directory, "trace.jsonl");
-  const schedule = join(directory, "github.json");
   const grantPath = join(directory, "grant.json");
   const scopeSource = join(directory, "scope.md");
   const stagingPath = join(directory, "staging.json");
@@ -140,7 +139,14 @@ async function fixture(t) {
     'const prefix = ' + JSON.stringify("repos/" + repository + "/") + ';',
     'const path = endpoint === "user" ? endpoint : endpoint.startsWith(prefix) ? endpoint.slice(prefix.length) : "";',
     'if (!path || args.slice(0, 4).join(" ") !== "api --hostname github.com --method") process.exit(97);',
-    'const entry = { method, path };',
+    'const entry = { method, path, snapshot: process.env.FAKE_GITHUB };',
+    'if (method === "GET" && path === "git/ref/heads/main") {',
+    ' const staging = JSON.parse(fs.readFileSync(process.env.FAKE_STAGING));',
+    ' entry.armed = Boolean(staging.lanes["integration-test-deploy"].lease.dispatch);',
+    ' try {',
+    '   entry.claimIdentity = fs.statSync(process.env.FAKE_STAGING + ".live-certification.lock", { bigint: true }).ino.toString();',
+    ' } catch (error) { if (error.code !== "ENOENT") throw error; }',
+    '}',
     'if (method === "POST") {',
     ' if (args.slice(5, -1).join(" ") !== "-H X-GitHub-Api-Version: 2026-03-10 --input -" || path !== ' +
       JSON.stringify("actions/workflows/" + workflow + "/dispatches") + ') process.exit(97);',
@@ -156,6 +162,9 @@ async function fixture(t) {
     ' const answer = state[path];',
     ' const calls = fs.readFileSync(process.env.FAKE_TRACE, "utf8").split("\\n").filter(Boolean).map(JSON.parse);',
     ' const count = calls.filter(call => call.method === "GET" && call.path === path).length;',
+    ' if (path === "git/ref/heads/main" && state.changeScopeOnRefRead === count) {',
+    '   fs.writeFileSync(process.env.FAKE_SCOPE, "Changed effects.");',
+    ' }',
     ' if (path === "git/ref/heads/main" && state.withdrawGrantOnRefRead === count) {',
     '   const staging = JSON.parse(fs.readFileSync(process.env.FAKE_STAGING));',
     '   staging.lanes["integration-test-deploy"].dispatchGrants = [];',
@@ -246,7 +255,9 @@ async function fixture(t) {
     hosted["actions/runs?event=workflow_dispatch&status=" + status + "&per_page=100"] = inventory("workflow_runs", []);
   }
 
+  let invocation = 0;
   async function invoke({ send = false, at = now, index = stagingPath, continuation = true } = {}) {
+    const schedule = join(directory, "github-" + ++invocation + ".json");
     await privateFile(schedule, hosted);
     const program = continuation ? "continue-live-test.mjs" : "prepare-live-test.mjs";
     const args = ["--import", "data:text/javascript," + encodeURIComponent("Date.now = () => " + at),
@@ -256,7 +267,7 @@ async function fixture(t) {
     try {
       result = await execute(process.execPath, args, { cwd: directory, env: { ...process.env,
         PATH: [bin, dirname(process.execPath), process.env.PATH].join(delimiter),
-        FAKE_GITHUB: schedule, FAKE_TRACE: trace, FAKE_STAGING: index, FAKE_REQUEST: requestPath } });
+        FAKE_GITHUB: schedule, FAKE_TRACE: trace, FAKE_STAGING: index, FAKE_REQUEST: requestPath, FAKE_SCOPE: scopeSource } });
     } catch (error) {
       result = error;
     }
@@ -273,8 +284,10 @@ test("one dispatch is armed before sending and one native review resumes across 
   assert.equal((await current.invoke()).status, "ready_to_queue");
   assert.equal((await current.calls()).filter(call => call.method === "POST").length, 0);
   // A second controller shares the same custody. Only one of them may send.
+  const before = (await current.calls()).length;
   const results = await Promise.all([current.invoke({ send: true }), current.invoke({ send: true })]);
   assert.equal(results.filter(result => result.status === "dispatched").length, 1, JSON.stringify(results));
+  assert.equal(new Set((await current.calls()).slice(before).map(call => call.snapshot)).size, 2);
   const sends = (await current.calls()).filter(call => call.method === "POST");
   assert.equal(sends.length, 1);
   assert.equal(sends[0].mirrored, true);
@@ -305,6 +318,56 @@ test("one dispatch is armed before sending and one native review resumes across 
   current.exposeRun("in_progress", [...qualification, job(3, "verify-and-deploy", "in_progress", null)], [approval]);
   assert.equal((await current.invoke()).review, "approved");
   assert.equal((await current.calls()).filter(call => call.method === "POST").length, 1);
+});
+
+test("the final main read follows the durable intent under the dispatch claim", async t => {
+  const current = await fixture(t);
+  assert.equal((await current.invoke({ send: true })).status, "dispatched");
+  const outgoing = await current.calls();
+  const postIndex = outgoing.findIndex(call => call.method === "POST");
+  const lastMain = outgoing.slice(0, postIndex).filter(call => call.path === apiRef).at(-1);
+  const preparation = outgoing.slice(0, postIndex).find(call => call.path === apiRef && !call.armed && call.claimIdentity);
+  assert.ok(preparation, "preparation must read main under the staging claim");
+  assert.ok(lastMain.armed, "final main read must follow the saved intent");
+  assert.equal(lastMain.claimIdentity, preparation.claimIdentity, "the claim must remain held from preparation through the final main read");
+});
+
+test("rejects a request or index without space for the receipt before recording intent", async t => {
+  for (const file of ["requestPath", "stagingPath"]) {
+    await t.test(file, async t => {
+      const current = await fixture(t);
+      const target = current[file];
+      const padded = { ...JSON.parse(await readFile(target, "utf8")), fixturePadding: "" };
+      const targetSize = 256 * 1024 - 190;
+      const padding = targetSize - Buffer.byteLength(JSON.stringify(padded) + "\n");
+      padded.fixturePadding = "é".repeat(Math.floor(padding / 2)) + "a".repeat(padding % 2);
+      await current.privateFile(target, padded);
+      const original = await Promise.all([readFile(current.stagingPath), readFile(current.requestPath)]);
+      assert.equal(original[file === "stagingPath" ? 0 : 1].length, targetSize);
+      assert.deepEqual((await current.invoke({ send: true })).blockers, ["private_record_too_large"]);
+      assert.deepEqual(await Promise.all([readFile(current.stagingPath), readFile(current.requestPath)]), original);
+      const digest = current.lane.dispatchGrants[0].sha256;
+      await assert.rejects(readFile(join(current.directory, ".staging.json.live-certification", digest + ".intent.json")),
+        { code: "ENOENT" });
+      assert.equal((await current.calls()).filter(call => call.method === "POST").length, 0);
+    });
+  }
+});
+
+test("duplicate grant digests refuse dispatch without spending the eligible entry", async t => {
+  const current = await fixture(t);
+  const duplicate = { ...current.lane.dispatchGrants[0], validUntil: iso(-1) };
+  current.lane.dispatchGrants.push(duplicate);
+  await current.privateFile(current.stagingPath, { schemaVersion: 1, lanes: { [environment]: current.lane } });
+  assert.deepEqual((await current.invoke({ send: true })).blockers, ["pilot_grant_unverified"]);
+  assert.equal((await current.calls()).filter(call => call.method === "POST").length, 0);
+  assert.equal(JSON.parse(await readFile(current.requestPath, "utf8")).dispatch, undefined);
+  const digest = current.lane.dispatchGrants[0].sha256;
+  await assert.rejects(readFile(join(current.directory, ".staging.json.live-certification", digest + ".intent.json")),
+    { code: "ENOENT" });
+  current.lane.dispatchGrants.pop();
+  await current.privateFile(current.stagingPath, { schemaVersion: 1, lanes: { [environment]: current.lane } });
+  assert.equal((await current.invoke({ send: true })).status, "dispatched");
 });
 
 test("no guess or resend follows loss of the dispatch response", async t => {
@@ -354,6 +417,27 @@ test("interrupted custody cannot publish an actionable approval handoff", async 
   assert.equal(pending.reviewUrl, undefined);
 });
 
+test("owner-released stale claim permits receipt recovery on the original run", async t => {
+  const current = await fixture(t);
+  assert.equal((await current.invoke({ send: true })).status, "dispatched");
+  const request = JSON.parse(await readFile(current.requestPath, "utf8"));
+  delete request.dispatch.runId;
+  await current.privateFile(current.requestPath, request);
+  const claim = current.stagingPath + ".live-certification.lock";
+  await current.privateFile(claim, { owner: 123 });
+  current.exposeRun("in_progress", [...qualification, job(3, "verify-and-deploy", "in_progress", null)], [approval]);
+  assert.deepEqual((await current.invoke()).blockers, ["dispatch_claim_held"]);
+  assert.equal(JSON.parse(await readFile(current.requestPath, "utf8")).dispatch.runId, undefined);
+
+  // Model the owner's verified archival of this fixture's stale claim.
+  await rename(claim, claim + ".retained");
+  const resumed = await current.invoke();
+  assert.equal(resumed.runId, runId);
+  assert.equal(resumed.status, "observing");
+  assert.equal(JSON.parse(await readFile(current.requestPath, "utf8")).dispatch.runId, runId);
+  assert.equal((await current.calls()).filter(call => call.method === "POST").length, 1);
+});
+
 test("launch refuses an alternate index, wrong actor, changed scope, legacy grant, or moving revision", async t => {
   for (const [name, change] of [
     ["copied index", async current => {
@@ -372,6 +456,7 @@ test("launch refuses an alternate index, wrong actor, changed scope, legacy gran
       await current.privateFile(current.stagingPath, { schemaVersion: 1, lanes: { [environment]: current.lane } });
     }],
     ["revoked grant during the final main check", current => { current.hosted.withdrawGrantOnRefRead = 5; }],
+    ["changed scope file during the final main check", current => { current.hosted.changeScopeOnRefRead = 5; }],
     ["moving main after the intent", current => {
       current.hosted[apiRef] = { sequence: [branchRef(), branchRef(), branchRef(), branchRef(), branchRef("b".repeat(40))] };
     }],
