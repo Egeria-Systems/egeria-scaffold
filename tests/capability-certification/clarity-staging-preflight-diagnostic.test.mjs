@@ -21,7 +21,7 @@ const env = {
   STAGING_ACCOUNT_ID: "b".repeat(32), STAGING_DEPLOYMENT_TOKEN: "credential-sentinel",
 };
 const priorRun = {
-  id: 49069453848, head_sha: "5e5510afea30d8068cf8834fd0f0e4325d290eab", head_branch: "main",
+  id: 49168763452, head_sha: "83d4aa2d726b36665ad8ad1b03b2081386bad95a", head_branch: "main",
   event: "workflow_dispatch", run_attempt: 1, path: ".github/workflows/clarity-certification.yml",
   status: "completed", workflow_id: 445402330, conclusion: "failure", repository: { full_name: repository },
   head_repository: { full_name: repository },
@@ -30,14 +30,14 @@ const protectedSteps = [
   [18, "Deploy closed Worker", "success"],
   [19, "Upload parked Worker identity", "success"],
   [20, "Open protected Worker route", "success"],
-  [21, "Verify protected readiness", "failure"],
-  [22, "Test protected Clarity journey", "skipped"],
+  [21, "Verify protected readiness", "success"],
+  [22, "Test protected Clarity journey", "failure"],
   [23, "Record protected browser outcomes", "skipped"],
   [24, "Close protected Worker route", "success"],
   [25, "Verify closed anonymous access", "success"],
   [26, "Upload staging closure evidence", "success"],
   [27, "Upload protected staging receipt", "skipped"],
-  [28, "Report protected traffic checkpoint", "skipped"],
+  [28, "Report protected traffic checkpoint", "success"],
 ].map(([number, name, conclusion]) => ({ number, name, conclusion, status: "completed" }));
 const parked = {
   headSha: priorRun.head_sha, environment: "integration-test-deploy", hostname: new URL(origin).hostname,
@@ -70,7 +70,7 @@ function evidenceFixture({ closed = closure, ancestor = true } = {}) {
     async readAttemptJobs(runId, attempt) {
       assert.equal(runId, priorRun.id);
       assert.equal(attempt, 1);
-      return { total_count: 1, jobs: [{ id: 150948836669, name: "verify-and-deploy",
+      return { total_count: 1, jobs: [{ id: 151263202929, name: "verify-and-deploy",
         run_id: priorRun.id, run_attempt: 1, head_sha: priorRun.head_sha,
         status: "completed", conclusion: "failure", steps: protectedSteps,
       }] };
@@ -78,14 +78,14 @@ function evidenceFixture({ closed = closure, ancestor = true } = {}) {
     async readArtifact(run, name, member, revisionNamed, id, digest) {
       assert.equal(run, priorRun);
       assert.equal(revisionNamed, false);
-      if (id === 16677716057) {
-        assert.equal(digest, "614fdb1a94653de4ba539512f7158017b9399ef17ea8738cb6bd3a0e66ba5f84");
+      if (id === 16715996455) {
+        assert.equal(digest, "ede499d60d6a75530b9d9c210514f1bcd04496b6f2687afe1614317821be58ad");
         assert.equal(name, "clarity-staging-parked-worker-identity");
         assert.equal(member, "worker-identity.json");
         return parked;
       }
-      assert.equal(id, 16677242980);
-      assert.equal(digest, "cc33fc7c7cb45585679b62795d191551132937faecb4a0577d217e26985adb4c");
+      assert.equal(id, 16715237859);
+      assert.equal(digest, "092a0015bb03dd27c518742aa54491e872974c8c911ceb81b6ae99ecdfdd287a");
       assert.equal(name, "clarity-staging-closure");
       assert.equal(member, "closure-receipt.json");
       return closed;
