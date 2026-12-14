@@ -15,21 +15,21 @@ import {
 const repository = "Egeria-Systems/egeria-scaffold";
 const workerName = "integration-test-deploy";
 export const clarityStagingPredecessor = Object.freeze({
-  id: 49168763452,
+  id: 49222277946,
   workflow: "clarity-certification.yml",
   workflowId: 445402330,
-  jobId: 151263202929,
-  revision: "83d4aa2d726b36665ad8ad1b03b2081386bad95a",
+  jobId: 151442577972,
+  revision: "47d88e6856dbdb2e773d95f74452417692842cc1",
   conclusion: "failure",
   parkedArtifact: Object.freeze({
-    id: 16715996455,
+    id: 16724032547,
     name: "clarity-staging-parked-worker-identity",
-    digest: "ede499d60d6a75530b9d9c210514f1bcd04496b6f2687afe1614317821be58ad",
+    digest: "e2417a5e4cfa9b554406ad315be357ac95c4e8bb9501a59a51263d6171f32ee6",
   }),
   closureArtifact: Object.freeze({
-    id: 16715237859,
+    id: 16724164203,
     name: "clarity-staging-closure",
-    digest: "092a0015bb03dd27c518742aa54491e872974c8c911ceb81b6ae99ecdfdd287a",
+    digest: "bfcea0c5a1765ddc7ff9e9ba97462668561d4ac32ea6c8cb55433e988872c945",
   }),
 });
 const predecessor = clarityStagingPredecessor;

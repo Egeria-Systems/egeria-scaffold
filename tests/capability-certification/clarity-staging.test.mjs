@@ -14,14 +14,14 @@ import {
 
 const repository = "Egeria-Systems/egeria-scaffold";
 const predecessor = {
-  id: 49168763452,
+  id: 49222277946,
   path: ".github/workflows/clarity-certification.yml",
   event: "workflow_dispatch",
   head_branch: "main",
   run_attempt: 1,
   status: "completed",
   workflow_id: 445402330, conclusion: "failure",
-  head_sha: "83d4aa2d726b36665ad8ad1b03b2081386bad95a",
+  head_sha: "47d88e6856dbdb2e773d95f74452417692842cc1",
   repository: { full_name: repository },
   head_repository: { full_name: repository },
 };
@@ -61,7 +61,7 @@ function evidenceFixture({ run = predecessor, closed = closure, ancestor = true,
   return {
     downloads,
     async readRun(id) {
-      assert.equal(id, "49168763452");
+      assert.equal(id, "49222277946");
       return run;
     },
     async requireAncestor(head) {
@@ -71,7 +71,7 @@ function evidenceFixture({ run = predecessor, closed = closure, ancestor = true,
     async readAttemptJobs(runId, attempt) {
       assert.equal(runId, predecessor.id);
       assert.equal(attempt, 1);
-      return changeJobs({ total_count: 1, jobs: [{ id: 151263202929, name: "verify-and-deploy",
+      return changeJobs({ total_count: 1, jobs: [{ id: 151442577972, name: "verify-and-deploy",
         run_id: predecessor.id, run_attempt: 1, head_sha: predecessor.head_sha,
         status: "completed", conclusion: "failure", steps: protectedSteps,
       }] });
@@ -88,10 +88,10 @@ test("admits the verified closed Clarity deployment using both mandatory archive
   const evidence = evidenceFixture();
   assert.deepEqual(await readClarityStagingPredecessor({ origin, revision }, evidence), parked);
   assert.deepEqual(evidence.downloads, [
-    ["clarity-staging-parked-worker-identity", "worker-identity.json", false, 16715996455,
-      "ede499d60d6a75530b9d9c210514f1bcd04496b6f2687afe1614317821be58ad"],
-    ["clarity-staging-closure", "closure-receipt.json", false, 16715237859,
-      "092a0015bb03dd27c518742aa54491e872974c8c911ceb81b6ae99ecdfdd287a"],
+    ["clarity-staging-parked-worker-identity", "worker-identity.json", false, 16724032547,
+      "e2417a5e4cfa9b554406ad315be357ac95c4e8bb9501a59a51263d6171f32ee6"],
+    ["clarity-staging-closure", "closure-receipt.json", false, 16724164203,
+      "bfcea0c5a1765ddc7ff9e9ba97462668561d4ac32ea6c8cb55433e988872c945"],
   ]);
 });
 
@@ -122,7 +122,7 @@ test("rejects incomplete or ambiguous protected job evidence before either archi
   const rejects = [
     result => ({ ...result, total_count: 2 }),
     result => ({ ...result, total_count: 2, jobs: [...result.jobs, result.jobs[0]] }),
-    result => ({ ...result, jobs: [{ ...result.jobs[0], id: 150948836669 }] }),
+    result => ({ ...result, jobs: [{ ...result.jobs[0], id: 151263202929 }] }),
     result => ({ ...result, jobs: [{ ...result.jobs[0], run_attempt: 2 }] }),
     result => ({ ...result, jobs: [{ ...result.jobs[0], steps: protectedSteps.slice(0, -1) }] }),
     result => ({ ...result, jobs: [{ ...result.jobs[0], steps: [...protectedSteps, protectedSteps[4]] }] }),

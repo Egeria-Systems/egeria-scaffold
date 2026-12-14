@@ -7,6 +7,7 @@ import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { clarityStagingPredecessor } from "../../scripts/clarity-staging.mjs";
 
 const execute = promisify(execFile);
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -79,8 +80,8 @@ const actorId = 120;
 const workflowId = 300;
 const leaseId = hash("exclusive Clarity custody");
 const identitySha256 = hash("approved staging identity");
-const priorId = 49168763452;
-const priorRevision = "83d4aa2d726b36665ad8ad1b03b2081386bad95a";
+const { id: priorId, revision: priorRevision, conclusion: priorConclusion, parkedArtifact, closureArtifact } =
+  clarityStagingPredecessor;
 const parkedName = "clarity-staging-parked-worker-identity";
 const closureName = "clarity-staging-closure";
 const protectedName = "clarity-staging-receipt";
@@ -186,12 +187,8 @@ async function fixture(t) {
     .map(name => ({ name, updated_at: iso(-3) }));
   const vars = [{ name: "DEPLOY_URL", value: "https://integration-test-deploy.demo.workers.dev" },
     { name: "MICROSOFT_CLARITY_PROJECT_ID", value: "project1234" }];
-  const predecessor = [
-    artifact(16715996455, parkedName, priorId, priorRevision,
-      "sha256:ede499d60d6a75530b9d9c210514f1bcd04496b6f2687afe1614317821be58ad"),
-    artifact(16715237859, closureName, priorId, priorRevision,
-      "sha256:092a0015bb03dd27c518742aa54491e872974c8c911ceb81b6ae99ecdfdd287a"),
-  ];
+  const predecessorArtifacts = [parkedArtifact, closureArtifact].map(({ id, name, digest }) =>
+    artifact(id, name, priorId, priorRevision, "sha256:" + digest));
   const lane = {
     identitySha256, dispatcherId: actorId, setup: proof,
     lease: { ...proof, id: leaseId, state: "held", scopeSha256 },
@@ -200,8 +197,8 @@ async function fixture(t) {
     secrets: Object.fromEntries(secrets.map(slot => [slot.name, { ...proof, updatedAt: slot.updated_at }])),
     variables: Object.fromEntries(vars.map(slot => [slot.name, hash(slot.value)])),
     evidence: { "clarity-settings": proof, "clarity-closure": { ...proof, runs: [
-      { id: priorId, workflow, revision: priorRevision, conclusion: "failure",
-        artifacts: predecessor.map(({ id, name, digest }) => ({ id, name, digest })) },
+      { id: priorId, workflow, revision: priorRevision, conclusion: priorConclusion,
+        artifacts: predecessorArtifacts.map(({ id, name, digest }) => ({ id, name, digest })) },
     ] } },
   };
   const env = { id: environmentId, name: environment };
@@ -219,8 +216,8 @@ async function fixture(t) {
       inventory("branch_policies", [{ type: "branch", name: "main" }]),
     ["environments/" + environment + "/secrets?per_page=100"]: inventory("secrets", secrets),
     ["environments/" + environment + "/variables?per_page=100"]: inventory("variables", vars),
-    ["actions/runs/" + priorId]: run(priorId, priorRevision),
-    ["actions/runs/" + priorId + "/artifacts?per_page=100"]: inventory("artifacts", predecessor),
+    ["actions/runs/" + priorId]: run(priorId, priorRevision, { conclusion: priorConclusion }),
+    ["actions/runs/" + priorId + "/artifacts?per_page=100"]: inventory("artifacts", predecessorArtifacts),
     ["compare/" + priorRevision + "..." + revision + "?per_page=1"]: {
       status: "ahead", ahead_by: 1, behind_by: 0, merge_base_commit: { sha: priorRevision },
     },

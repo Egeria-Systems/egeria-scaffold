@@ -12,6 +12,7 @@ import { test } from "node:test";
 
 const diagnostic = new URL("../../scripts/clarity-staging-preflight-diagnostic.mjs", import.meta.url);
 const workflowPath = new URL("../../.github/workflows/clarity-staging-preflight-diagnostic.yml", import.meta.url);
+const tagDiagnostic = new URL("../../scripts/clarity-tag-destination-diagnostic.mjs", import.meta.url);
 const repository = "Egeria-Systems/egeria-scaffold";
 const origin = "https://integration-test-deploy.synthetic-stage.workers.dev";
 const revision = "a".repeat(40);
@@ -21,7 +22,7 @@ const env = {
   STAGING_ACCOUNT_ID: "b".repeat(32), STAGING_DEPLOYMENT_TOKEN: "credential-sentinel",
 };
 const priorRun = {
-  id: 49168763452, head_sha: "83d4aa2d726b36665ad8ad1b03b2081386bad95a", head_branch: "main",
+  id: 49222277946, head_sha: "47d88e6856dbdb2e773d95f74452417692842cc1", head_branch: "main",
   event: "workflow_dispatch", run_attempt: 1, path: ".github/workflows/clarity-certification.yml",
   status: "completed", workflow_id: 445402330, conclusion: "failure", repository: { full_name: repository },
   head_repository: { full_name: repository },
@@ -70,7 +71,7 @@ function evidenceFixture({ closed = closure, ancestor = true } = {}) {
     async readAttemptJobs(runId, attempt) {
       assert.equal(runId, priorRun.id);
       assert.equal(attempt, 1);
-      return { total_count: 1, jobs: [{ id: 151263202929, name: "verify-and-deploy",
+      return { total_count: 1, jobs: [{ id: 151442577972, name: "verify-and-deploy",
         run_id: priorRun.id, run_attempt: 1, head_sha: priorRun.head_sha,
         status: "completed", conclusion: "failure", steps: protectedSteps,
       }] };
@@ -78,14 +79,14 @@ function evidenceFixture({ closed = closure, ancestor = true } = {}) {
     async readArtifact(run, name, member, revisionNamed, id, digest) {
       assert.equal(run, priorRun);
       assert.equal(revisionNamed, false);
-      if (id === 16715996455) {
-        assert.equal(digest, "ede499d60d6a75530b9d9c210514f1bcd04496b6f2687afe1614317821be58ad");
+      if (id === 16724032547) {
+        assert.equal(digest, "e2417a5e4cfa9b554406ad315be357ac95c4e8bb9501a59a51263d6171f32ee6");
         assert.equal(name, "clarity-staging-parked-worker-identity");
         assert.equal(member, "worker-identity.json");
         return parked;
       }
-      assert.equal(id, 16715237859);
-      assert.equal(digest, "092a0015bb03dd27c518742aa54491e872974c8c911ceb81b6ae99ecdfdd287a");
+      assert.equal(id, 16724164203);
+      assert.equal(digest, "bfcea0c5a1765ddc7ff9e9ba97462668561d4ac32ea6c8cb55433e988872c945");
       assert.equal(name, "clarity-staging-closure");
       assert.equal(member, "closure-receipt.json");
       return closed;
@@ -371,6 +372,126 @@ test("rejects ambiguous deployment payloads and compares a changed version separ
   assert.equal(report.passed, false);
 });
 
+const approvedTagDestinations =
+  '"https://scripts.clarity.ms/0.8.78/clarity.js"; "https://k.clarity.ms/collect";';
+
+async function inspectTag(body, {
+  status = 200, complete = true, headers = {}, types = ["text/javascript"], overrides = {}, rejectRequest = false,
+} = {}) {
+  const { runClarityTagDestinationDiagnostic } = await import(tagDiagnostic);
+  const calls = [];
+  const reports = [];
+  const tagResponse = Object.assign(Readable.from([Buffer.from(body)]), {
+    statusCode: status, complete, headers, headersDistinct: { "content-type": types },
+  });
+  const passed = await runClarityTagDestinationDiagnostic({
+    ...env, MICROSOFT_CLARITY_PROJECT_ID: "synthetic0000", INSPECT_PROVIDER_TAG: "true",
+    CLOSED_CLARITY_PREFLIGHT_OUTCOME: "success", ...overrides,
+  }, {
+    requestTag: async (url, options) => {
+      calls.push({ url: String(url), options });
+      if (rejectRequest) throw new Error("private transport error");
+      return tagResponse;
+    },
+    writeReport: value => reports.push(value),
+  });
+  assert.equal(reports.length, 1);
+  return { passed, calls, report: JSON.parse(reports[0]), output: reports[0] };
+}
+
+test("tag-only inspection requires the approved dispatch, opt-in and successful preflight before any request", async () => {
+  for (const overrides of [
+    { GITHUB_REPOSITORY: undefined, INSPECT_PROVIDER_TAG: undefined, CLOSED_CLARITY_PREFLIGHT_OUTCOME: undefined },
+    { GITHUB_SHA: "b".repeat(40) },
+    { GITHUB_RUN_ATTEMPT: "2" },
+    { INSPECT_PROVIDER_TAG: undefined },
+    { INSPECT_PROVIDER_TAG: "false" },
+    { CLOSED_CLARITY_PREFLIGHT_OUTCOME: undefined },
+    { CLOSED_CLARITY_PREFLIGHT_OUTCOME: "failure" },
+  ]) {
+    const { passed, calls, report } = await inspectTag(approvedTagDestinations, { overrides });
+    assert.equal(passed, false);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(report, { outcome: "not-admitted" });
+  }
+});
+
+test("tag-only inspection makes one same-origin-header GET and identifies the exact approved pair", async () => {
+  const { passed, calls, report, output } = await inspectTag(approvedTagDestinations + ' throw new Error("private-body");');
+  assert.equal(passed, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://www.clarity.ms/tag/synthetic0000");
+  const { method, agent, headers, signal } = calls[0].options;
+  assert.equal(method, "GET");
+  assert.equal(agent, false);
+  assert.ok(signal instanceof AbortSignal);
+  assert.deepEqual(headers, { Origin: origin, "Accept-Encoding": "identity" });
+  assert.deepEqual(report, {
+    outcome: "observed", httpStatus: 200, matchesApprovedDestinations: true, approvedSdkPresent: true,
+    approvedCollectorPresent: true, destinationCount: 2, sdkVersions: ["0.8.78"], collectorHosts: ["k.clarity.ms"],
+  });
+  for (const privateValue of ["private-body", "synthetic0000", origin, env.STAGING_DEPLOYMENT_TOKEN]) {
+    assert.equal(output.includes(privateValue), false);
+  }
+});
+
+test("tag-only inspection reports changed endpoints without emitting arbitrary URL text", async () => {
+  const source = [
+    '"https://scripts.clarity.ms/0.8.79/clarity.js";',
+    '"https://www.clarity.ms/collect";',
+    '"https://x.clarity.ms/collect?private-query-sentinel";',
+    '"https://unreviewed-tenant.clarity.ms/collect";',
+    '"https://elsewhere.invalid/collect";',
+  ].join("\n");
+  const { report, passed, output } = await inspectTag(source);
+  assert.equal(passed, true, "The observation succeeds even when the pinned pair differs.");
+  assert.deepEqual(report, {
+    outcome: "observed", httpStatus: 200, matchesApprovedDestinations: false, approvedSdkPresent: false,
+    approvedCollectorPresent: false, destinationCount: 4, sdkVersions: ["0.8.79"], collectorHosts: ["www.clarity.ms"],
+  });
+  assert.doesNotMatch(output, /private-query-sentinel|unreviewed-tenant|elsewhere/);
+  const missing = await inspectTag('"https://scripts.clarity.ms/" + version + "/clarity.js"');
+  assert.equal(missing.report.destinationCount, 0);
+  assert.equal(missing.report.matchesApprovedDestinations, false);
+});
+
+test("tag-only inspection caps, sorts and deduplicates reportable destinations", async () => {
+  const source = Array.from({ length: 12 }, (_, n) => '"https://scripts.clarity.ms/1.2.' + n + '/clarity.js"')
+    .concat(['"https://scripts.clarity.ms/1.2.0/clarity.js"', '"https://k.clarity.ms/collect"']).reverse().join(" ");
+  const { report } = await inspectTag(source);
+  assert.equal(report.destinationCount, 13);
+  assert.deepEqual(report.sdkVersions, ["1.2.0", "1.2.1", "1.2.10", "1.2.11", "1.2.2", "1.2.3", "1.2.4", "1.2.5"]);
+  assert.deepEqual(report.collectorHosts, ["k.clarity.ms"]);
+});
+
+test("tag-only inspection rejects redirects, invalid script envelopes and oversized bodies after one request", async () => {
+  for (const [options, body, outcome, httpStatus] of [
+    [{ status: 302, headers: { location: "https://elsewhere.invalid/token" } }, "", "http", 302],
+    [{ status: 101 }, "", "http", 101],
+    [{ types: ["text/html"] }, approvedTagDestinations, "headers", 200],
+    [{ types: ["text/javascript", "text/javascript"] }, approvedTagDestinations, "headers", 200],
+    [{ headers: { "content-encoding": "gzip" } }, approvedTagDestinations, "headers", 200],
+    [{ complete: false }, approvedTagDestinations, "body", 200],
+    [{}, "", "body", 200],
+    [{}, "x".repeat(1024 * 1024 + 1), "body", 200],
+  ]) {
+    const { passed, calls, report } = await inspectTag(body, options);
+    assert.equal(passed, false);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(report, { outcome, httpStatus });
+  }
+  const failedRequest = await inspectTag("", { rejectRequest: true });
+  assert.equal(failedRequest.passed, false);
+  assert.equal(failedRequest.calls.length, 1);
+  assert.equal(failedRequest.output, '{"outcome":"transport"}\n');
+  for (const overrides of [{ MICROSOFT_CLARITY_PROJECT_ID: "bad?path" }, { DEPLOY_URL: "https://not-a-staging-origin.invalid" }]) {
+    const { passed, calls, report } = await inspectTag("", { overrides });
+    assert.equal(passed, false);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(report, { outcome: "input" });
+  }
+});
+
 test("the command emits a sanitized refusal and exits nonzero", () => {
   const result = spawnSync(process.execPath, [diagnostic.pathname], {
     encoding: "utf8", env: { ...env, GITHUB_RUN_ATTEMPT: "2" },
@@ -387,7 +508,10 @@ test("the protected workflow admits only an approved current main revision befor
   const workflow = parse(await readFile(workflowPath, "utf8"));
   assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
   const { inputs } = workflow.on.workflow_dispatch;
-  assert.deepEqual(Object.keys(inputs), ["expected_revision"]);
+  assert.deepEqual(Object.keys(inputs), ["expected_revision", "inspect_provider_tag"]);
+  assert.equal(inputs.inspect_provider_tag.type, "boolean");
+  assert.equal(inputs.inspect_provider_tag.default, false);
+  assert.notEqual(inputs.inspect_provider_tag.required, true);
   assert.equal(inputs.expected_revision.required, true);
   assert.equal(inputs.expected_revision.type, "string");
   assert.deepEqual(workflow.permissions, { contents: "read", actions: "read" });
@@ -405,13 +529,25 @@ test("the protected workflow admits only an approved current main revision befor
   assert.equal(job.steps[0].with["fetch-depth"], 0);
   assert.equal(job.steps[0].with["persist-credentials"], false);
 
-  const read = job.steps.at(-1);
-  const check = job.steps.at(-2);
+  const tag = job.steps.at(-1);
+  const read = job.steps.at(-2);
+  const check = job.steps.at(-3);
+  assert.equal(tag.if, "${{ success() && inputs.inspect_provider_tag }}");
+  assert.equal(tag.run, "node scripts/clarity-tag-destination-diagnostic.mjs");
+  assert.equal(tag["continue-on-error"], undefined);
+  assert.equal(read.id, "closed-preflight");
+  assert.deepEqual(tag.env, {
+    INSPECT_PROVIDER_TAG: "${{ github.event.inputs.inspect_provider_tag }}",
+    CLOSED_CLARITY_PREFLIGHT_OUTCOME: "${{ steps.closed-preflight.outcome }}",
+    DEPLOY_URL: "${{ vars.DEPLOY_URL }}",
+    MICROSOFT_CLARITY_PROJECT_ID: "${{ vars.MICROSOFT_CLARITY_PROJECT_ID }}",
+  });
+  assert.equal(read["continue-on-error"], undefined);
   assert.equal(read.run, "node scripts/clarity-staging-preflight-diagnostic.mjs");
   assert.equal(read.if, undefined);
   assert.equal(check.if, undefined, "The current-main check must run before the credentialed step.");
   assert.equal(check["continue-on-error"], undefined);
-  const earlySteps = JSON.stringify(job.steps.slice(0, -1));
+  const earlySteps = JSON.stringify(job.steps.filter(step => step !== read));
   assert.doesNotMatch(earlySteps, /\bsecrets(?:\s|\\[nrt])*(?:\.|\[)/iu,
     "Only the diagnostic step may reference secrets.");
   assert.deepEqual(read.env, {

@@ -7,13 +7,12 @@ import type { BrowserContext, Page, Request, Route } from "@playwright/test";
 import { parseAnalyticsConsentRecord } from "../../src/integrations/analytics/analytics-consent-state";
 import { analyticsConsentStorageKey as storageKey } from "../../src/integrations/analytics/analytics-runtime";
 import { expect, test, type OpenApplicationPage } from "./application-test";
+import { boundSdkUrl, boundCollectionUrl, requireBoundTag } from "./clarity-tag-destinations";
 
 const provider = "microsoft-clarity";
 const purpose = "consented-experience-analysis";
 const advertisingViolationKey = "egeria.clarity-test.advertising-consent-violation";
 const collectionUrl = "https://www.clarity.ms/collect";
-const boundSdkUrl = "https://scripts.clarity.ms/0.8.78/clarity.js";
-const boundCollectionUrl = "https://k.clarity.ms/collect";
 const gzipMarker = "application/x-clarity-gzip";
 const previewListener = "http://127.0.0.1:3101";
 const scriptMedia = /^(?:application|text)\/(?:x-)?javascript(?:;|$)/iu;
@@ -176,18 +175,6 @@ const controlledBoundTag = `
   })();
 `;
 const controlledSdk = controlledTag.replace(JSON.stringify(collectionUrl), "window.syntheticCollectionUrl");
-
-function requireBoundTag(body: Buffer | string) {
-  const urls = body.toString().replaceAll("\\/", "/").match(/https:\/\/[a-z0-9.-]+(?:\/[a-z0-9._~!$&()*+,;=:@%/?#-]+)?/giu) ?? [];
-  const destinations = new Set(urls.filter(url => {
-    const target = URL.parse(url);
-    return target?.hostname.endsWith(".clarity.ms") &&
-      (target.pathname.endsWith("/clarity.js") || target.pathname === "/collect");
-  }));
-  if (destinations.size !== 2 || !destinations.has(boundSdkUrl) || !destinations.has(boundCollectionUrl)) {
-    throw new Error("CLARITY_TAG_DESTINATIONS_REFUSED");
-  }
-}
 
 function previewRequestUrl(value: string, method: string, origin: URL) {
   const requested = URL.parse(value);
