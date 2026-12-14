@@ -94,7 +94,8 @@ export function observeClarityRun(binding, run, inventory, history, artifactInve
   if (!job || skipped) {
     const protectedEvidence = artifacts?.some(item => ["clarity-staging-parked-worker-identity", "clarity-staging-closure",
       "clarity-staging-receipt"].includes(item?.name));
-    if (protectedEvidence || (!skipped && !(qualificationFailed && run.conclusion === "failure" && review !== "approved"))) {
+    if (!artifacts || protectedEvidence ||
+        (!skipped && !(qualificationFailed && run.conclusion === "failure" && review !== "approved"))) {
       return { status: "blocked", blockers: ["protected_job_unverified"], providerEvidence: "unresolved" };
     }
     return { ...result, phase: qualificationFailed ? "qualification_failed" : "protected_job_not_started",

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
@@ -162,7 +162,9 @@ async function fixture(t) {
     'fs.appendFileSync(process.env.FAKE_TRACE, JSON.stringify(entry) + "\\n");',
     'if (method === "POST") { if (state.loseResponse) process.exit(58); process.stdout.write(JSON.stringify({ workflow_run_id: ' + runId + ' })); }',
     'else if (method === "GET" && args.length === 6 && Object.hasOwn(state, path)) {',
-    ' const answer = state[path];',
+    ' const pendingUnderClaim = path === ' + JSON.stringify(runPath + "/pending_deployments") + ' &&',
+    '   state.pendingUnderClaim && fs.existsSync(process.env.FAKE_STAGING + ".live-certification.lock");',
+    ' const answer = pendingUnderClaim ? state.pendingUnderClaim : state[path];',
     ' const calls = fs.readFileSync(process.env.FAKE_TRACE, "utf8").split("\\n").filter(Boolean).map(JSON.parse);',
     ' const count = calls.filter(call => call.method === "GET" && call.path === path).length;',
     ' if (path === "git/ref/heads/main" && state.changeScopeOnRefRead === count) {',
@@ -172,6 +174,11 @@ async function fixture(t) {
     '   const staging = JSON.parse(fs.readFileSync(process.env.FAKE_STAGING));',
     '   staging.lanes["integration-test-deploy"].dispatchGrants = [];',
     '   fs.writeFileSync(process.env.FAKE_STAGING, JSON.stringify(staging));',
+    ' }',
+    ' if (path === "git/ref/heads/main" && state.approvalAfterPendingLookup &&',
+    '   calls.some(call => call.path === ' + JSON.stringify(runPath + "/pending_deployments") + ')) {',
+    '   state[' + JSON.stringify(approvalHistoryPath) + '] = state.approvalAfterPendingLookup;',
+    '   fs.writeFileSync(process.env.FAKE_GITHUB, JSON.stringify(state));',
     ' }',
     ' process.stdout.write(JSON.stringify(answer.sequence ? answer.sequence[Math.min(count - 1, answer.sequence.length - 1)] : answer));',
     '} else { process.stderr.write("private fixture diagnostic"); process.exit(98); }',
@@ -374,6 +381,56 @@ test("duplicate grant digests refuse dispatch without spending the eligible entr
   assert.equal((await current.invoke({ send: true })).status, "dispatched");
 });
 
+test("a receipt without a matching hosted run preserves its ID for observation", async t => {
+  for (const [name, change] of [
+    ["the run is not visible yet", current => { delete current.hosted[runPath]; }],
+    ["the hosted revision differs", current => { current.hosted[runPath].head_sha = "b".repeat(40); }],
+  ]) {
+    await t.test(name, async t => {
+      const current = await fixture(t);
+      change(current);
+      const acknowledged = await current.invoke({ send: true });
+      assert.equal(acknowledged.status, "dispatch_acknowledged", JSON.stringify(acknowledged));
+      assert.equal(acknowledged.runId, runId);
+      assert.equal(JSON.parse(await readFile(current.requestPath, "utf8")).dispatch.runId, runId);
+      assert.deepEqual((await current.invoke({ send: true })).blockers, ["dispatch_binding_unverified"]);
+      assert.equal((await current.calls()).filter(call => call.method === "POST").length, 1);
+      current.exposeRun("queued", []);
+      assert.equal((await current.invoke()).status, "preparing");
+    });
+  }
+});
+
+test("a receipt path longer than readiness admits blocks before claiming the grant", async t => {
+  const current = await fixture(t);
+  let stagingDirectory = current.directory;
+  while (stagingDirectory.length < 950) {
+    stagingDirectory = join(stagingDirectory, "d".repeat(Math.min(180, 950 - stagingDirectory.length)));
+  }
+  await mkdir(stagingDirectory, { recursive: true, mode: 0o700 });
+  const index = join(stagingDirectory, "staging.json");
+  current.grant.stagingPath = index;
+  await current.saveGrant();
+  await current.privateFile(index, JSON.parse(await readFile(current.stagingPath, "utf8")));
+
+  assert.deepEqual((await current.invoke({ index, send: true })).blockers, ["dispatch_receipt_unverified"]);
+  assert.equal((await current.calls()).filter(call => call.method === "POST").length, 0);
+  assert.deepEqual(await readdir(stagingDirectory), ["staging.json"]);
+});
+
+test("preparation invoked through a symlink still reports invalid arguments", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "prepare-live-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const alias = join(directory, "prepare.mjs");
+  await symlink(join(root, "scripts/prepare-live-test.mjs"), alias);
+
+  await assert.rejects(execute(process.execPath, [alias], { cwd: directory }), error => {
+    assert.equal(error.code, 1);
+    assert.deepEqual(JSON.parse(error.stdout).blockers, ["usage_invalid"]);
+    return true;
+  });
+});
+
 test("no guess or resend follows loss of the dispatch response", async t => {
   const current = await fixture(t);
   current.hosted.loseResponse = true;
@@ -466,6 +523,50 @@ test("review handoff requires verified approval history on both reads", async t 
       }
     });
   }
+});
+
+test("a decision recorded during readiness suppresses the pending handoff", async t => {
+  const current = await fixture(t);
+  assert.equal((await current.invoke({ send: true })).status, "dispatched");
+  current.exposeRun("waiting", [...qualification, job(3, "verify-and-deploy", "waiting", null)]);
+  current.hosted.approvalAfterPendingLookup = [approval];
+
+  const result = await current.invoke();
+  assert.equal(result.status, "observing", JSON.stringify(result));
+  assert.equal(result.review, "approved");
+  assert.equal(result.reviewUrl, undefined);
+  assert.deepEqual(await current.reviewNotices(), []);
+});
+
+test("readiness refuses a changed attempt before attributing a recorded decision", async t => {
+  const current = await fixture(t);
+  assert.equal((await current.invoke({ send: true })).status, "dispatched");
+  current.exposeRun("waiting", [...qualification, job(3, "verify-and-deploy", "waiting", null)]);
+  const initialRun = current.hosted[runPath];
+  const priorReads = (await current.calls()).filter(call => call.method === "GET" && call.path === runPath).length;
+  current.hosted[runPath] = {
+    sequence: [...Array(priorReads + 1).fill(initialRun), { ...initialRun, run_attempt: 2 }],
+  };
+  current.hosted.approvalAfterPendingLookup = [approval];
+
+  const result = await current.invoke();
+  assert.equal(result.status, "blocked", JSON.stringify(result));
+  assert.deepEqual(result.blockers, ["dispatch_binding_unverified"]);
+  assert.equal(result.review, undefined);
+  assert.deepEqual(await current.reviewNotices(), []);
+});
+
+test("a lost pending deployment blocks the handoff under the claim", async t => {
+  const current = await fixture(t);
+  assert.equal((await current.invoke({ send: true })).status, "dispatched");
+  current.exposeRun("waiting", [...qualification, job(3, "verify-and-deploy", "waiting", null)]);
+  current.hosted.pendingUnderClaim = [];
+
+  const result = await current.invoke();
+  assert.equal(result.status, "blocked", JSON.stringify(result));
+  assert.deepEqual(result.blockers, ["pending_review_unverified"]);
+  assert.equal(result.reviewUrl, undefined);
+  assert.deepEqual(await current.reviewNotices(), []);
 });
 
 test("a review cutoff during claim release suppresses the handoff and preserves the notice", async t => {
@@ -651,6 +752,20 @@ test("terminal observation separates hosted containment, native assent and indep
   current.exposeRun("completed", [job(1, qualification[0].name, "completed", "failure"), qualification[1]],
     [], [], { conclusion: "failure" });
   assert.equal((await current.invoke({ at })).phase, "qualification_failed");
+  assert.equal((await current.invoke({ at })).providerEvidence, "not_attempted");
+  delete current.hosted[runPath + "/artifacts?per_page=100"];
+  const unknownQualification = await current.invoke({ at });
+  assert.deepEqual(unknownQualification.blockers, ["protected_job_unverified"]);
+  assert.equal(unknownQualification.providerEvidence, "unresolved");
+
+  current.exposeRun("completed", [...qualification, job(3, "verify-and-deploy", "completed", "skipped")],
+    [], [], { conclusion: "failure" });
+  assert.equal((await current.invoke({ at })).providerEvidence, "not_attempted");
+  current.hosted[runPath + "/artifacts?per_page=100"].total_count++;
+  const unknownSkipped = await current.invoke({ at });
+  assert.deepEqual(unknownSkipped.blockers, ["protected_job_unverified"]);
+  assert.equal(unknownSkipped.providerEvidence, "unresolved");
+
   current.hosted[runPath].run_attempt = 2;
   assert.deepEqual((await current.invoke({ at })).blockers, ["dispatch_binding_unverified"]);
 });

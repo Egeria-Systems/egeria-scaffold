@@ -2,7 +2,6 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 import { readGitHub as get } from "./lib/live-test-github.mjs";
 import { blocked, currentRevision, describeRequest, evaluateReadiness, completeInventory, evidenceRuns, fingerprint, matchingPreparatoryGrants } from "./lib/live-test-readiness.mjs";
 import { activeStatuses, liveTestRoutes, runHistories } from "./lib/live-test-routes.mjs";
@@ -127,7 +126,7 @@ async function prepare(args) {
   return (await readLiveTestReadiness(request, staging)).result;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   let result;
   try {
     result = await prepare(process.argv.slice(2));

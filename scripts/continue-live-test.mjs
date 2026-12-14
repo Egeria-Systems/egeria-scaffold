@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { readLiveTestReadiness } from "./prepare-live-test.mjs";
 import { authenticatedDispatcher, clarityWorkflow, dispatchClarity, readGitHub } from "./lib/live-test-github.mjs";
 import { clarityEnvironment, observeClarityRun, parseCertificationReview, scopeApprovalComment } from "./lib/live-test-continuation.mjs";
-import { blocked, currentRevision, fingerprint, matchingDispatchRun, positiveId, repository, scopeFingerprint, stamp } from "./lib/live-test-readiness.mjs";
+import { blocked, currentRevision, fingerprint, isEvidenceSource, matchingDispatchRun, positiveId, repository, scopeFingerprint, stamp } from "./lib/live-test-readiness.mjs";
 
 const maximumBytes = 256 * 1024;
 const sha256 = /^[a-f0-9]{64}$/u;
@@ -215,6 +215,7 @@ async function queueCandidate(files) {
     inputsSha256: result.inputsSha256, startsAt: grant.startsAt, ...review,
   };
   const paths = journalPaths(grant.stagingPath, entry.sha256);
+  requireEvidence(isEvidenceSource(paths.receipt), "dispatch_receipt_unverified");
   // Reserve space for the receipt with the widest run ID GitHub can return to this command.
   const largestReceipt = dispatchReceipt(binding, Number.MAX_SAFE_INTEGER);
   mirroredRecords(files, binding, { path: paths.receipt, value: largestReceipt, bytes: recordBytes(largestReceipt) });
@@ -307,7 +308,9 @@ async function sendOnce(requestPath, stagingPath, initial) {
     requireEvidence(runId, "dispatch_delivery_unverified");
     await writeNew(paths.receipt, dispatchReceipt(binding, runId));
     await mirrorDispatch(armed, binding, await readRecord(paths.receipt));
-    return { status: "dispatched", runId, runUrl: outcomeUrl + runId };
+    const hostedRun = await readGitHub("actions/runs/" + runId);
+    const status = matchingDispatchRun(hostedRun, { ...binding, runId }) ? "dispatched" : "dispatch_acknowledged";
+    return { status, runId, runUrl: outcomeUrl + runId };
   });
 }
 
@@ -373,18 +376,16 @@ async function resumeRun(requestPath, stagingPath, initial) {
   const currentBinding = requireCompatibleMirrors(current, binding, receipt);
   requireEvidence(isDeepStrictEqual(current.lease.dispatch, currentBinding.dispatch) &&
     isDeepStrictEqual(current.request.value.dispatch, currentBinding.request), "dispatch_binding_unverified");
-  const prepared = await readLiveTestReadiness(current.request.value, current.staging.value);
-  const ready = prepared.result;
-  if (Date.now() >= reviewDeadline) return { ...outcome, status: "review_cutoff_passed" };
-  if (ready.status !== "awaiting_environment_review") return { ...outcome, ...ready };
-  requireEvidence(positiveId(observed.jobId) && ready.approvalKey === binding.approvalKey &&
-    prepared.admitted.environmentId === binding.environmentId && prepared.admitted.workflowId === binding.workflowId &&
-    prepared.admitted.jobId === observed.jobId,
-  "pending_review_unverified");
-  const notice = { runId: record.runId, jobId: observed.jobId, reviewKey: ready.reviewKey, reviewUrl: outcome.runUrl,
-    reviewerId: binding.reviewerId, scopeSource: grant.scopeSource, reviewBy: review.reviewBy,
-    returnRoute: grant.returnRoute };
   const handoff = await withStageClaim(stagingPath, async () => {
+    const prepared = await readLiveTestReadiness(current.request.value, current.staging.value);
+    const ready = prepared.result;
+    if (ready.status !== "awaiting_environment_review") return { ...outcome, ...ready };
+    if (Date.now() >= reviewDeadline) return { ...outcome, status: "review_cutoff_passed" };
+    requireEvidence(positiveId(observed.jobId) && ready.approvalKey === binding.approvalKey &&
+      prepared.admitted.environmentId === binding.environmentId && prepared.admitted.workflowId === binding.workflowId &&
+      prepared.admitted.jobId === observed.jobId,
+    "pending_review_unverified");
+    // Read history after readiness so a decision made during the refresh suppresses the handoff.
     const latestHistory = await readGitHub(approvalHistoryPath);
     const refreshed = observeClarityRun(runBinding, run, jobs, latestHistory, artifacts, Date.now());
     if (refreshed.status !== "waiting") return { ...outcome, ...refreshed };
@@ -393,6 +394,9 @@ async function resumeRun(requestPath, stagingPath, initial) {
       isDeepStrictEqual(latest.lane, current.lane), "pending_review_unverified");
     await ownerGrant(latest, recordedGrant(latest, grantDigest), inputs);
     if (Date.now() >= reviewDeadline) return { ...outcome, status: "review_cutoff_passed" };
+    const notice = { runId: record.runId, jobId: observed.jobId, reviewKey: ready.reviewKey, reviewUrl: outcome.runUrl,
+      reviewerId: binding.reviewerId, scopeSource: grant.scopeSource, reviewBy: review.reviewBy,
+      returnRoute: grant.returnRoute };
     let notification = "new";
     try {
       await writeNew(paths.review, notice);
