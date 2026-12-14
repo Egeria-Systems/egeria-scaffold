@@ -23,6 +23,7 @@ const d1Baseline = "application-persistence-baseline.yml";
 const d1Exercise = "application-persistence-certification.yml";
 const combined = "deployment-cloudflare-certification.yml";
 const deployJob = "verify-and-deploy";
+const clarityPreflight = "clarity-staging-preflight-diagnostic.yml";
 
 // Input definitions, defaults and slot references come from the exact hosted workflow YAML.
 export const liveTestRoutes = new Map([
@@ -32,7 +33,7 @@ export const liveTestRoutes = new Map([
   [calendly, integration, [deployJob], ["exercise"]],
   [web3forms, integration, [deployJob], ["exercise"]],
   [clarityStagingPredecessor.workflow, integration, [deployJob], ["exercise"]],
-  ["clarity-staging-preflight-diagnostic.yml", integration, ["inspect-preflight"], ["inspect"]],
+  [clarityPreflight, integration, ["inspect-preflight"], ["inspect"]],
   ["synthetic-client-journey.yml", synthetic, [deployJob], ["exercise"]],
   [topology, queue, ["inspect-topology"], ["inspect"]],
   [queueExercise, queue, ["verify-and-exercise"], ["exercise"]],
@@ -256,9 +257,9 @@ export function liveTestCase(workflow, mode, inputs, times) {
       requirements = [{ name: "calendly-closure", runs: [fixedCalendly] }, { name: "web3forms-form" }];
       break;
     case clarityStagingPredecessor.workflow:
-    case "clarity-staging-preflight-diagnostic.yml":
+    case clarityPreflight:
       requirements = [{ name: "clarity-closure", runs: [fixedClarity] }];
-      if (mode === "exercise") requirements.push({ name: "clarity-settings" });
+      if (mode === "exercise" || inputs.inspect_provider_tag === true) requirements.push({ name: "clarity-settings" });
       break;
     case "synthetic-client-journey.yml":
       if (!/^[a-f0-9]{32}$/u.test(inputs.cloudflare_web_analytics_site_token)) return undefined;
@@ -391,7 +392,8 @@ export function stagingConfigurationMatches(description, values, environment) {
       const check = usesAnalyticsOrigin ? requireAnalyticsStagingOrigin : requireObservabilityStagingOrigin;
       const { hostname } = check(values.get("DEPLOY_URL"));
       const validClarity = /^[a-z0-9]{8,32}$/u.test(values.get("MICROSOFT_CLARITY_PROJECT_ID") ?? "");
-      if (context.workflow === clarityStagingPredecessor.workflow) return validClarity;
+      if (context.workflow === clarityStagingPredecessor.workflow ||
+          (context.workflow === clarityPreflight && description.inputs?.inspect_provider_tag === true)) return validClarity;
       if (context.workflow === analytics && context.case === "exercise") {
         return /^G-[A-Z0-9]{6,20}$/u.test(values.get("GOOGLE_ANALYTICS_MEASUREMENT_ID") ?? "") &&
           /^[A-Za-z0-9_-]{16,128}$/u.test(values.get("GOOGLE_SEARCH_CONSOLE_VERIFICATION_TOKEN") ?? "") &&
@@ -408,7 +410,10 @@ const access = ["CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET"];
 const analyticsBuild = ["GOOGLE_ANALYTICS_MEASUREMENT_ID", "GOOGLE_SEARCH_CONSOLE_VERIFICATION_TOKEN", "MICROSOFT_CLARITY_PROJECT_ID"];
 const betterStack = ["BETTER_STACK_INGESTING_HOST", "BETTER_STACK_SOURCE_TOKEN"];
 
-export function requiredHostedSlots(workflow, mode, references, slotValues) {
+export function requiredHostedSlots(workflow, mode, references, slotValues, inputs) {
+  if (workflow === clarityPreflight && inputs?.inspect_provider_tag !== true) {
+    return { ...references, variables: references.variables.filter(name => name !== "MICROSOFT_CLARITY_PROJECT_ID") };
+  }
   if (workflow === analytics) {
     let omitted = [];
     if (mode === "cleanup") omitted = analyticsBuild;

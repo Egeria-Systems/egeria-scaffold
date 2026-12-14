@@ -10,7 +10,7 @@ const repository = "Egeria-Systems/egeria-scaffold";
 const revisionPattern = /^[0-9a-f]{40}$/u;
 const accountPattern = /^[0-9a-f]{32}$/u;
 
-function approvedDispatch(env) {
+export function approvedClarityPreflightDispatch(env) {
   return env.GITHUB_REPOSITORY === repository && env.GITHUB_REF === "refs/heads/main" &&
     env.GITHUB_EVENT_NAME === "workflow_dispatch" && env.GITHUB_RUN_ATTEMPT === "1" &&
     revisionPattern.test(env.GITHUB_SHA ?? "") && env.GITHUB_SHA === env.EXPECTED_REVISION;
@@ -27,7 +27,7 @@ async function readPredecessor(context, env, evidence) {
   }
 }
 
-function requestControlPlaneOnce(url, options) {
+export function requestClarityDiagnosticOnce(url, options) {
   return new Promise((resolve, reject) => {
     const request = https.request(url, options, resolve);
     request.once("upgrade", (response, socket) => {
@@ -74,7 +74,7 @@ async function observe(url, request, classify) {
 }
 
 async function inspectPreflight(env, evidence, controlPlaneRequest) {
-  const revisionAdmitted = approvedDispatch(env);
+  const revisionAdmitted = approvedClarityPreflightDispatch(env);
   if (!revisionAdmitted) return { revisionAdmitted, passed: false };
   const { DEPLOY_URL: origin, GITHUB_SHA: revision, STAGING_ACCOUNT_ID: accountId,
     STAGING_DEPLOYMENT_TOKEN: deploymentToken } = env;
@@ -129,7 +129,7 @@ async function inspectPreflight(env, evidence, controlPlaneRequest) {
 }
 
 export async function runClarityStagingPreflightDiagnostic(env, {
-  evidence, controlPlaneRequest = requestControlPlaneOnce, writeReport = (report) => process.stdout.write(report),
+  evidence, controlPlaneRequest = requestClarityDiagnosticOnce, writeReport = (report) => process.stdout.write(report),
 } = {}) {
   const report = await inspectPreflight(env, evidence, controlPlaneRequest);
   writeReport(JSON.stringify(report) + "\n");

@@ -169,6 +169,7 @@ jobs:
           if (!isDeepStrictEqual(project.capabilitySettings?.analytics, expected)) process.exit(1);
           CANDIDATE
           cp tests/capability-certification/fixtures/analytics-provider/clarity-provider.spec.ts "$CERTIFICATION_ROOT/apps/web/tests/e2e/"
+          cp tests/capability-certification/fixtures/analytics-provider/clarity-tag-destinations.ts "$CERTIFICATION_ROOT/apps/web/tests/e2e/"
 
       - name: Verify deployment candidate dependencies
         run: |
