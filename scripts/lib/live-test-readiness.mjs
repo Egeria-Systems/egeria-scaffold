@@ -231,7 +231,7 @@ function credentialStatus(description, hosted, blockers) {
     return {};
   }
   const slotValues = new Map(variables.map(item => [item?.name, item?.value]));
-  const required = requiredHostedSlots(context.workflow, context.case, description.references, slotValues);
+  const required = requiredHostedSlots(context.workflow, context.case, description.references, slotValues, description.inputs);
   const secretDates = new Map(secrets.map(item => [item.name, item.updated_at]));
   const missingCredentials = required.secrets.filter(name => {
     const credential = stage.secrets?.[name];

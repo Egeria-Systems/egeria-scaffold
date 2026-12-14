@@ -26,14 +26,14 @@ const workflowId = 300;
 const currentRunId = 1320;
 const revisionHistoryPath = workflow =>
   "actions/workflows/" + workflow + "/runs?event=workflow_dispatch&head_sha=" + revision + "&per_page=100";
-const previousRunId = 49168763452;
-const oldClarityRevision = "83d4aa2d726b36665ad8ad1b03b2081386bad95a";
+const previousRunId = 49222277946;
+const oldClarityRevision = "47d88e6856dbdb2e773d95f74452417692842cc1";
 const closureEvidence = "clarity-closure";
 const clarityFixed = [previousRunId, clarityExercise, [
-  { id: 16715996455, name: "clarity-staging-parked-worker-identity",
-    metadata: { digest: "sha256:ede499d60d6a75530b9d9c210514f1bcd04496b6f2687afe1614317821be58ad" } },
-  { id: 16715237859, name: "clarity-staging-closure",
-    metadata: { digest: "sha256:092a0015bb03dd27c518742aa54491e872974c8c911ceb81b6ae99ecdfdd287a" } },
+  { id: 16724032547, name: "clarity-staging-parked-worker-identity",
+    metadata: { digest: "sha256:e2417a5e4cfa9b554406ad315be357ac95c4e8bb9501a59a51263d6171f32ee6" } },
+  { id: 16724164203, name: "clarity-staging-closure",
+    metadata: { digest: "sha256:bfcea0c5a1765ddc7ff9e9ba97462668561d4ac32ea6c8cb55433e988872c945" } },
 ], { head_sha: oldClarityRevision, conclusion: "failure" }];
 const expiry = new Date(Date.now() + 6 * 60 * 60_000).toISOString();
 const observed = new Date(Date.now() - 60_000).toISOString();
@@ -135,7 +135,8 @@ async function fixture(t, workflow = diagnostic, runCase = "inspect", environmen
   const filePath = ".github/workflows/" + workflow;
   const bytes = await readFile(join(root, filePath));
   const workflowSha256 = hash(bytes);
-  Object.assign(stage.dispatchGrants[0], { startsAt, workflowSha256, inputDigests: {} });
+  Object.assign(stage.dispatchGrants[0], { startsAt, workflowSha256,
+    inputDigests: workflow === diagnostic ? { inspect_provider_tag: hash("false") } : {} });
   const content = {
     "git/ref/heads/main": { ref: "refs/heads/main", object: { type: "commit", sha: revision } },
     ["contents/" + filePath + "?ref=" + revision]: { type: "file", path: filePath,
@@ -201,6 +202,32 @@ test("a routine diagnostic reuses the protected lane and queues without an appro
   assert.equal(repeated.result.approvalKey, result.approvalKey);
 });
 
+test("an opt-in tag diagnostic binds its separate intent and synthetic project evidence", async t => {
+  const current = await fixture(t);
+  const { result: ordinary } = await current.invoke();
+  assert.equal(ordinary.status, "ready_to_queue");
+  assert.equal(ordinary.inputsSha256, submittedInputsDigest({ expected_revision: revision, inspect_provider_tag: false }));
+
+  current.request.inputs.inspect_provider_tag = true;
+  const { result: blocked } = await current.invoke();
+  assert.ok(blocked.blockers.includes("preparatory_dispatch_unverified"));
+  assert.ok(blocked.missingVariables.includes("MICROSOFT_CLARITY_PROJECT_ID"));
+  assert.ok(blocked.missingPrerequisites.includes("clarity-settings"));
+
+  const name = "MICROSOFT_CLARITY_PROJECT_ID";
+  const project = "synthetic0000";
+  current.variables.push({ name, value: project });
+  current.content[current.envPath + "/variables?per_page=100"].total_count++;
+  current.stage.variables[name] = hash(project);
+  current.stage.evidence["clarity-settings"] = proof();
+  current.stage.dispatchGrants[0].inputDigests.inspect_provider_tag = hash("true");
+
+  const { result: ready } = await current.invoke();
+  assert.equal(ready.status, "ready_to_queue", JSON.stringify(ready));
+  assert.equal(ready.inputsSha256, submittedInputsDigest({ expected_revision: revision, inspect_provider_tag: true }));
+  assert.notEqual(ready.approvalKey, ordinary.approvalKey);
+});
+
 function setPending(current, key, { status = "waiting", job = true, runAttempt = 1, matchingEnvironment = true } = {}) {
   const { request, content, metadata, stage } = current;
   request.dispatch = { runId: currentRunId, approvalKey: key };
@@ -218,7 +245,10 @@ function setPending(current, key, { status = "waiting", job = true, runAttempt =
   content["actions/runs/" + currentRunId + "/jobs?filter=latest&per_page=100"] = { total_count: jobs.length, jobs };
   stage.lease.state = "held";
   stage.lease.runId = currentRunId;
-  const submittedInputs = { ...request.inputs, expected_revision: revision };
+  const submittedInputs = {
+    ...(request.workflow === diagnostic ? { inspect_provider_tag: false } : {}),
+    ...request.inputs, expected_revision: revision,
+  };
   if ([analytics, observability, deploy].includes(request.workflow)) submittedInputs.mode = request.case;
   stage.lease.dispatch = {
     ...request.dispatch,
@@ -580,7 +610,7 @@ const admissions = [
   ]], ["calendly-event"]]],
   ["web3forms-certification.yml", "exercise", integration, {}, [["calendly-closure", [calendlyFixed]], ["web3forms-form"]]],
   [clarityExercise, "exercise", integration, {}, [[closureEvidence, [clarityFixed]], ["clarity-settings"]]],
-  [diagnostic, "inspect", integration, {}, []],
+  [diagnostic, "inspect", integration, { inspect_provider_tag: false }, []],
   ["synthetic-client-journey.yml", "exercise", synthetic, { cloudflare_web_analytics_site_token: "eaeadadabbbbccccddddeeeeaaaabbbb" },
     [["synthetic-target", [], ["cloudflare_web_analytics_site_token"]]]],
   [topology, "inspect", queue, {}, [["queue-custody"]]],
