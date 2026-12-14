@@ -1,13 +1,12 @@
 #!/usr/bin/env node
-import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { promisify } from "node:util";
-import { blocked, currentRevision, describeRequest, evaluateReadiness, evidenceRuns, fingerprint, repository } from "./lib/live-test-readiness.mjs";
+import { fileURLToPath } from "node:url";
+import { readGitHub as get } from "./lib/live-test-github.mjs";
+import { blocked, currentRevision, describeRequest, evaluateReadiness, completeInventory, evidenceRuns, fingerprint, matchingPreparatoryGrants } from "./lib/live-test-readiness.mjs";
 import { activeStatuses, liveTestRoutes, runHistories } from "./lib/live-test-routes.mjs";
 
-const execute = promisify(execFile);
 const maximumInputBytes = 256 * 1024;
 const require = createRequire(new URL("../packages/builder-core/package.json", import.meta.url));
 
@@ -22,20 +21,6 @@ async function privateJson(path) {
     return JSON.parse(bytes.toString("utf8", 0, bytesRead));
   } finally {
     await file.close();
-  }
-}
-
-async function get(path) {
-  const env = { ...process.env, GH_PROMPT_DISABLED: "1" };
-  delete env.GH_DEBUG;
-  delete env.DEBUG;
-  delete env.GH_FORCE_TTY;
-  try {
-    const { stdout } = await execute("gh", ["api", "--hostname", "github.com", "--method", "GET",
-      "repos/" + repository + "/" + path], { timeout: 12_000, maxBuffer: 2 * 1024 * 1024, env });
-    return JSON.parse(stdout) ?? undefined;
-  } catch (error) {
-    return /\(HTTP 404\)(?:\r?\n)?$/u.test(error.stderr ?? "") ? null : undefined;
   }
 }
 
@@ -83,22 +68,15 @@ async function readDispatch(id) {
   return { dispatch: await get(path), pending, jobs };
 }
 
-async function prepare(args) {
-  if (args.length !== 4 || args[0] !== "--request" || args[2] !== "--staging") return blocked(["usage_invalid"]);
-  let request, staging;
-  try {
-    [request, staging] = await Promise.all([privateJson(args[1]), privateJson(args[3])]);
-  } catch {
-    return blocked(["private_record_unreadable"]);
-  }
-  if (!liveTestRoutes.has(request?.workflow)) return blocked(["unsupported_workflow"]);
+export async function readLiveTestReadiness(request, staging) {
+  if (!liveTestRoutes.has(request?.workflow)) return { result: blocked(["unsupported_workflow"]) };
   const revision = currentRevision(await get("git/ref/heads/main"));
-  if (!revision) return blocked(["revision_unverified"]);
+  if (!revision) return { result: blocked(["revision_unverified"]) };
   const workflowPath = ".github/workflows/" + request.workflow;
   const source = workflowDefinition(await get("contents/" + workflowPath + "?ref=" + revision), workflowPath);
-  if (!source) return blocked(["workflow_definition_unverified"], { workflow: request.workflow, revision });
+  if (!source) return { result: blocked(["workflow_definition_unverified"], { workflow: request.workflow, revision }) };
   const description = describeRequest(request, staging, source, revision, Date.now());
-  if (description.status === "blocked") return description;
+  if (description.status === "blocked") return { result: description };
   const environmentPath = "environments/" + description.context.environment;
   const historyRules = description.inputs ? runHistories(description) : [];
 
@@ -122,21 +100,40 @@ async function prepare(args) {
     const dispatch = await readDispatch(description.inputs ? request.dispatch?.runId : undefined);
     const lastRevision = currentRevision(await get("git/ref/heads/main"));
     const finalDescription = describeRequest(request, staging, source, revision, Date.now());
-    if (finalDescription.status === "blocked") return finalDescription;
-    return evaluateReadiness(finalDescription, {
+    if (finalDescription.status === "blocked") return { result: finalDescription };
+    const result = evaluateReadiness(finalDescription, {
       workflow, environment, branches, secrets, variables, inventories, predecessors, histories, lastRevision, ...dispatch,
     });
+    if (!["ready_to_queue", "awaiting_environment_review"].includes(result.status)) return { result };
+    const [preparation] = matchingPreparatoryGrants(finalDescription);
+    return { result, admitted: { inputs: finalDescription.inputs, jobName: finalDescription.jobName,
+      needs: finalDescription.needs, workflowId: workflow.id, environmentId: environment.id, preparation,
+      jobId: completeInventory(dispatch.jobs, "jobs")?.find(job => job.name === finalDescription.jobName)?.id } };
+
   }
 
-  const result = await evaluateSnapshot();
-  return result.status === "awaiting_environment_review" ? evaluateSnapshot() : result;
+  const snapshot = await evaluateSnapshot();
+  return snapshot.result.status === "awaiting_environment_review" ? evaluateSnapshot() : snapshot;
 }
 
-let result;
-try {
-  result = await prepare(process.argv.slice(2));
-} catch {
-  result = blocked(["readiness_unverified"]);
+async function prepare(args) {
+  if (args.length !== 4 || args[0] !== "--request" || args[2] !== "--staging") return blocked(["usage_invalid"]);
+  let request, staging;
+  try {
+    [request, staging] = await Promise.all([privateJson(args[1]), privateJson(args[3])]);
+  } catch {
+    return blocked(["private_record_unreadable"]);
+  }
+  return (await readLiveTestReadiness(request, staging)).result;
 }
-process.stdout.write(JSON.stringify(result) + "\n");
-process.exitCode = result.status === "blocked" ? 1 : 0;
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  let result;
+  try {
+    result = await prepare(process.argv.slice(2));
+  } catch {
+    result = blocked(["readiness_unverified"]);
+  }
+  process.stdout.write(JSON.stringify(result) + "\n");
+  process.exitCode = result.status === "blocked" ? 1 : 0;
+}

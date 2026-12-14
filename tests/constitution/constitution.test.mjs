@@ -2945,7 +2945,9 @@ test("the Clarity workflow cannot deploy without its compiled checks, exact pred
   const workflow = parse(source);
   const firstAttempt = "github.repository == 'Egeria-Systems/egeria-scaffold' && github.ref == 'refs/heads/main' && github.run_attempt == '1'";
   assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
-  assert.deepEqual(Object.keys(workflow.on.workflow_dispatch.inputs), ["expected_revision"]);
+  assert.deepEqual(Object.keys(workflow.on.workflow_dispatch.inputs), ["expected_revision", "certification_review"]);
+  assert.equal(workflow.on.workflow_dispatch.inputs.certification_review.type, "string");
+  assert.equal(workflow.on.workflow_dispatch.inputs.certification_review.required, false);
   assert.equal(workflow.on.workflow_dispatch.inputs.expected_revision.required, true);
   assert.deepEqual(workflow.permissions, { contents: "read" });
   assert.deepEqual(workflow.concurrency, { group: "integration-test-deploy", "cancel-in-progress": false, queue: "max" });
@@ -2979,7 +2981,7 @@ test("the Clarity workflow cannot deploy without its compiled checks, exact pred
   ]);
   const steps = Object.fromEntries(protectedJob.steps.map(step => [step.name, step]));
   const order = [
-    "Verify approved revision", "Set runner work paths", "Validate protected inputs", "Verify closed staging predecessor",
+    "Verify approved revision", "Verify automated live approval", "Set runner work paths", "Validate protected inputs", "Verify closed staging predecessor",
     "Prepare exact generated app", "Prepare staging artifact", "Test controlled preview", "Deploy closed Worker",
     "Upload parked Worker identity", "Open protected Worker route", "Verify protected readiness", "Test protected Clarity journey",
     "Record protected browser outcomes", "Close protected Worker route", "Verify closed anonymous access", "Upload staging closure evidence",
@@ -2990,10 +2992,15 @@ test("the Clarity workflow cannot deploy without its compiled checks, exact pred
     const serialized = JSON.stringify(step);
     const bindings = [...serialized.matchAll(/secrets\.([A-Z_]+)/gu)].map(([, key]) => key).sort();
     assert.deepEqual(bindings, [...(secrets.get(step.name) ?? [])].sort(), step.name);
-    assert.equal(serialized.includes("github.token"), step.name === "Verify closed staging predecessor", step.name);
+    assert.equal(serialized.includes("github.token"),
+      ["Verify automated live approval", "Verify closed staging predecessor"].includes(step.name), step.name);
     assert.equal(step["continue-on-error"], undefined, step.name);
     if (secrets.has(step.name) && step.name !== "Close protected Worker route") assert.equal(step.if, undefined, step.name);
   }
+  const approval = steps["Verify automated live approval"];
+  assert.equal(approval.if, undefined);
+  assert.deepEqual(approval.env, { CERTIFICATION_REVIEW: "${{ inputs.certification_review }}", GITHUB_TOKEN: "${{ github.token }}" });
+  assert.equal(approval.run, "node scripts/verify-clarity-live-approval.mjs");
   assert.equal(steps["Test controlled preview"].if, undefined);
   assert.equal(steps["Test controlled preview"].env.CLARITY_STAGING_MODE, "controlled");
   assert.equal(steps["Test controlled preview"].env.DEPLOY_URL, undefined);

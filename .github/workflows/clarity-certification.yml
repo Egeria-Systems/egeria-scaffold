@@ -7,6 +7,10 @@ on:
         description: Exact reviewed revision approved for the Clarity staging exercise
         required: true
         type: string
+      certification_review:
+        description: Scoped approval binding for controller-dispatched runs
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -98,6 +102,12 @@ jobs:
 
       - name: Verify approved revision
         run: node scripts/verify-approved-revision.mjs
+
+      - name: Verify automated live approval
+        env:
+          CERTIFICATION_REVIEW: ${{ inputs.certification_review }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/verify-clarity-live-approval.mjs
 
       - name: Set runner work paths
         run: |

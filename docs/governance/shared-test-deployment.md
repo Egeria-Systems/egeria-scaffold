@@ -28,6 +28,8 @@ Use the [scoped Git and GitHub delivery approval](review-and-contribution.md#git
 
 Use the existing owner runbook and lease record for the workflow in the [index](#live-workflow-index). The orchestrator maintains one private staging index across runs and worktrees. Populate or refresh it from the owner's verified staging records, installed credential metadata and approved dispositions. Keep the same lane while the resources, controls, custody and evidence remain eligible. Update only the expired or changed entries. Keep credentials in the approved secret store. Keep the index and individual requests in durable Git-ignored private storage. Record the absolute index and active handoff paths in the existing owner runbook so another worktree or orchestrator can recover the same records.
 
+Check for a matching preparatory dispatch grant during intake. Where preparation is eligible, include missing dispatch authority, reviewer availability, conditional recovery, and disposition in the first necessary owner decision. Record the exact scope and limits. Reuse explicitly standing authority only within its recorded workflow, revision eligibility, inputs, actors, time window, and attempt limits.
+
 Run readiness locally with the repository's pinned Node and installed dependencies, using the existing GitHub sign-in with authorized metadata access.
 
 ```sh
@@ -77,9 +79,36 @@ Sort the input keys lexicographically, serialize the object with `JSON.stringify
 2. If it returns `ready_to_queue`, the orchestrator takes the existing exclusive operator lease and rechecks the exact request. Record `dispatch: { "approvalKey": "<key>" }` in the shared lease and current request before sending once through the existing GitHub workflow under its preparatory grant. Record the [dispatch receipt](#dispatch-receipt) and add the confirmed first attempt's numeric `runId` to both dispatch objects and to `lease.runId`. A shared intent without its exact run ID blocks a repeat send from any request. Reconcile it through authorized read-only evidence before deciding whether another attempt is eligible.
 3. Reuse that request while qualification returns `preparing`. D1 certification can qualify early and requests review only within the protected schedule window, with at least 25 minutes before the scheduled minute. Combined Cloudflare staging needs at least 17 minutes for baseline and 25 minutes for exercise or reconciliation before the authorized window ends. These cutoffs allow runner preparation before the native timing checks.
 
-   Readiness rechecks hosted workflow state, predecessor evidence, lane inventory, dispatch history and environment protections, credentials and configuration before returning `awaiting_environment_review`. Coordinate updates to those slots through the same exclusive custody. Give the named reviewer the exact scope and the verified `reviewUrl` together. Request one explicit decision for that scope alongside the GitHub review. Record it against the run. Keep one pending request per `reviewKey`, which binds the scope key to the exact run, attempt, selected job and environment. Reuse its recorded decision only on the same binding. Check the same binding immediately before the decision and use the existing run for execution and closure.
+   Readiness rechecks the hosted workflow and staging evidence before returning `awaiting_environment_review`. Coordinate credential and configuration changes under exclusive custody. Recheck the same binding immediately before the decision. Give the named reviewer the exact scope and verified `reviewUrl` together. When that reviewer has authority for all listed effects and expressly approves the scope, use the GitHub review as the run decision. Keep one pending request per `reviewKey` with its decision maker and return route. Reuse that key across checks and handoffs, and consult the recorded decision and GitHub before asking again. Continue monitoring the original run through native review, execution and closure. A job start establishes progress. Verify the applicable native review and scoped grant before further approval-dependent actions.
 4. An eligible compatibility run with a recorded direct-approval configuration returns `ready_for_dispatch_approval`. Take exclusive custody, ask once for that scope before dispatch, and use its recorded decision on recheck. Record and reconcile dispatch intent under the same rule as protected runs. A missing native review on a protected lane blocks.
 5. If revision, credentials, scope or protections change, stop forward progress on the old binding. An already started run, failed qualification, skipped protected job or completed run remains attached to its original evidence and custody. An elapsed forward-approval window stops new actions. Continue observing the verified run through its existing handoff. A genuine dependent decision, a separately protected cleanup or continuation, or unresolved provider state follows its existing rule. The [live-run policy](review-and-contribution.md#live-run-approval-and-recovery) owns recovery and closure.
+
+### Automated Clarity pilot
+
+Use the existing certification controller and its private staging index for the next eligible, separately approved [Clarity exercise](#protected-clarity-staging). Review the expected qualification time with the named reviewer when choosing a UTC cutoff. The approval cutoff must leave the protected job's full 60-minute timeout before the approved effects window ends. Establish the held lease, admitted prerequisites, usable credential lifetime through closure and individually approved dispositions first. The workflow retains its own eligibility and native review checks.
+
+Keep the verified effects record and exact-revision, single-dispatch grant in private regular files readable only by their owner. The scope record lists the precise approved effects, including the conditional containment, resource dispositions and authority of the named reviewer. The grant's indexed `source` and `sha256` identify the exact bytes approved by the owner. Use a JSON grant with `schemaVersion: 1` and these fields.
+
+| Fields | Binding |
+| --- | --- |
+| `workflow`, `case`, `revision`, `workflowSha256` | `clarity-certification.yml`, `exercise`, the exact authorized main revision and its workflow digest. |
+| `stagingPath`, `identitySha256`, `dispatcherId`, `reviewerId`, `environmentId` | The owner's canonical absolute staging-index path, existing lane identity, and verified GitHub actor, reviewer and environment IDs. |
+| `scopeSource`, `scopeSha256`, `startsAt`, `reviewBy`, `effectsEnd`, `returnRoute` | The verified absolute scope file, its digest, exact UTC window and cutoff, and existing private controller return route. Match the request's start and end. |
+| `inputsSha256`, `maximumDispatches` | Exact normalized input digest from readiness and a limit of one dispatch. |
+
+Put the compact JSON string `certification_review` in the request's inputs with exactly `scopeSha256`, `reviewerId`, `environmentId`, `reviewBy`, and `effectsEnd`. Include its string digest in the existing preparatory grant's input digests. Use only the scope digest, review identities and UTC bounds in the dispatch input. Keep private effects, URLs, credentials and resource details in their existing records.
+
+With the exact approved grant and current owner confirmed, use:
+
+```sh
+node scripts/continue-live-test.mjs --request "$LIVE_TEST_REQUEST" --staging "$LIVE_TEST_STAGING_INDEX" --dispatch
+```
+
+Keep using the same canonical files and cadence. Omit `--dispatch` for observation. The command records the claim and paired dispatch receipt beside the staging index. Its safe result identifies an exact pending review as `new` or `existing`. Check the private handoff and controller thread for that review key before posting, especially after an interrupted notification. Give the named reviewer the verified link and full scope in one request. The reviewer enters the returned `Approve live scope <scope-sha256>` comment in the native decision after the controller rechecks the same binding. The protected job checks exact review history and the cutoff before provider access. After the cutoff, retire the approval request and keep observing the original run.
+
+An interrupted claim, missing response, or mismatched binding holds custody for read-only reconciliation. Preserve the original journal and run receipt. Reusing the consumed grant or copying the staging index cannot authorize another send. Keep reusable setup and closure evidence after failure. Treat the job's closure and anonymous denial as hosted containment evidence. Independent Cloudflare readback, provider delivery and disposition still control release and certification acceptance. Separate protected recovery and destructive actions follow their existing approvals.
+
+Record whether the pilot queues once, requests one native review, resumes across a restart without a repeated approval prompt, and produces a terminal evidence handoff. Use the existing manual procedure for other workflows. Consider adopting the mechanism for D1 and Cloudflare only after the pilot and review of their stateful recovery requirements.
 
 ## Fixed shared identities
 

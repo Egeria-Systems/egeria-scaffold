@@ -7,9 +7,9 @@ const hex = /^[a-f0-9]{64}$/u;
 const commit = /^[a-f0-9]{40}$/u;
 const dispatchId = /^[1-9][0-9]{0,15}$/u;
 const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
-const positiveId = value => Number.isSafeInteger(value) && value > 0;
+export const positiveId = value => Number.isSafeInteger(value) && value > 0;
 const source = value => typeof value === "string" && value.trim() !== "" && value.length <= 1024;
-function stamp(value) {
+export function stamp(value) {
   if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/u.test(value)) return NaN;
   const epoch = Date.parse(value);
   if (!Number.isFinite(epoch)) return NaN;
@@ -25,7 +25,7 @@ function canonical(value) {
 
 export const fingerprint = value => createHash("sha256").update(value).digest("hex");
 
-function scopeFingerprint(value) {
+export function scopeFingerprint(value) {
   return fingerprint(JSON.stringify(canonical(value)));
 }
 
@@ -163,7 +163,7 @@ export function describeRequest(request, staging, { definition, workflowSha256 }
   };
 }
 
-function completeInventory(inventory, collection) {
+export function completeInventory(inventory, collection) {
   const rows = inventory?.[collection];
   if (Array.isArray(rows) && rows.length === inventory.total_count && rows.length <= 100) return rows;
   return undefined;
@@ -269,6 +269,11 @@ function matchingRun(run, id, workflow, revision) {
   return run?.id === id && pathWorkflow(run.path) === workflow && run.run_attempt === 1 &&
     run.head_sha === revision && run.head_branch === "main" && run.event === "workflow_dispatch" &&
     run.repository?.full_name === repository && run.head_repository?.full_name === repository;
+}
+
+export function matchingDispatchRun(run, { runId, workflow, revision, workflowId, dispatcherId, startsAt, effectsEnd }) {
+  return matchingRun(run, runId, workflow, revision) && run.workflow_id === workflowId &&
+    run.actor?.id === dispatcherId && stamp(run.created_at) >= stamp(startsAt) && stamp(run.created_at) < stamp(effectsEnd);
 }
 
 function checkInventory(inventories, context, currentDispatch, blockers) {
@@ -433,15 +438,15 @@ function checkEvidence(description, predecessors, blockers, reviewerLogin) {
 }
 
 function checkExistingDispatch(description, hosted, approvalKey, window) {
-  const { request, startsAt, endsAt, stage, context, jobName, needs, alternativeJobs } = description;
+  const { request, stage, context, jobName, needs, alternativeJobs } = description;
   const id = request.dispatch.runId;
   const run = hosted.dispatch;
-  if (request.dispatch.approvalKey !== approvalKey || !matchingRun(run, id, context.workflow, context.revision) ||
-      hosted.workflow?.id !== run.workflow_id || run.actor?.id !== stage.dispatcherId ||
-      (context.environment === "deployment-certification-staging" &&
-        (run.actor?.login?.toLowerCase() !== stage.dispatcherLogin?.toLowerCase() ||
-          !hosted.histories.some(({ rule }) => rule.title && run.display_title === rule.title))) ||
-      !(stamp(run.created_at) >= startsAt && stamp(run.created_at) < endsAt)) return "dispatch_binding_unverified";
+  if (request.dispatch.approvalKey !== approvalKey || !matchingDispatchRun(run, {
+    ...context, runId: id, workflowId: hosted.workflow?.id, dispatcherId: stage.dispatcherId,
+    startsAt: request.scope.startsAt, effectsEnd: request.scope.endsAt,
+  }) || (context.environment === "deployment-certification-staging" &&
+    (run.actor?.login?.toLowerCase() !== stage.dispatcherLogin?.toLowerCase() ||
+      !hosted.histories.some(({ rule }) => rule.title && run.display_title === rule.title)))) return "dispatch_binding_unverified";
   const jobs = completeInventory(hosted.jobs, "jobs");
   const selected = jobs?.filter(job => job?.name === jobName) ?? [];
   if (jobs?.some(job => needs.includes(job?.name) && job.run_attempt === 1 && job.status === "completed" &&
@@ -486,6 +491,19 @@ function validHistory({ rule, inventory }, context) {
     matchingRun(run, id, rule.workflow, revision ?? context.revision)));
 }
 
+export function matchingPreparatoryGrants(description) {
+  const { request, context, stage, now, endsAt, inputs } = description;
+  const grants = Array.isArray(stage.dispatchGrants) ? stage.dispatchGrants : [];
+  const inputDigests = inputs && Object.fromEntries(Object.entries(inputs)
+    .filter(([name]) => name !== "expected_revision" && name !== "mode")
+    .map(([name, value]) => [name, fingerprint(String(value))]));
+  return grants.filter(grant => validProof(grant, stage, now, endsAt) &&
+    grant.workflow === context.workflow && grant.case === context.case && grant.scopeSha256 === request.scope.sha256 &&
+    grant.workflowSha256 === context.workflowSha256 && stamp(grant.startsAt) <= description.startsAt &&
+    record(grant.inputDigests) && (!inputDigests || scopeFingerprint(inputDigests) === scopeFingerprint(grant.inputDigests)) &&
+    grant.dispatcherId === stage.dispatcherId && (grant.revision === undefined || grant.revision === context.revision));
+}
+
 export function evaluateReadiness(description, hosted) {
   const { request, context, stage, now, endsAt, inputs, inputBlocker, missingInputs } = description;
   const blockers = inputBlocker ? [inputBlocker] : [];
@@ -519,15 +537,7 @@ export function evaluateReadiness(description, hosted) {
     ...(prerequisite.missingPrerequisites.length ? { missingPrerequisites: prerequisite.missingPrerequisites } : {}),
   };
   const needsNativeReview = stage.protection?.reviewerId !== null;
-  const grants = Array.isArray(stage.dispatchGrants) ? stage.dispatchGrants : [];
-  const inputDigests = inputs && Object.fromEntries(Object.entries(inputs)
-    .filter(([name]) => name !== "expected_revision" && name !== "mode")
-    .map(([name, value]) => [name, fingerprint(String(value))]));
-  const matches = grants.filter(grant => validProof(grant, stage, now, endsAt) &&
-    grant.workflow === context.workflow && grant.case === context.case && grant.scopeSha256 === request.scope.sha256 &&
-    grant.workflowSha256 === context.workflowSha256 && stamp(grant.startsAt) <= description.startsAt &&
-    record(grant.inputDigests) && (!inputDigests || scopeFingerprint(inputDigests) === scopeFingerprint(grant.inputDigests)) &&
-    grant.dispatcherId === stage.dispatcherId && (grant.revision === undefined || grant.revision === context.revision));
+  const matches = matchingPreparatoryGrants(description);
   if (needsNativeReview && (matches.length === 0 || (inputs && matches.length !== 1))) {
     blockers.push("preparatory_dispatch_unverified");
   }
