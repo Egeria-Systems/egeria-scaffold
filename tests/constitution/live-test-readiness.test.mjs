@@ -26,14 +26,14 @@ const workflowId = 300;
 const currentRunId = 1320;
 const revisionHistoryPath = workflow =>
   "actions/workflows/" + workflow + "/runs?event=workflow_dispatch&head_sha=" + revision + "&per_page=100";
-const previousRunId = 49069453848;
-const oldClarityRevision = "5e5510afea30d8068cf8834fd0f0e4325d290eab";
+const previousRunId = 49168763452;
+const oldClarityRevision = "83d4aa2d726b36665ad8ad1b03b2081386bad95a";
 const closureEvidence = "clarity-closure";
 const clarityFixed = [previousRunId, clarityExercise, [
-  { id: 16677716057, name: "clarity-staging-parked-worker-identity",
-    metadata: { digest: "sha256:614fdb1a94653de4ba539512f7158017b9399ef17ea8738cb6bd3a0e66ba5f84" } },
-  { id: 16677242980, name: "clarity-staging-closure",
-    metadata: { digest: "sha256:cc33fc7c7cb45585679b62795d191551132937faecb4a0577d217e26985adb4c" } },
+  { id: 16715996455, name: "clarity-staging-parked-worker-identity",
+    metadata: { digest: "sha256:ede499d60d6a75530b9d9c210514f1bcd04496b6f2687afe1614317821be58ad" } },
+  { id: 16715237859, name: "clarity-staging-closure",
+    metadata: { digest: "sha256:092a0015bb03dd27c518742aa54491e872974c8c911ceb81b6ae99ecdfdd287a" } },
 ], { head_sha: oldClarityRevision, conclusion: "failure" }];
 const expiry = new Date(Date.now() + 6 * 60 * 60_000).toISOString();
 const observed = new Date(Date.now() - 60_000).toISOString();

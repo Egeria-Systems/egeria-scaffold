@@ -15,21 +15,21 @@ import {
 const repository = "Egeria-Systems/egeria-scaffold";
 const workerName = "integration-test-deploy";
 export const clarityStagingPredecessor = Object.freeze({
-  id: 49069453848,
+  id: 49168763452,
   workflow: "clarity-certification.yml",
   workflowId: 445402330,
-  jobId: 150948836669,
-  revision: "5e5510afea30d8068cf8834fd0f0e4325d290eab",
+  jobId: 151263202929,
+  revision: "83d4aa2d726b36665ad8ad1b03b2081386bad95a",
   conclusion: "failure",
   parkedArtifact: Object.freeze({
-    id: 16677716057,
+    id: 16715996455,
     name: "clarity-staging-parked-worker-identity",
-    digest: "614fdb1a94653de4ba539512f7158017b9399ef17ea8738cb6bd3a0e66ba5f84",
+    digest: "ede499d60d6a75530b9d9c210514f1bcd04496b6f2687afe1614317821be58ad",
   }),
   closureArtifact: Object.freeze({
-    id: 16677242980,
+    id: 16715237859,
     name: "clarity-staging-closure",
-    digest: "cc33fc7c7cb45585679b62795d191551132937faecb4a0577d217e26985adb4c",
+    digest: "092a0015bb03dd27c518742aa54491e872974c8c911ceb81b6ae99ecdfdd287a",
   }),
 });
 const predecessor = clarityStagingPredecessor;
@@ -37,14 +37,14 @@ const requiredProtectedSteps = [
   ["Deploy closed Worker", 18, "success"],
   ["Upload parked Worker identity", 19, "success"],
   ["Open protected Worker route", 20, "success"],
-  ["Verify protected readiness", 21, "failure"],
-  ["Test protected Clarity journey", 22, "skipped"],
+  ["Verify protected readiness", 21, "success"],
+  ["Test protected Clarity journey", 22, "failure"],
   ["Record protected browser outcomes", 23, "skipped"],
   ["Close protected Worker route", 24, "success"],
   ["Verify closed anonymous access", 25, "success"],
   ["Upload staging closure evidence", 26, "success"],
   ["Upload protected staging receipt", 27, "skipped"],
-  ["Report protected traffic checkpoint", 28, "skipped"],
+  ["Report protected traffic checkpoint", 28, "success"],
 ];
 const revisionPattern = /^[0-9a-f]{40}$/u;
 
@@ -160,6 +160,15 @@ export function readClarityTrafficCheckpoint(value) {
     return [kind, count];
   }));
   const checkpoint = { mode: "live", lanes: { tag, sdk, collection }, refusals };
+  if (value.scriptFailure !== undefined) {
+    const { lane, stage } = value.scriptFailure ?? {};
+    if (!["tag", "sdk"].includes(lane) || !["headers", "body", "destinations", "consent", "delivery"].includes(stage) ||
+        checkpoint.lanes[lane] !== 200 || (lane === "tag" && sdk !== "not-attempted") ||
+        (lane === "sdk" && stage === "destinations") || collection !== "not-attempted" || refusals.providerTransport === 0) {
+      throw stagingError("CHECKPOINT_INVALID");
+    }
+    checkpoint.scriptFailure = { lane, stage };
+  }
   if (!isDeepStrictEqual(value, checkpoint)) throw stagingError("CHECKPOINT_INVALID");
   return checkpoint;
 }

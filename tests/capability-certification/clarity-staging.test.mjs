@@ -14,14 +14,14 @@ import {
 
 const repository = "Egeria-Systems/egeria-scaffold";
 const predecessor = {
-  id: 49069453848,
+  id: 49168763452,
   path: ".github/workflows/clarity-certification.yml",
   event: "workflow_dispatch",
   head_branch: "main",
   run_attempt: 1,
   status: "completed",
   workflow_id: 445402330, conclusion: "failure",
-  head_sha: "5e5510afea30d8068cf8834fd0f0e4325d290eab",
+  head_sha: "83d4aa2d726b36665ad8ad1b03b2081386bad95a",
   repository: { full_name: repository },
   head_repository: { full_name: repository },
 };
@@ -31,14 +31,14 @@ const protectedSteps = [
   [18, "Deploy closed Worker", "success"],
   [19, "Upload parked Worker identity", "success"],
   [20, "Open protected Worker route", "success"],
-  [21, "Verify protected readiness", "failure"],
-  [22, "Test protected Clarity journey", "skipped"],
+  [21, "Verify protected readiness", "success"],
+  [22, "Test protected Clarity journey", "failure"],
   [23, "Record protected browser outcomes", "skipped"],
   [24, "Close protected Worker route", "success"],
   [25, "Verify closed anonymous access", "success"],
   [26, "Upload staging closure evidence", "success"],
   [27, "Upload protected staging receipt", "skipped"],
-  [28, "Report protected traffic checkpoint", "skipped"],
+  [28, "Report protected traffic checkpoint", "success"],
 ].map(([number, name, conclusion]) => ({ number, name, conclusion, status: "completed" }));
 const parked = {
   headSha: predecessor.head_sha,
@@ -61,7 +61,7 @@ function evidenceFixture({ run = predecessor, closed = closure, ancestor = true,
   return {
     downloads,
     async readRun(id) {
-      assert.equal(id, "49069453848");
+      assert.equal(id, "49168763452");
       return run;
     },
     async requireAncestor(head) {
@@ -71,7 +71,7 @@ function evidenceFixture({ run = predecessor, closed = closure, ancestor = true,
     async readAttemptJobs(runId, attempt) {
       assert.equal(runId, predecessor.id);
       assert.equal(attempt, 1);
-      return changeJobs({ total_count: 1, jobs: [{ id: 150948836669, name: "verify-and-deploy",
+      return changeJobs({ total_count: 1, jobs: [{ id: 151263202929, name: "verify-and-deploy",
         run_id: predecessor.id, run_attempt: 1, head_sha: predecessor.head_sha,
         status: "completed", conclusion: "failure", steps: protectedSteps,
       }] });
@@ -88,10 +88,10 @@ test("admits the verified closed Clarity deployment using both mandatory archive
   const evidence = evidenceFixture();
   assert.deepEqual(await readClarityStagingPredecessor({ origin, revision }, evidence), parked);
   assert.deepEqual(evidence.downloads, [
-    ["clarity-staging-parked-worker-identity", "worker-identity.json", false, 16677716057,
-      "614fdb1a94653de4ba539512f7158017b9399ef17ea8738cb6bd3a0e66ba5f84"],
-    ["clarity-staging-closure", "closure-receipt.json", false, 16677242980,
-      "cc33fc7c7cb45585679b62795d191551132937faecb4a0577d217e26985adb4c"],
+    ["clarity-staging-parked-worker-identity", "worker-identity.json", false, 16715996455,
+      "ede499d60d6a75530b9d9c210514f1bcd04496b6f2687afe1614317821be58ad"],
+    ["clarity-staging-closure", "closure-receipt.json", false, 16715237859,
+      "092a0015bb03dd27c518742aa54491e872974c8c911ceb81b6ae99ecdfdd287a"],
   ]);
 });
 
@@ -122,16 +122,18 @@ test("rejects incomplete or ambiguous protected job evidence before either archi
   const rejects = [
     result => ({ ...result, total_count: 2 }),
     result => ({ ...result, total_count: 2, jobs: [...result.jobs, result.jobs[0]] }),
-    result => ({ ...result, jobs: [{ ...result.jobs[0], id: 150948836670 }] }),
+    result => ({ ...result, jobs: [{ ...result.jobs[0], id: 150948836669 }] }),
     result => ({ ...result, jobs: [{ ...result.jobs[0], run_attempt: 2 }] }),
     result => ({ ...result, jobs: [{ ...result.jobs[0], steps: protectedSteps.slice(0, -1) }] }),
     result => ({ ...result, jobs: [{ ...result.jobs[0], steps: [...protectedSteps, protectedSteps[4]] }] }),
     result => ({ ...result, jobs: [{ ...result.jobs[0], steps: protectedSteps.map(step =>
       step.name === "Verify closed anonymous access" ? { ...step, conclusion: "failure" } : step) }] }),
     result => ({ ...result, jobs: [{ ...result.jobs[0], steps: protectedSteps.map(step =>
-      step.name === "Test protected Clarity journey" ? { ...step, conclusion: "failure" } : step) }] }),
+      step.name === "Test protected Clarity journey" ? { ...step, conclusion: "skipped" } : step) }] }),
     result => ({ ...result, jobs: [{ ...result.jobs[0], steps: protectedSteps.map(step =>
-      step.name === "Verify protected readiness" ? { ...step, conclusion: "success" } : step) }] }),
+      step.name === "Verify protected readiness" ? { ...step, conclusion: "failure" } : step) }] }),
+    result => ({ ...result, jobs: [{ ...result.jobs[0], steps: protectedSteps.map(step =>
+      step.name === "Report protected traffic checkpoint" ? { ...step, conclusion: "skipped" } : step) }] }),
   ];
   for (const changeJobs of rejects) {
     const evidence = evidenceFixture({ changeJobs });
@@ -254,6 +256,33 @@ test("failed live runs retain only bounded provider lane dispositions and refusa
   }
 });
 
+test("reports the exact bounded script response stage without admitting a private or impossible failure", () => {
+  const failedTag = {
+    mode: "live",
+    lanes: { tag: 200, sdk: "not-attempted", collection: "not-attempted" },
+    refusals: { applicationMethod: 0, applicationDiagnostic: 6, unsupportedRoute: 0, consentOrWindow: 0, budget: 0, providerTransport: 1 },
+  };
+  for (const stage of ["headers", "body", "destinations", "consent", "delivery"]) {
+    const value = { ...failedTag, scriptFailure: { lane: "tag", stage } };
+    assert.deepEqual(readClarityTrafficCheckpoint(value), value);
+  }
+  const failedSdk = { ...failedTag, lanes: { ...failedTag.lanes, sdk: 200 }, scriptFailure: { lane: "sdk", stage: "delivery" } };
+  assert.deepEqual(readClarityTrafficCheckpoint(failedSdk), failedSdk);
+  for (const value of [
+    { ...failedTag, scriptFailure: { lane: "tag", stage: "body", body: "private" } },
+    { ...failedTag, scriptFailure: { lane: "tag", stage: "https://private.example.invalid/" } },
+    { ...failedTag, scriptFailure: { lane: "collection", stage: "delivery" } },
+    { ...failedTag, scriptFailure: { lane: "sdk", stage: "delivery" } },
+    { ...failedTag, scriptFailure: { lane: "tag", stage: "body" }, lanes: { ...failedTag.lanes, tag: "unconfirmed" } },
+    { ...failedSdk, scriptFailure: { lane: "sdk", stage: "destinations" } },
+    { ...failedSdk, scriptFailure: { lane: "tag", stage: "body" } },
+    { ...failedSdk, lanes: { ...failedSdk.lanes, collection: 204 } },
+    { ...failedSdk, refusals: { ...failedSdk.refusals, providerTransport: 0 } },
+  ]) {
+    assert.throws(() => readClarityTrafficCheckpoint(value), { code: "CLARITY_STAGING_CHECKPOINT_INVALID" });
+  }
+});
+
 test("the checkpoint command emits closed-schema failure evidence without exposing raw input", async (context) => {
   const root = await mkdtemp(join(tmpdir(), "clarity-traffic-checkpoint-"));
   context.after(() => rm(root, { recursive: true, force: true }));
@@ -271,10 +300,15 @@ test("the checkpoint command emits closed-schema failure evidence without exposi
       EXPECTED_REVISION: revision, DEPLOY_URL: origin },
   });
   const tagUpgrade = { ...checkpoint, lanes: { tag: 101, sdk: "not-attempted", collection: "not-attempted" } };
-  const admitted = [checkpoint, tagUpgrade, { ...checkpoint, lanes: { tag: 200, sdk: 200, collection: 101 } }];
+  const failedTagResponse = {
+    ...checkpoint, lanes: { tag: 200, sdk: "not-attempted", collection: "not-attempted" },
+    scriptFailure: { lane: "tag", stage: "destinations" },
+  };
+  const admitted = [checkpoint, tagUpgrade, { ...checkpoint, lanes: { tag: 200, sdk: 200, collection: 101 } }, failedTagResponse];
   const rejected = [
     { ...checkpoint, lanes: { tag: 200, sdk: 200, collection: 103 } },
     { ...tagUpgrade, responseBody: "private" },
+    { ...failedTagResponse, scriptFailure: { ...failedTagResponse.scriptFailure, url: "https://private.example.invalid/" } },
     { ...tagUpgrade, lanes: { tag: 101, sdk: 101, collection: "not-attempted" } },
   ];
   const output = [];
