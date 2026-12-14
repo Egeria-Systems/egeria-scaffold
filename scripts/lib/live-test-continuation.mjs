@@ -27,14 +27,17 @@ export function nativeReviewDecision(history, binding) {
   if (!Array.isArray(history) || history.length > 100 || history.some(review => !Array.isArray(review?.environments))) {
     return "unverified";
   }
+  if (history.length === 0) return "pending";
   const decisions = history.filter(review => review.environments.some(environment =>
     environment?.id === binding.environmentId || environment?.name === clarityEnvironment));
   if (decisions.length !== 1) return "unverified";
   const [decision] = decisions;
-  if (decision.user?.id !== binding.reviewerId || decision.environments.length !== 1 ||
-      decision.environments[0].id !== binding.environmentId || decision.environments[0].name !== clarityEnvironment) {
+  if (decision.environments.length !== 1 || decision.environments[0].id !== binding.environmentId ||
+      decision.environments[0].name !== clarityEnvironment) {
     return "unverified";
   }
+  if (history.length === 1 && decision.state === "pending" && positiveId(decision.user?.id)) return "pending";
+  if (decision.user?.id !== binding.reviewerId) return "unverified";
   if (decision.state === "rejected") return "rejected";
   return decision.state === "approved" && decision.comment === scopeApprovalComment(binding.scopeSha256) ?
     "approved" : "unverified";
@@ -71,10 +74,14 @@ export function observeClarityRun(binding, run, inventory, history, artifactInve
   const selected = jobs.filter(job => job.name === binding.jobName);
   if (selected.length > 1) return { status: "blocked", blockers: ["protected_job_unverified"] };
   const [job] = selected;
-  const review = nativeReviewDecision(history, binding);
+  const decision = nativeReviewDecision(history, binding);
+  const review = decision === "pending" ? "unverified" : decision;
   if (run.status !== "completed") {
     if (review === "approved" || job?.status === "in_progress" || job?.status === "completed") return { status: "observing", review };
     if (review === "rejected") return { status: "review_rejected", review };
+    if (run.status === "waiting" && decision !== "pending") {
+      return { status: "blocked", blockers: ["pending_review_unverified"] };
+    }
     return { status: run.status === "waiting" ? "waiting" : "preparing", review, jobId: job?.id };
   }
   const result = { status: "terminal", review, runConclusion: knownConclusion(run.conclusion),

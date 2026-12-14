@@ -68,9 +68,7 @@ function recordBytes(value) {
   return bytes;
 }
 
-async function writeNew(path, value) {
-  const bytes = recordBytes(value);
-  const handle = await open(path, "wx", 0o600);
+async function persistNewRecord(path, handle, bytes) {
   try {
     await handle.writeFile(bytes);
     await handle.sync();
@@ -78,6 +76,12 @@ async function writeNew(path, value) {
     await handle.close();
   }
   await flushDirectory(dirname(path));
+}
+
+async function writeNew(path, value) {
+  const bytes = recordBytes(value);
+  const handle = await open(path, "wx", 0o600);
+  await persistNewRecord(path, handle, bytes);
 }
 
 async function replaceRecord(record, next) {
@@ -95,13 +99,16 @@ async function replaceRecord(record, next) {
 
 async function withStageClaim(stagingPath, action) {
   const claim = stagingPath + ".live-certification.lock";
+  const owner = recordBytes({ owner: process.pid });
+  let handle;
   try {
-    await writeNew(claim, { owner: process.pid });
+    handle = await open(claim, "wx", 0o600);
   } catch (error) {
     if (error.code === "EEXIST") throw new ContinuationBlocked("dispatch_claim_held");
     throw error;
   }
   try {
+    await persistNewRecord(claim, handle, owner);
     return await action();
   } finally {
     await unlink(claim);
@@ -335,8 +342,10 @@ async function resumeRun(requestPath, stagingPath, initial) {
     record.inputsSha256 === binding.inputsSha256 && record.grantSha256 === grantDigest, "dispatch_binding_unverified");
   const mirrors = requireCompatibleMirrors(initial, binding, receipt);
   const path = "actions/runs/" + record.runId;
+  const approvalHistoryPath = path + "/approvals";
+  const runBinding = { ...binding, runId: record.runId };
   const run = await readGitHub(path);
-  requireEvidence(matchingDispatchRun(run, { ...binding, runId: record.runId }), "dispatch_binding_unverified");
+  requireEvidence(matchingDispatchRun(run, runBinding), "dispatch_binding_unverified");
   if (!isDeepStrictEqual(initial.lease.dispatch, mirrors.dispatch) ||
       !isDeepStrictEqual(initial.request.value.dispatch, mirrors.request) || initial.lease.runId !== record.runId) {
     await withStageClaim(stagingPath, async () => {
@@ -349,12 +358,13 @@ async function resumeRun(requestPath, stagingPath, initial) {
   }
   const [jobs, history, artifacts] = await Promise.all([
     readGitHub(path + "/attempts/1/jobs?per_page=100"),
-    readGitHub(path + "/approvals"),
+    readGitHub(approvalHistoryPath),
     run?.status === "completed" ? readGitHub(path + "/artifacts?per_page=100") : undefined,
   ]);
   const outcome = { runId: record.runId, runUrl: outcomeUrl + record.runId };
-  const observed = observeClarityRun({ ...binding, runId: record.runId }, run, jobs, history, artifacts, Date.now());
-  if (["waiting", "preparing"].includes(observed.status) && Date.now() >= stamp(review.reviewBy)) {
+  const reviewDeadline = stamp(review.reviewBy);
+  const observed = observeClarityRun(runBinding, run, jobs, history, artifacts, Date.now());
+  if (["waiting", "preparing"].includes(observed.status) && Date.now() >= reviewDeadline) {
     return { ...outcome, status: "review_cutoff_passed" };
   }
   if (observed.status !== "waiting") return { ...outcome, ...observed };
@@ -365,7 +375,7 @@ async function resumeRun(requestPath, stagingPath, initial) {
     isDeepStrictEqual(current.request.value.dispatch, currentBinding.request), "dispatch_binding_unverified");
   const prepared = await readLiveTestReadiness(current.request.value, current.staging.value);
   const ready = prepared.result;
-  if (Date.now() >= stamp(review.reviewBy)) return { ...outcome, status: "review_cutoff_passed" };
+  if (Date.now() >= reviewDeadline) return { ...outcome, status: "review_cutoff_passed" };
   if (ready.status !== "awaiting_environment_review") return { ...outcome, ...ready };
   requireEvidence(positiveId(observed.jobId) && ready.approvalKey === binding.approvalKey &&
     prepared.admitted.environmentId === binding.environmentId && prepared.admitted.workflowId === binding.workflowId &&
@@ -374,12 +384,15 @@ async function resumeRun(requestPath, stagingPath, initial) {
   const notice = { runId: record.runId, jobId: observed.jobId, reviewKey: ready.reviewKey, reviewUrl: outcome.runUrl,
     reviewerId: binding.reviewerId, scopeSource: grant.scopeSource, reviewBy: review.reviewBy,
     returnRoute: grant.returnRoute };
-  return withStageClaim(stagingPath, async () => {
+  const handoff = await withStageClaim(stagingPath, async () => {
+    const latestHistory = await readGitHub(approvalHistoryPath);
+    const refreshed = observeClarityRun(runBinding, run, jobs, latestHistory, artifacts, Date.now());
+    if (refreshed.status !== "waiting") return { ...outcome, ...refreshed };
     const latest = await intake(requestPath, stagingPath);
     requireEvidence(isDeepStrictEqual(latest.request.value, current.request.value) &&
       isDeepStrictEqual(latest.lane, current.lane), "pending_review_unverified");
     await ownerGrant(latest, recordedGrant(latest, grantDigest), inputs);
-    if (Date.now() >= stamp(review.reviewBy)) return { ...outcome, status: "review_cutoff_passed" };
+    if (Date.now() >= reviewDeadline) return { ...outcome, status: "review_cutoff_passed" };
     let notification = "new";
     try {
       await writeNew(paths.review, notice);
@@ -388,10 +401,13 @@ async function resumeRun(requestPath, stagingPath, initial) {
       requireEvidence(isDeepStrictEqual((await readRecord(paths.review)).value, notice), "pending_review_unverified");
       notification = "existing";
     }
-    if (Date.now() >= stamp(review.reviewBy)) return { ...outcome, status: "review_cutoff_passed" };
     return { ...outcome, status: ready.status, reviewKey: ready.reviewKey, reviewUrl: outcome.runUrl,
       reviewerId: binding.reviewerId, reviewBy: review.reviewBy, notification, comment: scopeApprovalComment(review.scopeSha256) };
   });
+  if (handoff.status === "awaiting_environment_review" && Date.now() >= reviewDeadline) {
+    return { ...outcome, status: "review_cutoff_passed" };
+  }
+  return handoff;
 }
 
 async function tick(args) {

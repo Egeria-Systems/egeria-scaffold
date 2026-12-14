@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
@@ -59,6 +59,7 @@ test("Clarity refuses a generic, mismatched or late native decision before provi
   const input = JSON.stringify(review);
   for (const [name, payload, reviews, at, runtime] of [
     ["generic approval", input, [{ ...approval, comment: "approved" }]],
+    ["pending native decision", input, [{ ...approval, state: "pending", comment: "" }]],
     ["wrong reviewer", input, [{ ...approval, user: { id: reviewerId + 1 } }]],
     ["wrong environment", input, [{ ...approval, environments: [{ id: environmentId + 1, name: environment }] }]],
     ["conflicting reviews", input, [approval, { ...approval, state: "rejected" }]],
@@ -87,6 +88,7 @@ const closureName = "clarity-staging-closure";
 const protectedName = "clarity-staging-receipt";
 const workflowPath = ".github/workflows/" + workflow;
 const runPath = "actions/runs/" + runId;
+const approvalHistoryPath = runPath + "/approvals";
 const apiRef = "git/ref/heads/main";
 const activeStatuses = ["queued", "requested", "waiting", "in_progress", "pending"];
 
@@ -140,7 +142,7 @@ async function fixture(t) {
     'const prefix = ' + JSON.stringify("repos/" + repository + "/") + ';',
     'const path = endpoint === "user" ? endpoint : endpoint.startsWith(prefix) ? endpoint.slice(prefix.length) : "";',
     'if (!path || args.slice(0, 4).join(" ") !== "api --hostname github.com --method") process.exit(97);',
-    'const entry = { method, path, snapshot: process.env.FAKE_GITHUB };',
+    'const entry = { method, path };',
     'if (method === "GET" && path === "git/ref/heads/main") {',
     ' const staging = JSON.parse(fs.readFileSync(process.env.FAKE_STAGING));',
     ' entry.armed = Boolean(staging.lanes["integration-test-deploy"].lease.dispatch);',
@@ -226,7 +228,7 @@ async function fixture(t) {
   function exposeRun(status, jobs, reviewHistory = [], artifacts = [], overrides = {}) {
     const activeRun = run(runId, revision, { status, conclusion: null, ...overrides });
     hosted[runPath] = activeRun;
-    hosted[runPath + "/approvals"] = reviewHistory;
+    hosted[approvalHistoryPath] = reviewHistory;
     hosted[runPath + "/pending_deployments"] = status === "waiting" ?
       [{ environment: env, reviewers: [{ type: "User", reviewer: { id: reviewerId } }] }] : [];
     hosted[runPath + "/jobs?filter=latest&per_page=100"] = inventory("jobs", jobs);
@@ -253,11 +255,12 @@ async function fixture(t) {
   }
 
   let invocation = 0;
-  async function invoke({ send = false, at = now, index = stagingPath, continuation = true } = {}) {
+  async function invoke({ send = false, at = now, index = stagingPath, continuation = true, preload = "" } = {}) {
     const schedule = join(directory, "github-" + ++invocation + ".json");
     await privateFile(schedule, hosted);
     const program = continuation ? "continue-live-test.mjs" : "prepare-live-test.mjs";
-    const args = ["--import", "data:text/javascript," + encodeURIComponent("Date.now = () => " + at),
+    const setup = "Date.now = () => " + at + ";\n" + preload;
+    const args = ["--import", "data:text/javascript," + encodeURIComponent(setup),
       join(root, "scripts", program), "--request", requestPath, "--staging", index];
     if (send) args.push("--dispatch");
     let result;
@@ -273,7 +276,10 @@ async function fixture(t) {
     return JSON.parse(result.stdout);
   }
   const calls = async () => (await readFile(trace, "utf8")).trim().split("\n").filter(Boolean).map(JSON.parse);
-  return { directory, requestPath, stagingPath, hosted, lane, exposeRun, invoke, calls, grant, scopeSource, saveGrant, privateFile };
+  const reviewNotices = async () => (await readdir(join(directory, ".staging.json.live-certification")))
+    .filter(name => name.endsWith(".review.json"));
+  return { directory, requestPath, stagingPath, hosted, lane, exposeRun, invoke, calls, grant, scopeSource, saveGrant,
+    privateFile, reviewNotices };
 }
 
 test("one dispatch is armed before sending and one native review resumes across independent ticks", async t => {
@@ -281,10 +287,11 @@ test("one dispatch is armed before sending and one native review resumes across 
   assert.equal((await current.invoke()).status, "ready_to_queue");
   assert.equal((await current.calls()).filter(call => call.method === "POST").length, 0);
   // A second controller shares the same custody. Only one of them may send.
-  const before = (await current.calls()).length;
+  const before = await readdir(current.directory);
   const results = await Promise.all([current.invoke({ send: true }), current.invoke({ send: true })]);
   assert.equal(results.filter(result => result.status === "dispatched").length, 1, JSON.stringify(results));
-  assert.equal(new Set((await current.calls()).slice(before).map(call => call.snapshot)).size, 2);
+  const newSnapshots = (await readdir(current.directory)).filter(name => name.startsWith("github-") && !before.includes(name));
+  assert.equal(newSnapshots.length, 2);
   const sends = (await current.calls()).filter(call => call.method === "POST");
   assert.equal(sends.length, 1);
   assert.equal(sends[0].mirrored, true);
@@ -402,6 +409,86 @@ test("a surviving receipt blocks a duplicate dispatch even when the intent is mi
   await current.privateFile(current.stagingPath, { schemaVersion: 1, lanes: { [environment]: current.lane } });
   assert.deepEqual((await current.invoke({ send: true })).blockers, ["dispatch_grant_already_claimed"]);
   assert.equal((await current.calls()).filter(call => call.method === "POST").length, 1);
+});
+
+test("failed claim creation releases its own claim and can retry the unused dispatch", async t => {
+  const current = await fixture(t);
+  const claim = current.stagingPath + ".live-certification.lock";
+  const preload = [
+    'import fs from "node:fs/promises";',
+    'import { syncBuiltinESMExports } from "node:module";',
+    'const open = fs.open;',
+    'fs.open = async (path, ...args) => {',
+    '  const handle = await open(path, ...args);',
+    '  if (path === ' + JSON.stringify(claim) + ' && args[0] === "wx") {',
+    '    handle.writeFile = async () => { throw Object.assign(new Error("claim write failed"), { code: "EIO" }); };',
+    '  }',
+    '  return handle;',
+    '};',
+    'syncBuiltinESMExports();',
+  ].join("\n");
+
+  const failed = await current.invoke({ send: true, preload });
+  assert.deepEqual(failed.blockers, ["private_continuation_unverified"]);
+  assert.equal((await current.calls()).filter(call => call.method === "POST").length, 0);
+  await assert.rejects(readFile(claim), { code: "ENOENT" });
+  assert.equal((await current.invoke({ send: true })).status, "dispatched");
+  assert.equal((await current.calls()).filter(call => call.method === "POST").length, 1);
+});
+
+test("review handoff requires verified approval history on both reads", async t => {
+  const pending = { ...approval, user: { id: actorId }, state: "pending", comment: "" };
+  for (const [name, history, status] of [
+    ["unavailable initial history", undefined, "blocked"],
+    ["unverified refreshed history", { sequence: [[], null] }, "blocked"],
+    ["generic decision recorded for the same environment", [{ ...approval, comment: "approved" }], "blocked"],
+    ["exact approval recorded during the refresh", { sequence: [[], [approval]] }, "observing"],
+    ["exact pending history", [pending], "awaiting_environment_review"],
+  ]) {
+    await t.test(name, async t => {
+      const current = await fixture(t);
+      assert.equal((await current.invoke({ send: true })).status, "dispatched");
+      current.exposeRun("waiting", [...qualification, job(3, "verify-and-deploy", "waiting", null)]);
+      if (history === undefined) delete current.hosted[approvalHistoryPath];
+      else current.hosted[approvalHistoryPath] = history;
+
+      const result = await current.invoke();
+      assert.equal(result.status, status, JSON.stringify(result));
+      if (status === "blocked") assert.deepEqual(result.blockers, ["pending_review_unverified"]);
+      if (status === "observing") assert.equal(result.review, "approved");
+      if (status === "awaiting_environment_review") {
+        assert.equal(result.comment, approval.comment);
+        assert.equal((await current.reviewNotices()).length, 1);
+      } else {
+        assert.equal(result.reviewUrl, undefined);
+        assert.equal(result.comment, undefined);
+        assert.deepEqual(await current.reviewNotices(), []);
+      }
+    });
+  }
+});
+
+test("a review cutoff during claim release suppresses the handoff and preserves the notice", async t => {
+  const current = await fixture(t);
+  assert.equal((await current.invoke({ send: true })).status, "dispatched");
+  current.exposeRun("waiting", [...qualification, job(3, "verify-and-deploy", "waiting", null)]);
+  const claim = current.stagingPath + ".live-certification.lock";
+  const preload = [
+    'import fs from "node:fs/promises";',
+    'import { syncBuiltinESMExports } from "node:module";',
+    'const unlink = fs.unlink;',
+    'fs.unlink = async path => {',
+    '  await unlink(path);',
+    '  if (path === ' + JSON.stringify(claim) + ') Date.now = () => ' + Date.parse(review.reviewBy) + ';',
+    '};',
+    'syncBuiltinESMExports();',
+  ].join("\n");
+
+  const expired = await current.invoke({ preload });
+  assert.equal(expired.status, "review_cutoff_passed", JSON.stringify(expired));
+  assert.equal(expired.reviewUrl, undefined);
+  assert.equal(expired.comment, undefined);
+  assert.equal((await current.reviewNotices()).length, 1);
 });
 
 test("interrupted custody cannot publish an actionable approval handoff", async t => {
