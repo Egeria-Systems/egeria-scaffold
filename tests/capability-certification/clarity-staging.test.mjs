@@ -14,14 +14,14 @@ import {
 
 const repository = "Egeria-Systems/egeria-scaffold";
 const predecessor = {
-  id: 49571522234,
+  id: 49624541026,
   path: ".github/workflows/clarity-certification.yml",
   event: "workflow_dispatch",
   head_branch: "main",
   run_attempt: 1,
   status: "completed",
   workflow_id: 445402330, conclusion: "failure",
-  head_sha: "e9b5f4c812c4042a54c15f43d1c509df98dd6d71",
+  head_sha: "696cf8bb72ee6d8fc02a161c8d6cef4b681f2811",
   repository: { full_name: repository },
   head_repository: { full_name: repository },
 };
@@ -61,7 +61,7 @@ function evidenceFixture({ run = predecessor, closed = closure, ancestor = true,
   return {
     downloads,
     async readRun(id) {
-      assert.equal(id, "49571522234");
+      assert.equal(id, "49624541026");
       return run;
     },
     async requireAncestor(head) {
@@ -71,7 +71,7 @@ function evidenceFixture({ run = predecessor, closed = closure, ancestor = true,
     async readAttemptJobs(runId, attempt) {
       assert.equal(runId, predecessor.id);
       assert.equal(attempt, 1);
-      return changeJobs({ total_count: 1, jobs: [{ id: 152668670695, name: "verify-and-deploy",
+      return changeJobs({ total_count: 1, jobs: [{ id: 152847830948, name: "verify-and-deploy",
         run_id: predecessor.id, run_attempt: 1, head_sha: predecessor.head_sha,
         status: "completed", conclusion: "failure", steps: protectedSteps,
       }] });
@@ -88,16 +88,16 @@ test("admits the verified closed Clarity deployment using both mandatory archive
   const evidence = evidenceFixture();
   assert.deepEqual(await readClarityStagingPredecessor({ origin, revision }, evidence), parked);
   assert.deepEqual(evidence.downloads, [
-    ["clarity-staging-parked-worker-identity", "worker-identity.json", false, 16902210290,
-      "72b15d7c64d6dc7d7730d3227bad1b4c731dffbddc6688c913fdd8e1eaf0a5ae"],
-    ["clarity-staging-closure", "closure-receipt.json", false, 16901106514,
-      "c7cfa8bb1a8ae7a6ecc82ebdd964f208bbeb088693a4fd3726a84c440ca0aee6"],
+    ["clarity-staging-parked-worker-identity", "worker-identity.json", false, 16923495778,
+      "5bc5a2246196dc354e685e838355c6dbf2b2d0259f3b3aa9c18a39c02a1c2a67"],
+    ["clarity-staging-closure", "closure-receipt.json", false, 16924155151,
+      "e5f199e748eea15580afcbc3a783b4a370d1d116140ba37572b003d41168660a"],
   ]);
 });
 
 test("rejects another run, revision, workflow or attempt before obtaining an archive", async () => {
   const conflictingRuns = [
-    { id: 49436914749, head_sha: "fd67f07be52f1ca198f5e93b0f70f9b272dc563e" },
+    { id: 49571522234, head_sha: "e9b5f4c812c4042a54c15f43d1c509df98dd6d71" },
     { head_sha: revision },
     { path: ".github/workflows/booking-calendly-certification.yml" },
     { run_attempt: 2 },
@@ -317,12 +317,22 @@ test("the checkpoint command emits closed-schema failure evidence without exposi
   };
   const preProviderSteps = [
     "browser-setup", "navigation", "origin", "consent-controls",
-    "fresh-denial", "persisted-denial", "grant-interaction", "awaiting-tag",
+    "fresh-denial", "persisted-denial", "persisted-denial-click", "persisted-denial-reload",
+    "persisted-denial-observation", "persisted-denial-controls", "persisted-denial-assertions",
+    "grant-interaction", "awaiting-tag",
   ];
+  const persistedDenialReload = { status: 403, matchesSiteOrigin: true, preference: "absent" };
+  const reloaded = { ...beforeTag, preProviderStep: "persisted-denial-controls", persistedDenialReload };
   const admitted = [
     checkpoint, tagUpgrade, { ...checkpoint, lanes: { tag: 200, sdk: 200, collection: 101 } },
     failedTagResponse, reportedTagFailure, beforeTag,
     ...preProviderSteps.map(preProviderStep => ({ ...beforeTag, preProviderStep })),
+    reloaded,
+    { ...reloaded, preProviderStep: "persisted-denial-observation",
+      persistedDenialReload: { status: null, matchesSiteOrigin: true, preference: null } },
+    { ...reloaded, preProviderStep: "persisted-denial-assertions",
+      persistedDenialReload: { status: 200, matchesSiteOrigin: true, preference: "invalid" } },
+    { ...reloaded, persistedDenialReload: { status: 404, matchesSiteOrigin: false, preference: null } },
   ];
   const rejected = [
     { ...beforeTag, preProviderStep: "https://private.example.invalid/" },
@@ -330,6 +340,16 @@ test("the checkpoint command emits closed-schema failure evidence without exposi
     { ...beforeTag, preProviderStep: null },
     { ...beforeTag, preProviderStep: "awaiting-tag", lanes: { ...beforeTag.lanes, tag: "unconfirmed" } },
     { ...reportedTagFailure, preProviderStep: "awaiting-tag" },
+    { ...reloaded, preProviderStep: "persisted-denial-click" },
+    { ...reloaded, preProviderStep: "grant-interaction" },
+    { ...reloaded, lanes: { ...reloaded.lanes, tag: "unconfirmed" } },
+    { ...reloaded, persistedDenialReload: null },
+    { ...reloaded, persistedDenialReload: { ...persistedDenialReload, url: "https://private.example.invalid/" } },
+    { ...reloaded, persistedDenialReload: { ...persistedDenialReload, preference: "private" } },
+    { ...reloaded, persistedDenialReload: { ...persistedDenialReload, matchesSiteOrigin: false } },
+    { ...reloaded, persistedDenialReload: { ...persistedDenialReload, matchesSiteOrigin: "true" } },
+    { ...reloaded, persistedDenialReload: { ...persistedDenialReload, status: "403" } },
+    { ...reloaded, persistedDenialReload: { ...persistedDenialReload, status: 600 } },
     { ...checkpoint, lanes: { tag: 200, sdk: 200, collection: 103 } },
     { ...tagUpgrade, responseBody: "private" },
     { ...failedTagResponse, scriptFailure: { ...failedTagResponse.scriptFailure, url: "https://private.example.invalid/" } },
