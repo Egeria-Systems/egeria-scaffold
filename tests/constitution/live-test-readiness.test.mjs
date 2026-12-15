@@ -26,15 +26,15 @@ const workflowId = 300;
 const currentRunId = 1320;
 const revisionHistoryPath = workflow =>
   "actions/workflows/" + workflow + "/runs?event=workflow_dispatch&head_sha=" + revision + "&per_page=100";
-const previousRunId = 49222277946;
-const oldClarityRevision = "47d88e6856dbdb2e773d95f74452417692842cc1";
+const previousRunId = 49436914749;
+const protectedClarityPredecessorRevision = "fd67f07be52f1ca198f5e93b0f70f9b272dc563e";
 const closureEvidence = "clarity-closure";
 const clarityFixed = [previousRunId, clarityExercise, [
-  { id: 16724032547, name: "clarity-staging-parked-worker-identity",
-    metadata: { digest: "sha256:e2417a5e4cfa9b554406ad315be357ac95c4e8bb9501a59a51263d6171f32ee6" } },
-  { id: 16724164203, name: "clarity-staging-closure",
-    metadata: { digest: "sha256:bfcea0c5a1765ddc7ff9e9ba97462668561d4ac32ea6c8cb55433e988872c945" } },
-], { head_sha: oldClarityRevision, conclusion: "failure" }];
+  { id: 16836651842, name: "clarity-staging-parked-worker-identity",
+    metadata: { digest: "sha256:94fc52134c3cfe434ddb5d71ffeb19759ac3af885b5743bfc52a7af463d68cbe" } },
+  { id: 16836696901, name: "clarity-staging-closure",
+    metadata: { digest: "sha256:4a1f8e11303ab2c963054eba04d06d42396566868adf553ec3030c7cc5c4ac0a" } },
+], { head_sha: protectedClarityPredecessorRevision, conclusion: "failure" }];
 const expiry = new Date(Date.now() + 6 * 60 * 60_000).toISOString();
 const observed = new Date(Date.now() - 60_000).toISOString();
 const afterExercise = new Date(Date.parse(observed) + 1_000).toISOString();
@@ -1164,7 +1164,7 @@ test("both Clarity routes admit the retained closure and refuse unpinned predece
       inventory.total_count++;
     }],
     ["non-ancestral predecessor", current => {
-      current.content["compare/" + oldClarityRevision + "..." + revision + "?per_page=1"].behind_by = 1;
+      current.content["compare/" + protectedClarityPredecessorRevision + "..." + revision + "?per_page=1"].behind_by = 1;
     }],
   ];
   const state = current => ({
@@ -1176,7 +1176,7 @@ test("both Clarity routes admit the retained closure and refuse unpinned predece
     await t.test(route[1], async t => {
       const current = await admittedCase(t, route);
       const { inventory } = state(current);
-      inventory.artifacts.push(artifact(98765, "clarity-staging-traffic-checkpoint", previousRunId, oldClarityRevision));
+      inventory.artifacts.push(artifact(98765, "clarity-staging-traffic-checkpoint", previousRunId, protectedClarityPredecessorRevision));
       inventory.total_count++;
       const accepted = await current.invoke();
       assert.equal(accepted.result.status, "ready_to_queue", JSON.stringify(accepted.result));

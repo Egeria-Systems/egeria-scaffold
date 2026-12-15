@@ -14,14 +14,14 @@ import {
 
 const repository = "Egeria-Systems/egeria-scaffold";
 const predecessor = {
-  id: 49222277946,
+  id: 49436914749,
   path: ".github/workflows/clarity-certification.yml",
   event: "workflow_dispatch",
   head_branch: "main",
   run_attempt: 1,
   status: "completed",
   workflow_id: 445402330, conclusion: "failure",
-  head_sha: "47d88e6856dbdb2e773d95f74452417692842cc1",
+  head_sha: "fd67f07be52f1ca198f5e93b0f70f9b272dc563e",
   repository: { full_name: repository },
   head_repository: { full_name: repository },
 };
@@ -61,7 +61,7 @@ function evidenceFixture({ run = predecessor, closed = closure, ancestor = true,
   return {
     downloads,
     async readRun(id) {
-      assert.equal(id, "49222277946");
+      assert.equal(id, "49436914749");
       return run;
     },
     async requireAncestor(head) {
@@ -71,7 +71,7 @@ function evidenceFixture({ run = predecessor, closed = closure, ancestor = true,
     async readAttemptJobs(runId, attempt) {
       assert.equal(runId, predecessor.id);
       assert.equal(attempt, 1);
-      return changeJobs({ total_count: 1, jobs: [{ id: 151442577972, name: "verify-and-deploy",
+      return changeJobs({ total_count: 1, jobs: [{ id: 152189177209, name: "verify-and-deploy",
         run_id: predecessor.id, run_attempt: 1, head_sha: predecessor.head_sha,
         status: "completed", conclusion: "failure", steps: protectedSteps,
       }] });
@@ -88,16 +88,16 @@ test("admits the verified closed Clarity deployment using both mandatory archive
   const evidence = evidenceFixture();
   assert.deepEqual(await readClarityStagingPredecessor({ origin, revision }, evidence), parked);
   assert.deepEqual(evidence.downloads, [
-    ["clarity-staging-parked-worker-identity", "worker-identity.json", false, 16724032547,
-      "e2417a5e4cfa9b554406ad315be357ac95c4e8bb9501a59a51263d6171f32ee6"],
-    ["clarity-staging-closure", "closure-receipt.json", false, 16724164203,
-      "bfcea0c5a1765ddc7ff9e9ba97462668561d4ac32ea6c8cb55433e988872c945"],
+    ["clarity-staging-parked-worker-identity", "worker-identity.json", false, 16836651842,
+      "94fc52134c3cfe434ddb5d71ffeb19759ac3af885b5743bfc52a7af463d68cbe"],
+    ["clarity-staging-closure", "closure-receipt.json", false, 16836696901,
+      "4a1f8e11303ab2c963054eba04d06d42396566868adf553ec3030c7cc5c4ac0a"],
   ]);
 });
 
 test("rejects another run, revision, workflow or attempt before obtaining an archive", async () => {
   const conflictingRuns = [
-    { id: 48718096362 },
+    { id: 49222277946, head_sha: "47d88e6856dbdb2e773d95f74452417692842cc1" },
     { head_sha: revision },
     { path: ".github/workflows/booking-calendly-certification.yml" },
     { run_attempt: 2 },
@@ -304,12 +304,40 @@ test("the checkpoint command emits closed-schema failure evidence without exposi
     ...checkpoint, lanes: { tag: 200, sdk: "not-attempted", collection: "not-attempted" },
     scriptFailure: { lane: "tag", stage: "destinations" },
   };
-  const admitted = [checkpoint, tagUpgrade, { ...checkpoint, lanes: { tag: 200, sdk: 200, collection: 101 } }, failedTagResponse];
+  const tagDestinations = {
+    matchesApprovedDestinations: false, approvedSdkPresent: true, approvedCollectorPresent: false,
+    destinationCount: 3, sdkVersions: ["0.8.78"], collectorHosts: ["k.clarity.ms"],
+  };
+  const reportedTagFailure = {
+    ...failedTagResponse, scriptFailure: { ...failedTagResponse.scriptFailure, tagDestinations },
+  };
+  const admitted = [
+    checkpoint, tagUpgrade, { ...checkpoint, lanes: { tag: 200, sdk: 200, collection: 101 } },
+    failedTagResponse, reportedTagFailure,
+  ];
   const rejected = [
     { ...checkpoint, lanes: { tag: 200, sdk: 200, collection: 103 } },
     { ...tagUpgrade, responseBody: "private" },
     { ...failedTagResponse, scriptFailure: { ...failedTagResponse.scriptFailure, url: "https://private.example.invalid/" } },
     { ...tagUpgrade, lanes: { tag: 101, sdk: 101, collection: "not-attempted" } },
+    { ...reportedTagFailure, scriptFailure: { ...reportedTagFailure.scriptFailure, stage: "body" } },
+    { ...reportedTagFailure, refusals: { ...reportedTagFailure.refusals, providerTransport: 0 } },
+    ...[
+      { body: "private" },
+      { sdkVersions: ["https://scripts.clarity.ms/0.8.78/clarity.js"] },
+      { collectorHosts: ["https://k.clarity.ms/collect"] },
+      { collectorHosts: ["private.clarity.ms"] },
+      { collectorHosts: ["k.clarity.ms", "k.clarity.ms"] },
+      { sdkVersions: Array.from({ length: 9 }, (_, i) => `0.8.${78 + i}`) },
+      { destinationCount: -1 },
+      { destinationCount: 1_048_577 },
+      { matchesApprovedDestinations: true },
+      { approvedCollectorPresent: "false" },
+      { approvedCollectorPresent: true, destinationCount: 2, collectorHosts: ["f.clarity.ms"] },
+    ].map(changes => ({
+      ...reportedTagFailure,
+      scriptFailure: { ...reportedTagFailure.scriptFailure, tagDestinations: { ...tagDestinations, ...changes } },
+    })),
   ];
   const output = [];
   for (const value of [...admitted, ...rejected]) {
