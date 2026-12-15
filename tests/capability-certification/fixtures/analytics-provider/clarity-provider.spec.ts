@@ -7,7 +7,9 @@ import type { BrowserContext, Page, Request, Route } from "@playwright/test";
 import { parseAnalyticsConsentRecord } from "../../src/integrations/analytics/analytics-consent-state";
 import { analyticsConsentStorageKey as storageKey } from "../../src/integrations/analytics/analytics-runtime";
 import { expect, test, type OpenApplicationPage } from "./application-test";
-import { boundSdkUrl, boundCollectionUrl, requireBoundTag } from "./clarity-tag-destinations";
+import {
+  boundSdkUrl, boundCollectionUrl, clarityScriptByteLimit, requireBoundTag, type ClarityTagDestinationSummary,
+} from "./clarity-tag-destinations";
 
 const provider = "microsoft-clarity";
 const purpose = "consented-experience-analysis";
@@ -17,7 +19,6 @@ const gzipMarker = "application/x-clarity-gzip";
 const previewListener = "http://127.0.0.1:3101";
 const scriptMedia = /^(?:application|text)\/(?:x-)?javascript(?:;|$)/iu;
 const bodyLimit = 64 * 1024;
-const scriptLimit = 1024 * 1024;
 const observationMs = 40_000;
 const refusalLimit = 16;
 
@@ -25,6 +26,11 @@ type Mode = "controlled" | "live";
 type Lane = "tag" | "sdk" | "collection";
 type ScriptLane = Exclude<Lane, "collection">;
 type ScriptFailureStage = "headers" | "body" | "destinations" | "consent" | "delivery";
+type ScriptFailure = {
+  lane: ScriptLane;
+  stage: ScriptFailureStage;
+  tagDestinations: ClarityTagDestinationSummary | undefined;
+};
 type ScriptResponse = Pick<IncomingMessage, "headersDistinct" | "headers" | "complete" | typeof Symbol.asyncIterator>;
 type ProviderChain = "inline" | "bound";
 type ControlledJourney = {
@@ -418,7 +424,7 @@ async function readScriptBody(response: ScriptResponse) {
   let size = 0;
   for await (const chunk of response) {
     size += chunk.byteLength;
-    if (size > scriptLimit) throw new Error("CLARITY_SCRIPT_TOO_LARGE");
+    if (size > clarityScriptByteLimit) throw new Error("CLARITY_SCRIPT_TOO_LARGE");
     chunks.push(chunk);
   }
   if (size === 0 || !response.complete) throw new Error("CLARITY_PROVIDER_RESPONSE_REFUSED");
@@ -468,9 +474,10 @@ async function fulfillProviderScript(route: Pick<Route, "fulfill">, response: Sc
   stillConsented, recordScriptFailure,
 }: {
   stillConsented: () => Promise<boolean>;
-  recordScriptFailure: (stage: ScriptFailureStage) => void;
+  recordScriptFailure: (stage: ScriptFailureStage, tagDestinations?: ClarityTagDestinationSummary) => void;
 }) {
   let stage: ScriptFailureStage = "headers";
+  let tagDestinations: ClarityTagDestinationSummary | undefined;
   try {
     const types = response.headersDistinct["content-type"];
     const type = types?.[0];
@@ -482,14 +489,14 @@ async function fulfillProviderScript(route: Pick<Route, "fulfill">, response: Sc
     const body = await readScriptBody(response);
     if (lane === "tag") {
       stage = "destinations";
-      requireBoundTag(body);
+      requireBoundTag(body, summary => { tagDestinations = summary; });
     }
     stage = "consent";
     if (!await stillConsented()) throw new Error("CLARITY_CONSENT_EXPIRED");
     stage = "delivery";
     await route.fulfill({ status: 200, contentType: type, body });
   } catch (error) {
-    recordScriptFailure(stage);
+    recordScriptFailure(stage, tagDestinations);
     throw error;
   }
 }
@@ -499,7 +506,7 @@ async function fulfillProvider(route: Route, lane: Lane, mode: Mode, origin: URL
 }: {
   deadline: number;
   record: (disposition: ProviderDisposition) => void;
-  recordScriptFailure: (lane: ScriptLane, stage: ScriptFailureStage) => void;
+  recordScriptFailure: (lane: ScriptLane, stage: ScriptFailureStage, tagDestinations?: ClarityTagDestinationSummary) => void;
   chain?: ProviderChain;
   stillConsented?: () => Promise<boolean>;
   failControlledSdk?: Promise<void> | undefined;
@@ -543,7 +550,7 @@ async function fulfillProvider(route: Route, lane: Lane, mode: Mode, origin: URL
       if (status !== 200) throw new Error("CLARITY_PROVIDER_RESPONSE_REFUSED");
       await fulfillProviderScript(route, response, lane, {
         stillConsented,
-        recordScriptFailure: stage => recordScriptFailure(lane, stage),
+        recordScriptFailure: (stage, tagDestinations) => recordScriptFailure(lane, stage, tagDestinations),
       });
     } else {
       const responseHeaders = collectionResponseHeaders(response.headers, origin.origin);
@@ -583,7 +590,7 @@ async function verifyClarityJourney({ page, context, baseURL, openApplicationPag
   let deadline = 0;
   let adsDenied = false;
   let refusedGrant = 0;
-  let scriptFailure: { lane: ScriptLane; stage: ScriptFailureStage } | undefined;
+  let scriptFailure: ScriptFailure | undefined;
 
   function checkpoint() {
     if (mode !== "live") return;
@@ -685,7 +692,7 @@ async function verifyClarityJourney({ page, context, baseURL, openApplicationPag
           lanes[lane] = disposition;
           checkpoint();
         },
-        recordScriptFailure(lane, stage) { scriptFailure = { lane, stage }; },
+        recordScriptFailure(lane, stage, tagDestinations) { scriptFailure = { lane, stage, tagDestinations }; },
         stillConsented: async () => await consentDeadline(lane) !== undefined,
         failControlledSdk: pendingSdkFailure,
       });
@@ -819,7 +826,9 @@ if (process.env.CLARITY_STAGING_MODE === "controlled") {
 
   test("reports the failed script response check without delivering rejected JavaScript", async () => {
     for (const failure of ["headers", "body", "destinations", "consent", "delivery", null] as const) {
-      const body = Buffer.from(failure === "destinations" ? controlledTag : controlledBoundTag);
+      const refusedTag = controlledBoundTag.replace(boundCollectionUrl, "https://k.clarity.ms/collect") +
+        '"https://private.clarity.ms/collect?private=sentinel"';
+      const body = Buffer.from(failure === "destinations" ? refusedTag : controlledBoundTag);
       const response: ScriptResponse = Object.assign(Readable.from([body]), {
         complete: failure !== "body",
         headers: {},
@@ -835,12 +844,16 @@ if (process.env.CLARITY_STAGING_MODE === "controlled") {
         },
       }, response, "tag", {
         stillConsented: async () => failure !== "consent",
-        recordScriptFailure: stage => failures.push(stage),
+        recordScriptFailure: (stage, tagDestinations) => failures.push({ stage, tagDestinations }),
       });
 
       if (failure) await expect(delivery).rejects.toThrow();
       else await delivery;
-      expect(failures).toEqual(failure ? [failure] : []);
+      const tagDestinations = failure === "destinations" ? {
+        matchesApprovedDestinations: false, approvedSdkPresent: true, approvedCollectorPresent: false,
+        destinationCount: 3, sdkVersions: ["0.8.78"], collectorHosts: ["k.clarity.ms"],
+      } : undefined;
+      expect(failures).toEqual(failure ? [{ stage: failure, tagDestinations }] : []);
       expect(fulfillments).toEqual(!failure || failure === "delivery" ? [{
         status: 200, contentType: "text/javascript", body: Buffer.from(controlledBoundTag),
       }] : []);

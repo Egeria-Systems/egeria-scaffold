@@ -15,21 +15,21 @@ import {
 const repository = "Egeria-Systems/egeria-scaffold";
 const workerName = "integration-test-deploy";
 export const clarityStagingPredecessor = Object.freeze({
-  id: 49222277946,
+  id: 49436914749,
   workflow: "clarity-certification.yml",
   workflowId: 445402330,
-  jobId: 151442577972,
-  revision: "47d88e6856dbdb2e773d95f74452417692842cc1",
+  jobId: 152189177209,
+  revision: "fd67f07be52f1ca198f5e93b0f70f9b272dc563e",
   conclusion: "failure",
   parkedArtifact: Object.freeze({
-    id: 16724032547,
+    id: 16836651842,
     name: "clarity-staging-parked-worker-identity",
-    digest: "e2417a5e4cfa9b554406ad315be357ac95c4e8bb9501a59a51263d6171f32ee6",
+    digest: "94fc52134c3cfe434ddb5d71ffeb19759ac3af885b5743bfc52a7af463d68cbe",
   }),
   closureArtifact: Object.freeze({
-    id: 16724164203,
+    id: 16836696901,
     name: "clarity-staging-closure",
-    digest: "bfcea0c5a1765ddc7ff9e9ba97462668561d4ac32ea6c8cb55433e988872c945",
+    digest: "4a1f8e11303ab2c963054eba04d06d42396566868adf553ec3030c7cc5c4ac0a",
   }),
 });
 const predecessor = clarityStagingPredecessor;
@@ -145,6 +145,27 @@ export function readClarityBrowserReceipt(value, mode) {
   return safeReceipt;
 }
 
+function isReportedDestinationList(value, pattern) {
+  return Array.isArray(value) && value.length <= 8 &&
+    value.every((entry, index) => typeof entry === "string" && pattern.test(entry) &&
+      (index === 0 || value[index - 1] < entry));
+}
+
+function readTagDestinationRefusal(value) {
+  const { matchesApprovedDestinations, approvedSdkPresent, approvedCollectorPresent, destinationCount,
+    sdkVersions, collectorHosts } = value ?? {};
+  if (matchesApprovedDestinations !== false ||
+      typeof approvedSdkPresent !== "boolean" || typeof approvedCollectorPresent !== "boolean" ||
+      !Number.isSafeInteger(destinationCount) || destinationCount < 0 || destinationCount > 1024 * 1024 ||
+      !isReportedDestinationList(sdkVersions, /^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$/u) ||
+      !isReportedDestinationList(collectorHosts, /^(?:[a-z]|www)\.clarity\.ms$/u) ||
+      sdkVersions.length + collectorHosts.length > destinationCount ||
+      (destinationCount === 2 && approvedSdkPresent && approvedCollectorPresent)) {
+    throw stagingError("CHECKPOINT_INVALID");
+  }
+  return { matchesApprovedDestinations, approvedSdkPresent, approvedCollectorPresent, destinationCount, sdkVersions, collectorHosts };
+}
+
 export function readClarityTrafficCheckpoint(value) {
   const refusalKinds = ["applicationMethod", "applicationDiagnostic", "unsupportedRoute", "consentOrWindow", "budget", "providerTransport"];
   const validDisposition = (status) => status === "not-attempted" || status === "unconfirmed" || status === 101 ||
@@ -161,13 +182,17 @@ export function readClarityTrafficCheckpoint(value) {
   }));
   const checkpoint = { mode: "live", lanes: { tag, sdk, collection }, refusals };
   if (value.scriptFailure !== undefined) {
-    const { lane, stage } = value.scriptFailure ?? {};
+    const { lane, stage, tagDestinations } = value.scriptFailure ?? {};
     if (!["tag", "sdk"].includes(lane) || !["headers", "body", "destinations", "consent", "delivery"].includes(stage) ||
         checkpoint.lanes[lane] !== 200 || (lane === "tag" && sdk !== "not-attempted") ||
         (lane === "sdk" && stage === "destinations") || collection !== "not-attempted" || refusals.providerTransport === 0) {
       throw stagingError("CHECKPOINT_INVALID");
     }
     checkpoint.scriptFailure = { lane, stage };
+    if (tagDestinations !== undefined) {
+      if (lane !== "tag" || stage !== "destinations") throw stagingError("CHECKPOINT_INVALID");
+      checkpoint.scriptFailure.tagDestinations = readTagDestinationRefusal(tagDestinations);
+    }
   }
   if (!isDeepStrictEqual(value, checkpoint)) throw stagingError("CHECKPOINT_INVALID");
   return checkpoint;
