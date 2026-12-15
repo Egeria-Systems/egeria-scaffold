@@ -373,7 +373,7 @@ test("rejects ambiguous deployment payloads and compares a changed version separ
 });
 
 const approvedTagDestinations =
-  '"https://scripts.clarity.ms/0.8.78/clarity.js"; "https://k.clarity.ms/collect";';
+  '"https://scripts.clarity.ms/0.8.78/clarity.js"; "https://f.clarity.ms/collect";';
 
 async function inspectTag(body, {
   status = 200, complete = true, headers = {}, types = ["text/javascript"], overrides = {}, rejectRequest = false,
@@ -428,7 +428,7 @@ test("tag-only inspection makes one same-origin-header GET and identifies the ex
   assert.deepEqual(headers, { Origin: origin, "Accept-Encoding": "identity" });
   assert.deepEqual(report, {
     outcome: "observed", httpStatus: 200, matchesApprovedDestinations: true, approvedSdkPresent: true,
-    approvedCollectorPresent: true, destinationCount: 2, sdkVersions: ["0.8.78"], collectorHosts: ["k.clarity.ms"],
+    approvedCollectorPresent: true, destinationCount: 2, sdkVersions: ["0.8.78"], collectorHosts: ["f.clarity.ms"],
   });
   for (const privateValue of ["private-body", "synthetic0000", origin, env.STAGING_DEPLOYMENT_TOKEN]) {
     assert.equal(output.includes(privateValue), false);
@@ -450,6 +450,11 @@ test("tag-only inspection reports changed endpoints without emitting arbitrary U
     approvedCollectorPresent: false, destinationCount: 4, sdkVersions: ["0.8.79"], collectorHosts: ["www.clarity.ms"],
   });
   assert.doesNotMatch(output, /private-query-sentinel|unreviewed-tenant|elsewhere/);
+  const previousCollector = await inspectTag(approvedTagDestinations.replace("f.clarity.ms", "k.clarity.ms"));
+  assert.deepEqual(previousCollector.report, {
+    outcome: "observed", httpStatus: 200, matchesApprovedDestinations: false, approvedSdkPresent: true,
+    approvedCollectorPresent: false, destinationCount: 2, sdkVersions: ["0.8.78"], collectorHosts: ["k.clarity.ms"],
+  });
   const missing = await inspectTag('"https://scripts.clarity.ms/" + version + "/clarity.js"');
   assert.equal(missing.report.destinationCount, 0);
   assert.equal(missing.report.matchesApprovedDestinations, false);
@@ -457,11 +462,11 @@ test("tag-only inspection reports changed endpoints without emitting arbitrary U
 
 test("tag-only inspection caps, sorts and deduplicates reportable destinations", async () => {
   const source = Array.from({ length: 12 }, (_, n) => '"https://scripts.clarity.ms/1.2.' + n + '/clarity.js"')
-    .concat(['"https://scripts.clarity.ms/1.2.0/clarity.js"', '"https://k.clarity.ms/collect"']).reverse().join(" ");
+    .concat(['"https://scripts.clarity.ms/1.2.0/clarity.js"', '"https://f.clarity.ms/collect"']).reverse().join(" ");
   const { report } = await inspectTag(source);
   assert.equal(report.destinationCount, 13);
   assert.deepEqual(report.sdkVersions, ["1.2.0", "1.2.1", "1.2.10", "1.2.11", "1.2.2", "1.2.3", "1.2.4", "1.2.5"]);
-  assert.deepEqual(report.collectorHosts, ["k.clarity.ms"]);
+  assert.deepEqual(report.collectorHosts, ["f.clarity.ms"]);
 });
 
 test("tag-only inspection rejects redirects, invalid script envelopes and oversized bodies after one request", async () => {

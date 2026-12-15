@@ -802,8 +802,15 @@ test("Clarity transport and cookies follow the staged app's saved preference", a
 
 if (process.env.CLARITY_STAGING_MODE === "controlled") {
   test("the controlled Clarity chain uses the approved tag, SDK and collection in order", async ({ page, context, baseURL, openApplicationPage }) => {
+    const collectorPosts: string[] = [];
+    page.on("request", request => {
+      if (request.method() === "POST" && URL.parse(request.url())?.pathname === "/collect") {
+        collectorPosts.push(request.url());
+      }
+    });
     const statuses = await verifyClarityJourney({ page, context, baseURL, openApplicationPage }, { chain: "bound" });
     expect(statuses).toEqual({ tag: 200, sdk: 200, collection: 204 });
+    expect(collectorPosts).toEqual(["https://f.clarity.ms/collect"]);
   });
 
   test("collection started during a pending SDK stays blocked when the SDK fails", async ({ page, context, baseURL, openApplicationPage }) => {
@@ -847,6 +854,7 @@ if (process.env.CLARITY_STAGING_MODE === "controlled") {
       controlledBoundTag.replace("/0.8.78/", "/0.8.79/"),
       controlledBoundTag.replace(boundSdkUrl, boundSdkUrl + "?v=1"),
       controlledBoundTag.replace(boundCollectionUrl, collectionUrl),
+      controlledBoundTag.replace(boundCollectionUrl, "https://k.clarity.ms/collect"),
       controlledBoundTag + '"https://a.clarity.ms/collect"',
     ]) {
       expect(() => requireBoundTag(body)).toThrow("CLARITY_TAG_DESTINATIONS_REFUSED");

@@ -1,5 +1,5 @@
 export const boundSdkUrl = "https://scripts.clarity.ms/0.8.78/clarity.js";
-export const boundCollectionUrl = "https://k.clarity.ms/collect";
+export const boundCollectionUrl = "https://f.clarity.ms/collect";
 
 export function clarityTagDestinations(body: string) {
   const urls = body.replaceAll("\\/", "/").match(/https:\/\/[a-z0-9.-]+(?:\/[a-z0-9._~!$&()*+,;=:@%/?#-]+)?/giu) ?? [];
