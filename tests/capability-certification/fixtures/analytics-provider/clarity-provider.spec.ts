@@ -42,9 +42,11 @@ type ControlledJourney = {
   failSdk?: boolean;
 };
 type PreProviderStep = "browser-setup" | "navigation" | "origin" | "consent-controls" |
-  "fresh-denial" | "persisted-denial" | "grant-interaction" | "awaiting-tag";
+  "fresh-denial" | "persisted-denial-click" | "persisted-denial-reload" | "persisted-denial-observation" |
+  "persisted-denial-controls" | "persisted-denial-assertions" | "grant-interaction" | "awaiting-tag";
 type Phase = "fresh" | "denied" | "granted" | "withdrawing" | "withdrawn";
 type Preference = "absent" | "denied" | "granted" | "invalid";
+type PersistedDenialReload = { status: number | null; matchesSiteOrigin: boolean; preference: Preference | null };
 type ProviderDisposition = "not-attempted" | "unconfirmed" | number;
 type ApplicationRefusal = "applicationMethod" | "applicationDiagnostic";
 type Refusal = ApplicationRefusal | "unsupportedRoute" | "consentOrWindow" | "budget" | "providerTransport";
@@ -80,11 +82,27 @@ function resolvePreference(source: string | null, now: number, site: string, pro
   );
 }
 
-async function preference(page: Page, site: string, project: string): Promise<Preference> {
-  const { source, now } = await page.evaluate(key => ({ source: window.localStorage.getItem(key), now: Date.now() }), storageKey);
+function storedPreference(source: string | null, now: number, site: string, project: string): Preference {
   if (source === null) return "absent";
   const resolution = resolvePreference(source, now, site, project);
   return resolution.status === "valid" ? resolution.record.purposes[0]?.decision ?? "invalid" : "invalid";
+}
+
+async function preference(page: Page, site: string, project: string): Promise<Preference> {
+  const { source, now } = await page.evaluate(key => ({ source: window.localStorage.getItem(key), now: Date.now() }), storageKey);
+  return storedPreference(source, now, site, project);
+}
+
+async function observeReloadPreference(page: Page, site: string, project: string): Promise<Preference | null> {
+  try {
+    const stored = await page.evaluate(({ key, siteOrigin }) => {
+      if (window.location.origin !== siteOrigin) return null;
+      return { source: window.localStorage.getItem(key), now: Date.now() };
+    }, { key: storageKey, siteOrigin: site });
+    return stored === null ? null : storedPreference(stored.source, stored.now, site, project);
+  } catch {
+    return null;
+  }
 }
 
 function readProviderConsent(page: Page, lane: Lane) {
@@ -598,12 +616,13 @@ async function verifyClarityJourney({ page, context, baseURL, openApplicationPag
   let refusedGrant = 0;
   let scriptFailure: ScriptFailure | undefined;
   let preProviderStep: PreProviderStep | undefined = "browser-setup";
+  let persistedDenialReload: PersistedDenialReload | undefined;
 
   function checkpoint() {
     if (mode !== "live") return;
     const path = output + ".checkpoint";
     const pending = path + ".pending";
-    writeFileSync(pending, JSON.stringify({ mode, lanes, refusals, scriptFailure, preProviderStep }) + "\n",
+    writeFileSync(pending, JSON.stringify({ mode, lanes, refusals, scriptFailure, preProviderStep, persistedDenialReload }) + "\n",
       { flag: "wx", mode: 0o600 });
     renameSync(pending, path);
   }
@@ -742,12 +761,27 @@ async function verifyClarityJourney({ page, context, baseURL, openApplicationPag
   }
   startPreProviderStep("fresh-denial");
   const freshDenial = await verifyDenial("absent", "fresh");
-  startPreProviderStep("persisted-denial");
+  startPreProviderStep("persisted-denial-click");
   phase = "denied";
   await action(page, "decline").click();
-  await page.reload();
+  startPreProviderStep("persisted-denial-reload");
+  const response = await page.reload();
+  if (mode === "live") {
+    persistedDenialReload = {
+      status: response?.status() ?? null,
+      matchesSiteOrigin: URL.parse(page.url())?.origin === site,
+      preference: null,
+    };
+    startPreProviderStep("persisted-denial-observation");
+    if (persistedDenialReload.matchesSiteOrigin) {
+      persistedDenialReload.preference = await observeReloadPreference(page, site, project);
+    }
+  }
+  startPreProviderStep("persisted-denial-controls");
   await expect(action(page, "manage")).toBeVisible();
+  startPreProviderStep("persisted-denial-assertions");
   const persistedDenial = await verifyDenial("denied", "denied");
+  persistedDenialReload = undefined;
   startPreProviderStep("grant-interaction");
   await action(page, "manage").click();
   await page.locator(`[data-analytics-consent-purpose="${purpose}"]`).check();
@@ -860,6 +894,41 @@ if (process.env.CLARITY_STAGING_MODE === "controlled") {
         lanes: { tag: "not-attempted", sdk: "not-attempted", collection: "not-attempted" },
         refusals: { applicationMethod: 0, applicationDiagnostic: 0, unsupportedRoute: 0, consentOrWindow: 0, budget: 0, providerTransport: 0 },
         preProviderStep: "navigation",
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("records the denied reload response and saved preference when the manage control is absent", async ({ page, context, baseURL }) => {
+    const directory = await mkdtemp(join(tmpdir(), "clarity-denial-reload-"));
+    const output = join(directory, "browser-result.json");
+    const inputs = requireInputs(baseURL);
+    const applicationURL = new URL("/en-CA", inputs.origin).href;
+    let initialDocument = true;
+    try {
+      await page.route(applicationURL, async route => {
+        const loadingInitialDocument = initialDocument;
+        initialDocument = false;
+        await route.fulfill({
+          status: loadingInitialDocument ? 200 : 403,
+          contentType: "text/html",
+          body: loadingInitialDocument
+            ? '<!doctype html><link rel="icon" href="data:,"><button data-analytics-consent-action="decline">Decline</button>'
+            : '<!doctype html><link rel="icon" href="data:,"><p>Unavailable</p>',
+        });
+      });
+      await expect(verifyClarityJourney({
+        page, context, baseURL,
+        openApplicationPage: (browserPage, path) => browserPage.goto(new URL(path, inputs.origin).href),
+      }, {}, { ...inputs, mode: "live", output })).rejects.toThrow(/data-analytics-consent-action="manage"/u);
+
+      expect(JSON.parse(await readFile(output + ".checkpoint", "utf8"))).toEqual({
+        mode: "live",
+        lanes: { tag: "not-attempted", sdk: "not-attempted", collection: "not-attempted" },
+        refusals: { applicationMethod: 0, applicationDiagnostic: 0, unsupportedRoute: 0, consentOrWindow: 0, budget: 0, providerTransport: 0 },
+        preProviderStep: "persisted-denial-controls",
+        persistedDenialReload: { status: 403, matchesSiteOrigin: true, preference: "absent" },
       });
     } finally {
       await rm(directory, { recursive: true, force: true });

@@ -15,21 +15,21 @@ import {
 const repository = "Egeria-Systems/egeria-scaffold";
 const workerName = "integration-test-deploy";
 export const clarityStagingPredecessor = Object.freeze({
-  id: 49571522234,
+  id: 49624541026,
   workflow: "clarity-certification.yml",
   workflowId: 445402330,
-  jobId: 152668670695,
-  revision: "e9b5f4c812c4042a54c15f43d1c509df98dd6d71",
+  jobId: 152847830948,
+  revision: "696cf8bb72ee6d8fc02a161c8d6cef4b681f2811",
   conclusion: "failure",
   parkedArtifact: Object.freeze({
-    id: 16902210290,
+    id: 16923495778,
     name: "clarity-staging-parked-worker-identity",
-    digest: "72b15d7c64d6dc7d7730d3227bad1b4c731dffbddc6688c913fdd8e1eaf0a5ae",
+    digest: "5bc5a2246196dc354e685e838355c6dbf2b2d0259f3b3aa9c18a39c02a1c2a67",
   }),
   closureArtifact: Object.freeze({
-    id: 16901106514,
+    id: 16924155151,
     name: "clarity-staging-closure",
-    digest: "c7cfa8bb1a8ae7a6ecc82ebdd964f208bbeb088693a4fd3726a84c440ca0aee6",
+    digest: "e5f199e748eea15580afcbc3a783b4a370d1d116140ba37572b003d41168660a",
   }),
 });
 const predecessor = clarityStagingPredecessor;
@@ -181,13 +181,24 @@ export function readClarityTrafficCheckpoint(value) {
     return [kind, count];
   }));
   const checkpoint = { mode: "live", lanes: { tag, sdk, collection }, refusals };
+  const denialReloadSteps = ["persisted-denial-observation", "persisted-denial-controls", "persisted-denial-assertions"];
   if (value.preProviderStep !== undefined) {
-    const preProviderSteps = ["browser-setup", "navigation", "origin", "consent-controls",
-      "fresh-denial", "persisted-denial", "grant-interaction", "awaiting-tag"];
+    const preProviderSteps = ["browser-setup", "navigation", "origin", "consent-controls", "fresh-denial",
+      "persisted-denial", "persisted-denial-click", "persisted-denial-reload", ...denialReloadSteps,
+      "grant-interaction", "awaiting-tag"];
     if (!preProviderSteps.includes(value.preProviderStep) || [tag, sdk, collection].some(status => status !== "not-attempted")) {
       throw stagingError("CHECKPOINT_INVALID");
     }
     checkpoint.preProviderStep = value.preProviderStep;
+  }
+  if (value.persistedDenialReload !== undefined) {
+    const { status, matchesSiteOrigin, preference } = value.persistedDenialReload ?? {};
+    if (!denialReloadSteps.includes(checkpoint.preProviderStep) || typeof matchesSiteOrigin !== "boolean" ||
+        (status !== null && (!Number.isInteger(status) || status < 200 || status > 599)) ||
+        (preference !== null && (!matchesSiteOrigin || !["absent", "denied", "granted", "invalid"].includes(preference)))) {
+      throw stagingError("CHECKPOINT_INVALID");
+    }
+    checkpoint.persistedDenialReload = { status, matchesSiteOrigin, preference };
   }
   if (value.scriptFailure !== undefined) {
     const { lane, stage, tagDestinations } = value.scriptFailure ?? {};

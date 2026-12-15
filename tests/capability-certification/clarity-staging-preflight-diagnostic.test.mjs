@@ -22,7 +22,7 @@ const env = {
   STAGING_ACCOUNT_ID: "b".repeat(32), STAGING_DEPLOYMENT_TOKEN: "credential-sentinel",
 };
 const priorRun = {
-  id: 49571522234, head_sha: "e9b5f4c812c4042a54c15f43d1c509df98dd6d71", head_branch: "main",
+  id: 49624541026, head_sha: "696cf8bb72ee6d8fc02a161c8d6cef4b681f2811", head_branch: "main",
   event: "workflow_dispatch", run_attempt: 1, path: ".github/workflows/clarity-certification.yml",
   status: "completed", workflow_id: 445402330, conclusion: "failure", repository: { full_name: repository },
   head_repository: { full_name: repository },
@@ -71,7 +71,7 @@ function evidenceFixture({ closed = closure, ancestor = true } = {}) {
     async readAttemptJobs(runId, attempt) {
       assert.equal(runId, priorRun.id);
       assert.equal(attempt, 1);
-      return { total_count: 1, jobs: [{ id: 152668670695, name: "verify-and-deploy",
+      return { total_count: 1, jobs: [{ id: 152847830948, name: "verify-and-deploy",
         run_id: priorRun.id, run_attempt: 1, head_sha: priorRun.head_sha,
         status: "completed", conclusion: "failure", steps: protectedSteps,
       }] };
@@ -79,14 +79,14 @@ function evidenceFixture({ closed = closure, ancestor = true } = {}) {
     async readArtifact(run, name, member, revisionNamed, id, digest) {
       assert.equal(run, priorRun);
       assert.equal(revisionNamed, false);
-      if (id === 16902210290) {
-        assert.equal(digest, "72b15d7c64d6dc7d7730d3227bad1b4c731dffbddc6688c913fdd8e1eaf0a5ae");
+      if (id === 16923495778) {
+        assert.equal(digest, "5bc5a2246196dc354e685e838355c6dbf2b2d0259f3b3aa9c18a39c02a1c2a67");
         assert.equal(name, "clarity-staging-parked-worker-identity");
         assert.equal(member, "worker-identity.json");
         return parked;
       }
-      assert.equal(id, 16901106514);
-      assert.equal(digest, "c7cfa8bb1a8ae7a6ecc82ebdd964f208bbeb088693a4fd3726a84c440ca0aee6");
+      assert.equal(id, 16924155151);
+      assert.equal(digest, "e5f199e748eea15580afcbc3a783b4a370d1d116140ba37572b003d41168660a");
       assert.equal(name, "clarity-staging-closure");
       assert.equal(member, "closure-receipt.json");
       return closed;
