@@ -14,14 +14,14 @@ import {
 
 const repository = "Egeria-Systems/egeria-scaffold";
 const predecessor = {
-  id: 49436914749,
+  id: 49571522234,
   path: ".github/workflows/clarity-certification.yml",
   event: "workflow_dispatch",
   head_branch: "main",
   run_attempt: 1,
   status: "completed",
   workflow_id: 445402330, conclusion: "failure",
-  head_sha: "fd67f07be52f1ca198f5e93b0f70f9b272dc563e",
+  head_sha: "e9b5f4c812c4042a54c15f43d1c509df98dd6d71",
   repository: { full_name: repository },
   head_repository: { full_name: repository },
 };
@@ -61,7 +61,7 @@ function evidenceFixture({ run = predecessor, closed = closure, ancestor = true,
   return {
     downloads,
     async readRun(id) {
-      assert.equal(id, "49436914749");
+      assert.equal(id, "49571522234");
       return run;
     },
     async requireAncestor(head) {
@@ -71,7 +71,7 @@ function evidenceFixture({ run = predecessor, closed = closure, ancestor = true,
     async readAttemptJobs(runId, attempt) {
       assert.equal(runId, predecessor.id);
       assert.equal(attempt, 1);
-      return changeJobs({ total_count: 1, jobs: [{ id: 152189177209, name: "verify-and-deploy",
+      return changeJobs({ total_count: 1, jobs: [{ id: 152668670695, name: "verify-and-deploy",
         run_id: predecessor.id, run_attempt: 1, head_sha: predecessor.head_sha,
         status: "completed", conclusion: "failure", steps: protectedSteps,
       }] });
@@ -88,16 +88,16 @@ test("admits the verified closed Clarity deployment using both mandatory archive
   const evidence = evidenceFixture();
   assert.deepEqual(await readClarityStagingPredecessor({ origin, revision }, evidence), parked);
   assert.deepEqual(evidence.downloads, [
-    ["clarity-staging-parked-worker-identity", "worker-identity.json", false, 16836651842,
-      "94fc52134c3cfe434ddb5d71ffeb19759ac3af885b5743bfc52a7af463d68cbe"],
-    ["clarity-staging-closure", "closure-receipt.json", false, 16836696901,
-      "4a1f8e11303ab2c963054eba04d06d42396566868adf553ec3030c7cc5c4ac0a"],
+    ["clarity-staging-parked-worker-identity", "worker-identity.json", false, 16902210290,
+      "72b15d7c64d6dc7d7730d3227bad1b4c731dffbddc6688c913fdd8e1eaf0a5ae"],
+    ["clarity-staging-closure", "closure-receipt.json", false, 16901106514,
+      "c7cfa8bb1a8ae7a6ecc82ebdd964f208bbeb088693a4fd3726a84c440ca0aee6"],
   ]);
 });
 
 test("rejects another run, revision, workflow or attempt before obtaining an archive", async () => {
   const conflictingRuns = [
-    { id: 49222277946, head_sha: "47d88e6856dbdb2e773d95f74452417692842cc1" },
+    { id: 49436914749, head_sha: "fd67f07be52f1ca198f5e93b0f70f9b272dc563e" },
     { head_sha: revision },
     { path: ".github/workflows/booking-calendly-certification.yml" },
     { run_attempt: 2 },
@@ -311,11 +311,25 @@ test("the checkpoint command emits closed-schema failure evidence without exposi
   const reportedTagFailure = {
     ...failedTagResponse, scriptFailure: { ...failedTagResponse.scriptFailure, tagDestinations },
   };
+  const beforeTag = {
+    ...checkpoint, lanes: { ...failedTagResponse.lanes, tag: "not-attempted" },
+    refusals: { ...checkpoint.refusals, providerTransport: 0 },
+  };
+  const preProviderSteps = [
+    "browser-setup", "navigation", "origin", "consent-controls",
+    "fresh-denial", "persisted-denial", "grant-interaction", "awaiting-tag",
+  ];
   const admitted = [
     checkpoint, tagUpgrade, { ...checkpoint, lanes: { tag: 200, sdk: 200, collection: 101 } },
-    failedTagResponse, reportedTagFailure,
+    failedTagResponse, reportedTagFailure, beforeTag,
+    ...preProviderSteps.map(preProviderStep => ({ ...beforeTag, preProviderStep })),
   ];
   const rejected = [
+    { ...beforeTag, preProviderStep: "https://private.example.invalid/" },
+    { ...beforeTag, preProviderStep: { name: "navigation", error: "private" } },
+    { ...beforeTag, preProviderStep: null },
+    { ...beforeTag, preProviderStep: "awaiting-tag", lanes: { ...beforeTag.lanes, tag: "unconfirmed" } },
+    { ...reportedTagFailure, preProviderStep: "awaiting-tag" },
     { ...checkpoint, lanes: { tag: 200, sdk: 200, collection: 103 } },
     { ...tagUpgrade, responseBody: "private" },
     { ...failedTagResponse, scriptFailure: { ...failedTagResponse.scriptFailure, url: "https://private.example.invalid/" } },

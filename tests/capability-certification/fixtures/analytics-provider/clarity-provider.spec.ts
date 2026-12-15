@@ -1,6 +1,9 @@
 import { renameSync, writeFileSync } from "node:fs";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import { request as requestHttps } from "node:https";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 import { gzipSync } from "node:zlib";
 import type { BrowserContext, Page, Request, Route } from "@playwright/test";
@@ -38,6 +41,8 @@ type ControlledJourney = {
   invalidCollectionPreference?: "future-dated" | "expired-during-observation";
   failSdk?: boolean;
 };
+type PreProviderStep = "browser-setup" | "navigation" | "origin" | "consent-controls" |
+  "fresh-denial" | "persisted-denial" | "grant-interaction" | "awaiting-tag";
 type Phase = "fresh" | "denied" | "granted" | "withdrawing" | "withdrawn";
 type Preference = "absent" | "denied" | "granted" | "invalid";
 type ProviderDisposition = "not-attempted" | "unconfirmed" | number;
@@ -570,9 +575,10 @@ async function fulfillProvider(route: Route, lane: Lane, mode: Mode, origin: URL
 }
 
 async function verifyClarityJourney({ page, context, baseURL, openApplicationPage }: JourneyFixtures,
-  { chain: controlledChain = "inline", invalidCollectionPreference, failSdk = false }: ControlledJourney = {}) {
+  { chain: controlledChain = "inline", invalidCollectionPreference, failSdk = false }: ControlledJourney = {},
+  inputs?: ReturnType<typeof requireInputs>) {
   test.setTimeout(90_000);
-  const { origin, site, project, mode, output } = requireInputs(baseURL);
+  const { origin, site, project, mode, output } = inputs ?? requireInputs(baseURL);
   const attempts: Record<Phase, number> = { fresh: 0, denied: 0, granted: 0, withdrawing: 0, withdrawn: 0 };
   const chain = mode === "live" ? "bound" : controlledChain;
   let triggerSdkFailure: (() => void) | undefined;
@@ -591,13 +597,21 @@ async function verifyClarityJourney({ page, context, baseURL, openApplicationPag
   let adsDenied = false;
   let refusedGrant = 0;
   let scriptFailure: ScriptFailure | undefined;
+  let preProviderStep: PreProviderStep | undefined = "browser-setup";
 
   function checkpoint() {
     if (mode !== "live") return;
     const path = output + ".checkpoint";
     const pending = path + ".pending";
-    writeFileSync(pending, JSON.stringify({ mode, lanes, refusals, scriptFailure }) + "\n", { flag: "wx", mode: 0o600 });
+    writeFileSync(pending, JSON.stringify({ mode, lanes, refusals, scriptFailure, preProviderStep }) + "\n",
+      { flag: "wx", mode: 0o600 });
     renameSync(pending, path);
+  }
+
+  function startPreProviderStep(step: PreProviderStep) {
+    if (preProviderStep === undefined) return;
+    preProviderStep = step;
+    checkpoint();
   }
 
   async function refuse(route: Route, reason: Refusal) {
@@ -689,6 +703,7 @@ async function verifyClarityJourney({ page, context, baseURL, openApplicationPag
         deadline: sendDeadline,
         chain,
         record(disposition) {
+          if (lane === "tag" && disposition !== "not-attempted") preProviderStep = undefined;
           lanes[lane] = disposition;
           checkpoint();
         },
@@ -706,9 +721,12 @@ async function verifyClarityJourney({ page, context, baseURL, openApplicationPag
     }
   });
 
+  startPreProviderStep("navigation");
   if (mode === "controlled") await page.goto(new URL("/en-CA", origin).href);
   else await openApplicationPage(page, "/en-CA");
+  startPreProviderStep("origin");
   expect(await page.evaluate(() => window.location.origin)).toBe(site);
+  startPreProviderStep("consent-controls");
   await expect(action(page, "decline")).toBeVisible();
   async function verifyDenial(expected: "absent" | "denied", period: Exclude<Phase, "granted" | "withdrawing">) {
     await page.waitForLoadState("networkidle");
@@ -722,12 +740,15 @@ async function verifyClarityJourney({ page, context, baseURL, openApplicationPag
     expect(receipt).toEqual({ preference: expected, attempts: 0, cookieCount: 0 });
     return receipt;
   }
+  startPreProviderStep("fresh-denial");
   const freshDenial = await verifyDenial("absent", "fresh");
+  startPreProviderStep("persisted-denial");
   phase = "denied";
   await action(page, "decline").click();
   await page.reload();
   await expect(action(page, "manage")).toBeVisible();
   const persistedDenial = await verifyDenial("denied", "denied");
+  startPreProviderStep("grant-interaction");
   await action(page, "manage").click();
   await page.locator(`[data-analytics-consent-purpose="${purpose}"]`).check();
   expect(attempts.denied).toBe(0);
@@ -735,6 +756,7 @@ async function verifyClarityJourney({ page, context, baseURL, openApplicationPag
   phase = "granted";
   await action(page, "save").click();
   await expect(page.locator("#analytics-microsoft-clarity")).toHaveCount(1);
+  startPreProviderStep("awaiting-tag");
   if (pendingSdkFailure) {
     await expect.poll(() => delivery.sdk !== undefined).toBe(true);
     const collection = page.evaluate(async url => {
@@ -822,6 +844,26 @@ if (process.env.CLARITY_STAGING_MODE === "controlled") {
 
   test("collection started during a pending SDK stays blocked when the SDK fails", async ({ page, context, baseURL, openApplicationPage }) => {
     await verifyClarityJourney({ page, context, baseURL, openApplicationPage }, { chain: "bound", failSdk: true });
+  });
+
+  test("records the navigation step when the live journey stops before any provider request", async ({ page, context, baseURL }) => {
+    const directory = await mkdtemp(join(tmpdir(), "clarity-browser-checkpoint-"));
+    const output = join(directory, "browser-result.json");
+    try {
+      await expect(verifyClarityJourney({
+        page, context, baseURL,
+        async openApplicationPage() { throw new Error("CLARITY_SYNTHETIC_NAVIGATION_FAILED"); },
+      }, {}, { ...requireInputs(baseURL), mode: "live", output })).rejects.toThrow("CLARITY_SYNTHETIC_NAVIGATION_FAILED");
+
+      expect(JSON.parse(await readFile(output + ".checkpoint", "utf8"))).toEqual({
+        mode: "live",
+        lanes: { tag: "not-attempted", sdk: "not-attempted", collection: "not-attempted" },
+        refusals: { applicationMethod: 0, applicationDiagnostic: 0, unsupportedRoute: 0, consentOrWindow: 0, budget: 0, providerTransport: 0 },
+        preProviderStep: "navigation",
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   test("reports the failed script response check without delivering rejected JavaScript", async () => {
