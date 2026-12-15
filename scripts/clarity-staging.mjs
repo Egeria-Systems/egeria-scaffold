@@ -15,21 +15,21 @@ import {
 const repository = "Egeria-Systems/egeria-scaffold";
 const workerName = "integration-test-deploy";
 export const clarityStagingPredecessor = Object.freeze({
-  id: 49436914749,
+  id: 49571522234,
   workflow: "clarity-certification.yml",
   workflowId: 445402330,
-  jobId: 152189177209,
-  revision: "fd67f07be52f1ca198f5e93b0f70f9b272dc563e",
+  jobId: 152668670695,
+  revision: "e9b5f4c812c4042a54c15f43d1c509df98dd6d71",
   conclusion: "failure",
   parkedArtifact: Object.freeze({
-    id: 16836651842,
+    id: 16902210290,
     name: "clarity-staging-parked-worker-identity",
-    digest: "94fc52134c3cfe434ddb5d71ffeb19759ac3af885b5743bfc52a7af463d68cbe",
+    digest: "72b15d7c64d6dc7d7730d3227bad1b4c731dffbddc6688c913fdd8e1eaf0a5ae",
   }),
   closureArtifact: Object.freeze({
-    id: 16836696901,
+    id: 16901106514,
     name: "clarity-staging-closure",
-    digest: "4a1f8e11303ab2c963054eba04d06d42396566868adf553ec3030c7cc5c4ac0a",
+    digest: "c7cfa8bb1a8ae7a6ecc82ebdd964f208bbeb088693a4fd3726a84c440ca0aee6",
   }),
 });
 const predecessor = clarityStagingPredecessor;
@@ -181,6 +181,14 @@ export function readClarityTrafficCheckpoint(value) {
     return [kind, count];
   }));
   const checkpoint = { mode: "live", lanes: { tag, sdk, collection }, refusals };
+  if (value.preProviderStep !== undefined) {
+    const preProviderSteps = ["browser-setup", "navigation", "origin", "consent-controls",
+      "fresh-denial", "persisted-denial", "grant-interaction", "awaiting-tag"];
+    if (!preProviderSteps.includes(value.preProviderStep) || [tag, sdk, collection].some(status => status !== "not-attempted")) {
+      throw stagingError("CHECKPOINT_INVALID");
+    }
+    checkpoint.preProviderStep = value.preProviderStep;
+  }
   if (value.scriptFailure !== undefined) {
     const { lane, stage, tagDestinations } = value.scriptFailure ?? {};
     if (!["tag", "sdk"].includes(lane) || !["headers", "body", "destinations", "consent", "delivery"].includes(stage) ||
