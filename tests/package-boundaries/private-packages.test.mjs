@@ -583,6 +583,7 @@ process.exitCode = await runCli(process.argv.slice(2), {
       "common/dependency-security/patches/glob-unbundled-entries.patch",
       "common/dependency-security/pnpm-workspace.yaml",
       "common/dependency-security/retained-cross-spawn-7.1.0/pnpm-workspace.yaml",
+      "common/dependency-security/retained-semver-6.3.1-7.8.5/pnpm-workspace.yaml",
       "common/dependency-security/retained-transitives/pnpm-workspace.yaml",
       "common/docs/environments.md",
       "common/literal-lint-roots/patches/next-eslint-plugin-next.patch",

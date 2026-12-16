@@ -5,7 +5,7 @@ import type { ValidationResult } from "../contracts/result.js";
 import { installedStateSchema, type InstalledState } from "../contracts/state.js";
 import type { ApplicationEnvironmentRenderingContext } from "../generation/render-skeleton.js";
 import { declaresCurrentNext, globModuleEntriesPatch, hasCompetingStandardsDeclaration, hasCurrentNextFingerprint, installedRecipeLockfileVersion, parsePackageManifest, recordedBuilderFileFingerprint } from "../generation/recipe-lockfiles.js";
-import { previousDependencyPolicy, retainedDependencyPolicy, type RetainedDependencyPolicy } from "../generation/recipe-lockfile-versions.js";
+import { currentLegacyDependencyPolicy, previousDependencyPolicy, retainedDependencyPolicy, retainedReleasedDependencyPolicy, type RetainedDependencyPolicy } from "../generation/recipe-lockfile-versions.js";
 import { analyticsConsentTemplates, healthDeliveryTemplates, observabilityTransportTemplates, resendTransportTemplates, retainedSectionTemplates, type AnalyticsConsentView } from "../generation/template-catalog.js";
 import { createApplicationEnvironmentProfileRecipes } from "../profiles/profile-recipes.js";
 import { createCachingRepositoryReader } from "../repository/cache-reader.js";
@@ -477,7 +477,9 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
       "retainPersistenceTarget" in value && value.retainPersistenceTarget === true ? true : undefined;
     const installedPolicy = typeof value === "object" && value !== null && "retainDependencyPolicy" in value
       ? value.retainDependencyPolicy : undefined;
-    const retainDependencyPolicy = installedPolicy === true || installedPolicy === previousDependencyPolicy ? installedPolicy : undefined;
+    const retainDependencyPolicy = installedPolicy === true || installedPolicy === previousDependencyPolicy ||
+      installedPolicy === retainedReleasedDependencyPolicy || installedPolicy === currentLegacyDependencyPolicy
+      ? installedPolicy : undefined;
     const retainHealthDelivery = typeof value === "object" && value !== null &&
       "retainHealthDelivery" in value && value.retainHealthDelivery === true;
     const retainObservabilityTransport = typeof value === "object" && value !== null &&
@@ -491,7 +493,13 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
       [false, true].some((retainFoundation) =>
         [false, true].some((jobs) => supportedDeploymentViews(jobs).some(retainDeployment => {
           const standardsView = standardsViewForVersion(persistence, standardsVersion);
-          if (standardsView === undefined || (standardsView === "released" && (retainDeployment !== false || retainDependencyPolicy !== undefined))) return false;
+          if (standardsView === undefined) return false;
+          if (standardsView === "released") {
+            if (retainDeployment !== false ||
+                (retainDependencyPolicy !== undefined && retainDependencyPolicy !== retainedReleasedDependencyPolicy)) return false;
+          } else if (retainDependencyPolicy === retainedReleasedDependencyPolicy) {
+            return false;
+          }
           const context = withStandardsView(createApplicationEnvironmentRenderingContext(
             persistence, retainFoundation, jobs, retainAnalyticsConsent, retainDeployment,
             retainSections, retainPublicContentRouting, retainPersistenceTarget,
