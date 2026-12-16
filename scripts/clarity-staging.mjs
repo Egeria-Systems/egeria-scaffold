@@ -15,21 +15,21 @@ import {
 const repository = "Egeria-Systems/egeria-scaffold";
 const workerName = "integration-test-deploy";
 export const clarityStagingPredecessor = Object.freeze({
-  id: 49624541026,
+  id: 49839793013,
   workflow: "clarity-certification.yml",
   workflowId: 445402330,
-  jobId: 152847830948,
-  revision: "696cf8bb72ee6d8fc02a161c8d6cef4b681f2811",
+  jobId: 153591583381,
+  revision: "53c0dc55843ace8e8176ccb30cf63b50fc196c96",
   conclusion: "failure",
   parkedArtifact: Object.freeze({
-    id: 16923495778,
+    id: 17024149201,
     name: "clarity-staging-parked-worker-identity",
-    digest: "5bc5a2246196dc354e685e838355c6dbf2b2d0259f3b3aa9c18a39c02a1c2a67",
+    digest: "378a87dba35e03fd732ccb6255447cfbe7564a8937583e7040875fee37a36a7e",
   }),
   closureArtifact: Object.freeze({
-    id: 16924155151,
+    id: 17024671102,
     name: "clarity-staging-closure",
-    digest: "e5f199e748eea15580afcbc3a783b4a370d1d116140ba37572b003d41168660a",
+    digest: "8fbe716f2719427daea6e152b10e644e46f5e69e4b92688aaab04fd0fe25ec18",
   }),
 });
 const predecessor = clarityStagingPredecessor;
@@ -183,13 +183,26 @@ export function readClarityTrafficCheckpoint(value) {
   const checkpoint = { mode: "live", lanes: { tag, sdk, collection }, refusals };
   const denialReloadSteps = ["persisted-denial-observation", "persisted-denial-controls", "persisted-denial-assertions"];
   if (value.preProviderStep !== undefined) {
-    const preProviderSteps = ["browser-setup", "navigation", "origin", "consent-controls", "fresh-denial",
+    const preProviderSteps = ["browser-setup", "navigation", "origin", "document-status", "consent-controls", "fresh-denial",
       "persisted-denial", "persisted-denial-click", "persisted-denial-reload", ...denialReloadSteps,
       "grant-interaction", "awaiting-tag"];
     if (!preProviderSteps.includes(value.preProviderStep) || [tag, sdk, collection].some(status => status !== "not-attempted")) {
       throw stagingError("CHECKPOINT_INVALID");
     }
     checkpoint.preProviderStep = value.preProviderStep;
+  }
+  if (value.initialDocument !== undefined) {
+    const { status, matchesSiteOrigin, declineControl } = value.initialDocument ?? {};
+    const step = checkpoint.preProviderStep;
+    if (!["origin", "document-status", "consent-controls"].includes(step) || typeof matchesSiteOrigin !== "boolean" ||
+        (status !== null && (!Number.isInteger(status) || status < 200 || status > 599)) ||
+        (step !== "origin" && !matchesSiteOrigin)) throw stagingError("CHECKPOINT_INVALID");
+    if (step === "consent-controls") {
+      if (status === null || status >= 300 || !["not-checked", "absent", "hidden", "visible"].includes(declineControl)) {
+        throw stagingError("CHECKPOINT_INVALID");
+      }
+    } else if (declineControl !== "not-checked") throw stagingError("CHECKPOINT_INVALID");
+    checkpoint.initialDocument = { status, matchesSiteOrigin, declineControl };
   }
   if (value.persistedDenialReload !== undefined) {
     const { status, matchesSiteOrigin, preference } = value.persistedDenialReload ?? {};
