@@ -991,6 +991,8 @@ overrides:
   "vite@8.2.4>rolldown": "1.2.5"
   "vite@8.2.4>postcss": "8.5.26"
   "@next/eslint-plugin-next@${pluginVersion}>fast-glob": "-"
+  "semver@>=6.0.0 <6.3.2": "6.3.2"
+  "semver@>=7.0.0 <7.8.6": "7.8.6"
   "eslint@9.39.5>cross-spawn": "7.1.1"
   "@node-minify/core@9.0.2>glob": "14.0.6"
   "@opennextjs/cloudflare@1.20.12>glob": "14.0.6"
@@ -1035,6 +1037,8 @@ overrides:
   vite@8.2.4>rolldown: 1.2.5
   vite@8.2.4>postcss: 8.5.26
   '@next/eslint-plugin-next@${pluginVersion}>fast-glob': '-'
+  semver@>=6.0.0 <6.3.2: 6.3.2
+  semver@>=7.0.0 <7.8.6: 7.8.6
   eslint@9.39.5>cross-spawn: 7.1.1
   '@node-minify/core@9.0.2>glob': 14.0.6
   '@opennextjs/cloudflare@1.20.12>glob': 14.0.6
@@ -1549,14 +1553,14 @@ async function inspectFixture(root, contract, fixed = false) {
     fail("FIXTURE_EFFECT_BOUNDARY_INVALID");
   }
   const expectedLockFingerprint = persistence
-    ? "ec5a5e267e6140836f02b040f04612a2d329cd241ddd4ad33a8c8ee756f37705"
+    ? "af328de29e3ee80f55bec749c619434e00fce0a62ac8a62bf7b9eaa2ae157885"
     : contract.profile === "portfolio"
       ? contract.expectedAppFoundationVersion === undefined
-        ? "9235f874c5e24e016e8a5892b404c52f8284644034b60a2bc404e89e646fa50f"
-        : "f883b0e19a249325af7c68632778669917bdb5590a03fe7976bd1667bfb2799e"
+        ? "785a82d3dd5499c03ba23d95a84fef3bb18d14fc6aba68addf530295603cb01e"
+        : "167f6fe67d9d1184fcc8714e1a87ddaa0f40a65e1a6f3998bf5358960b456a7b"
       : contract.expectedAppFoundationVersion === undefined
-        ? "c4963934406dafcc0524b61e7af415b3f21ffddf4884a21df72006b8a5e4f053"
-        : "158665a26fa72aeddbabf694f7bd7ab3d996f1af088383850e13ba178485ebb1";
+        ? "ed8510f8368089e710a4bd4c8c016470994e6fce2879ca9ea6957ce36891b344"
+        : "a8f95dc8eb709f4999557d7798d4d29904ccce2e40ee8b4e485eef49a00f22bc";
   if (fingerprint(lockfile) !== expectedLockFingerprint) {
     fail("FIXTURE_LOCKFILE_INVALID");
   }
@@ -1586,19 +1590,19 @@ function contractForIdentifier(identifier) {
 }
 
 const currentFixtureDigests = Object.freeze({
-  "portfolio": "10a5ea9b1753080fa9a079985e0d4697c9c73ef1318cfb5d0ea09cd79c381700",
-  "portfolio-calendly": "b41b6c5e1b186c053b77d38cbed840432a890bb9ed5214c685d68b48dcc62ea0",
-  "site": "e4c66294eb2313a48eb0655b94def50fdbce922a43ea150d4c5072135ebb3f04",
-  "site-multilingual": "4b92472fb82a332366ebbb18b97ec29e150ecf300dedc007cc3907ad7fac60cc",
-  "site-public-integrations": "101a8217b831bb1e70ecf656f5295a06370058edc736e9e49bcb0b5e003fac83",
-  "app": "358b3ebd45dcf277bde7a4c359112c06794b4aac31a7951d56c4099a4c4f24b0",
-  "app-all-optional-integrations": "d83a56f0a4b24960cc004b14d392aac097f922705332a3c6955de6a8e27da186",
-  "app-persistence": "04c2eddb1d586b022a32ddfb39db7eaebd9365987b70c895256b009c8fbe3e60",
-  "portfolio-email": "71adc295002abb1637d99653f40af0cae802ad1ce8e2770a926bc4f016c998ec",
-  "app-persistence-email": "24dcfff470de84c9875a91896547eeff5a0715f92f25e44d815454df298d9dd1",
-  "site-contact-form": "06e97a414923e8f9d256aaf63ebc9988903aad5a1f460f3b4d395e5c32584e98",
-  "app-jobs": "b5f18503d5debe04efb05882361f59f665eab78fdef5a0a71ef338d375f94888",
-  "app-persistence-jobs-email": "dd987d3aca9b4d05d3ecf80259c8eaca7f7e865a3c97c2eb4d50c1a501edcc37",
+  "portfolio": "71328e2fd39e2b7f78cbfe7e6656baba307c8b39987f934541cbdf8b6a4a8b01",
+  "portfolio-calendly": "38c3bf8b063d55adb298bbd25b9cd1d90218a918dd436f36f093f60be9ce1517",
+  "site": "e78551802e8210975167f0f78efc33925ea6ef69c13e711d9d777d5e5fc59532",
+  "site-multilingual": "15b092ff12991e47ddda385148250655c3302bcfea54321023ca848473358494",
+  "site-public-integrations": "825c00db1f5875f1c8b580d612a0d9130a3109cee4bf532b344079e85e553eb0",
+  "app": "f70cdd658ccabe3a030619ce8f1a971d63c1fba7399aa6537f67899fa5c25205",
+  "app-all-optional-integrations": "3f12423ea8051397b6b1bddbe7f42ac8acdc6ccf3c8cd8747f5f3f6b21431abc",
+  "app-persistence": "4e8a176a738094397fcd7cc2a67c4ef84cb3521c5c40323d8c0c7c0ca3e2911c",
+  "portfolio-email": "c4b883496c4a72cc78857e211c0233c7bab81de15173efb3be964191a0b1941b",
+  "app-persistence-email": "e47454cee8523c93dd0ff1a526cfbdd92129aa507156442804a98242772df743",
+  "site-contact-form": "7d710722f074662ea2205a9769df98858d6036406263fd3559e01e3a928f92c8",
+  "app-jobs": "2d0e8e5c52a7b3cf343cf4ebfaf5805d1749bd31802c24a74e278aacb9cd3e08",
+  "app-persistence-jobs-email": "2eb8691fa8044505a003098c82e5f681f063f12379153900daa4b588a9203554",
 });
 
 function providerBoundaryProjectContract(identifier) {

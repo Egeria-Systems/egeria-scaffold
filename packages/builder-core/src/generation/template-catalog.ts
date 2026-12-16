@@ -3,7 +3,7 @@ import { backgroundJobFiles } from "../catalog/capability-catalog.js";
 import type { ContractIssue, ValidationResult } from "../contracts/result.js";
 import type { ProfileIdentifier } from "../contracts/profile.js";
 import { globModuleEntriesPatch } from "./recipe-lockfiles.js";
-import { previousDependencyPolicy, type RetainedDependencyPolicy } from "./recipe-lockfile-versions.js";
+import { currentLegacyDependencyPolicy, previousDependencyPolicy, retainedReleasedDependencyPolicy, type RetainedDependencyPolicy } from "./recipe-lockfile-versions.js";
 import { deriveTemplateDestination } from "./render-template.js";
 
 export type TemplateCatalogEntry = Readonly<{
@@ -528,11 +528,16 @@ export function createTemplateCatalog(
   const app = profile === "app";
   const productionSite = app || profile === "site";
   const releasedStandardsSource = "common/application-environments/released-standards/";
-  const workspaceSource = retainDependencyPolicy === true
-    ? "common/dependency-security/retained-transitives/pnpm-workspace.yaml"
+  const usesCurrentWorkspace = retainDependencyPolicy === currentLegacyDependencyPolicy ||
+    (releasedStandards && retainDependencyPolicy === undefined);
+  const workspaceDirectory = retainDependencyPolicy === true
+    ? "retained-transitives/"
     : retainDependencyPolicy === previousDependencyPolicy
-      ? "common/dependency-security/retained-cross-spawn-7.1.0/pnpm-workspace.yaml"
-      : "common/dependency-security/pnpm-workspace.yaml";
+      ? "retained-cross-spawn-7.1.0/"
+      : usesCurrentWorkspace
+        ? ""
+        : `retained-${retainedReleasedDependencyPolicy}/`;
+  const workspaceSource = `common/dependency-security/${workspaceDirectory}pnpm-workspace.yaml`;
   const sources = [
     ...(releasedStandards && (app || includeFoundation) ? [{
       source: releasedStandardsSource + "apps/web/scripts/check-application-boundaries.mjs",

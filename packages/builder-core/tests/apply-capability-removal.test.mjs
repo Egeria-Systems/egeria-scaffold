@@ -2409,7 +2409,7 @@ async function environmentContactEntries(profile = "portfolio", options = {}) {
       verifier: {
         async prepareLockfile(root) {
           const version = profile === "portfolio" ? "portfolio-0.12.0" : profile === "site" ? "site-0.13.0" : "app-0.3.0";
-          await writeFile(join(root, "pnpm-lock.yaml"), await readFile(resolve(packageRoot, `lockfiles/web-recipe-${version}-next-16.4.5/${options.retainDeployment ? "pnpm-lock.yaml" : "pnpm-lock.standards-0.3.0.yaml"}`)));
+          await writeFile(join(root, "pnpm-lock.yaml"), await readFile(resolve(packageRoot, `lockfiles/web-recipe-${version}-next-16.4.5/${options.retainDeployment ? "pnpm-lock.standards-0.1.0-semver-6.3.2-7.8.6.yaml" : "pnpm-lock.standards-0.3.0.yaml"}`)));
           return { ok: true, value: undefined };
         },
         async verifyInIsolatedCopy() { return { ok: true, value: { checks } }; },

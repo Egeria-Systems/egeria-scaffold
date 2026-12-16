@@ -522,7 +522,7 @@ The [enforcement map](enforcement-map.md#application-environment-enforcement) di
 
 ### Current environment generation
 
-Fresh schema-2 generation selects the patched dependency policy. Reconstruction, capability changes and incoming app transitions preserve the policy identified by the installed workspace and lock controls. [ADR-0015](../adr/0015-vitest-five-generation.md#generated-glob-and-cross-spawn-security-successor)
+Fresh schema-2 generation selects the semver security successor. Reconstruction, capability changes and incoming app transitions preserve the policy identified by the installed workspace and lock controls. [ADR-0015](../adr/0015-vitest-five-generation.md#semver-security-renewal)
 
 The [bounded jobs repair](../roadmaps/program-roadmap.md#one-time-2026-11-15-background-job-repair-predecessor-exception) introduced four draft fixture roots using Next.js `16.4.1`. Ordinary compiled-CLI generation verified those outputs, including Worker integration and the selected persistence binding checks. The exact draft fixture bytes are preserved in [the archived Git tree](https://github.com/Egeria-Systems/egeria-scaffold/tree/d6a402003519889c92e5c1b84e7282ff4b48e269/fixtures/generated). The corresponding `16.4.5` successors provide current verification. Changed jobs surfaces renew their canonical subject as pending, and email's causal evidence remains pending even if its descriptor digest is unchanged. Earlier roots and receipts retain their original identities and acceptance limits. Complete jobs acceptance requires integrated verification, independent reviews and verified-final-diff approval.
 
