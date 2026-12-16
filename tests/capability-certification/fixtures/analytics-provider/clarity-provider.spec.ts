@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { gzipSync } from "node:zlib";
-import type { BrowserContext, Page, Request, Route } from "@playwright/test";
+import type { BrowserContext, Locator, Page, Request, Route } from "@playwright/test";
 import { parseAnalyticsConsentRecord } from "../../src/integrations/analytics/analytics-consent-state";
 import { analyticsConsentStorageKey as storageKey } from "../../src/integrations/analytics/analytics-runtime";
 import { expect, test, type OpenApplicationPage } from "./application-test";
@@ -41,11 +41,13 @@ type ControlledJourney = {
   invalidCollectionPreference?: "future-dated" | "expired-during-observation";
   failSdk?: boolean;
 };
-type PreProviderStep = "browser-setup" | "navigation" | "origin" | "consent-controls" |
+type PreProviderStep = "browser-setup" | "navigation" | "origin" | "document-status" | "consent-controls" |
   "fresh-denial" | "persisted-denial-click" | "persisted-denial-reload" | "persisted-denial-observation" |
   "persisted-denial-controls" | "persisted-denial-assertions" | "grant-interaction" | "awaiting-tag";
 type Phase = "fresh" | "denied" | "granted" | "withdrawing" | "withdrawn";
 type Preference = "absent" | "denied" | "granted" | "invalid";
+type DeclineControl = "not-checked" | "absent" | "hidden" | "visible";
+type InitialDocument = { status: number | null; matchesSiteOrigin: boolean; declineControl: DeclineControl };
 type PersistedDenialReload = { status: number | null; matchesSiteOrigin: boolean; preference: Preference | null };
 type ProviderDisposition = "not-attempted" | "unconfirmed" | number;
 type ApplicationRefusal = "applicationMethod" | "applicationDiagnostic";
@@ -71,6 +73,13 @@ function requireInputs(baseURL?: string): { origin: URL; site: string; project: 
 
 function action(page: Page, name: "decline" | "manage" | "save") {
   return page.locator(`[data-analytics-consent-action="${name}"]`);
+}
+
+async function observeDeclineControl(control: Locator): Promise<DeclineControl> {
+  const count = await control.count();
+  if (count === 0) return "absent";
+  if (count > 1) return "not-checked";
+  return await control.isVisible() ? "visible" : "hidden";
 }
 
 function resolvePreference(source: string | null, now: number, site: string, project: string) {
@@ -616,13 +625,14 @@ async function verifyClarityJourney({ page, context, baseURL, openApplicationPag
   let refusedGrant = 0;
   let scriptFailure: ScriptFailure | undefined;
   let preProviderStep: PreProviderStep | undefined = "browser-setup";
+  let initialDocument: InitialDocument | undefined;
   let persistedDenialReload: PersistedDenialReload | undefined;
 
   function checkpoint() {
     if (mode !== "live") return;
     const path = output + ".checkpoint";
     const pending = path + ".pending";
-    writeFileSync(pending, JSON.stringify({ mode, lanes, refusals, scriptFailure, preProviderStep, persistedDenialReload }) + "\n",
+    writeFileSync(pending, JSON.stringify({ mode, lanes, refusals, scriptFailure, preProviderStep, initialDocument, persistedDenialReload }) + "\n",
       { flag: "wx", mode: 0o600 });
     renameSync(pending, path);
   }
@@ -741,12 +751,30 @@ async function verifyClarityJourney({ page, context, baseURL, openApplicationPag
   });
 
   startPreProviderStep("navigation");
-  if (mode === "controlled") await page.goto(new URL("/en-CA", origin).href);
-  else await openApplicationPage(page, "/en-CA");
+  const initialResponse = mode === "controlled"
+    ? await page.goto(new URL("/en-CA", origin).href)
+    : await openApplicationPage(page, "/en-CA");
   startPreProviderStep("origin");
-  expect(await page.evaluate(() => window.location.origin)).toBe(site);
+  const matchesSiteOrigin = await page.evaluate(() => window.location.origin) === site;
+  if (mode === "live") {
+    initialDocument = { status: initialResponse?.status() ?? null, matchesSiteOrigin, declineControl: "not-checked" };
+    checkpoint();
+  }
+  expect(matchesSiteOrigin).toBe(true);
+  startPreProviderStep("document-status");
+  if (!initialResponse?.ok()) throw new Error("CLARITY_INITIAL_DOCUMENT_UNSUCCESSFUL");
   startPreProviderStep("consent-controls");
-  await expect(action(page, "decline")).toBeVisible();
+  const declineButton = action(page, "decline");
+  try {
+    await expect(declineButton).toBeVisible();
+  } catch (error) {
+    if (initialDocument !== undefined) {
+      initialDocument.declineControl = await observeDeclineControl(declineButton).catch(() => "not-checked" as const);
+      checkpoint();
+    }
+    throw error;
+  }
+  initialDocument = undefined;
   async function verifyDenial(expected: "absent" | "denied", period: Exclude<Phase, "granted" | "withdrawing">) {
     await page.waitForLoadState("networkidle");
     const currentPreference = await preference(page, site, project);
@@ -899,6 +927,51 @@ if (process.env.CLARITY_STAGING_MODE === "controlled") {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  const initialDocumentFailures = [
+    {
+      name: "an HTTP denial before consent controls", status: 403,
+      body: "<p>Unavailable</p>", declineControl: "not-checked",
+      preProviderStep: "document-status", failure: /CLARITY_INITIAL_DOCUMENT_UNSUCCESSFUL/u,
+    },
+    {
+      name: "a successful document without a decline control", status: 200,
+      body: "<p>Content</p>", declineControl: "absent",
+      preProviderStep: "consent-controls", failure: /data-analytics-consent-action="decline"/u,
+    },
+    {
+      name: "a successful document with a hidden decline control", status: 200,
+      body: '<button hidden data-analytics-consent-action="decline">Decline</button>', declineControl: "hidden",
+      preProviderStep: "consent-controls", failure: /data-analytics-consent-action="decline"/u,
+    },
+  ] as const;
+
+  for (const { name, status, body, declineControl, preProviderStep, failure } of initialDocumentFailures) {
+    test(`records ${name} without a provider request`, async ({ page, context, baseURL }) => {
+      const directory = await mkdtemp(join(tmpdir(), "clarity-initial-document-"));
+      const output = join(directory, "browser-result.json");
+      const inputs = requireInputs(baseURL);
+      const applicationURL = new URL("/en-CA", inputs.origin).href;
+      try {
+        await page.route(applicationURL, route => route.fulfill({
+          status, contentType: "text/html", body: '<!doctype html><link rel="icon" href="data:,">' + body,
+        }));
+        await expect(verifyClarityJourney({
+          page, context, baseURL,
+          openApplicationPage: (browserPage, path) => browserPage.goto(new URL(path, inputs.origin).href),
+        }, {}, { ...inputs, mode: "live", output })).rejects.toThrow(failure);
+        expect(JSON.parse(await readFile(output + ".checkpoint", "utf8"))).toEqual({
+          mode: "live",
+          lanes: { tag: "not-attempted", sdk: "not-attempted", collection: "not-attempted" },
+          refusals: { applicationMethod: 0, applicationDiagnostic: 0, unsupportedRoute: 0, consentOrWindow: 0, budget: 0, providerTransport: 0 },
+          preProviderStep,
+          initialDocument: { status, matchesSiteOrigin: true, declineControl },
+        });
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    });
+  }
 
   test("records the denied reload response and saved preference when the manage control is absent", async ({ page, context, baseURL }) => {
     const directory = await mkdtemp(join(tmpdir(), "clarity-denial-reload-"));

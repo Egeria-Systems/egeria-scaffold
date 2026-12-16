@@ -14,14 +14,14 @@ import {
 
 const repository = "Egeria-Systems/egeria-scaffold";
 const predecessor = {
-  id: 49624541026,
+  id: 49839793013,
   path: ".github/workflows/clarity-certification.yml",
   event: "workflow_dispatch",
   head_branch: "main",
   run_attempt: 1,
   status: "completed",
   workflow_id: 445402330, conclusion: "failure",
-  head_sha: "696cf8bb72ee6d8fc02a161c8d6cef4b681f2811",
+  head_sha: "53c0dc55843ace8e8176ccb30cf63b50fc196c96",
   repository: { full_name: repository },
   head_repository: { full_name: repository },
 };
@@ -61,7 +61,7 @@ function evidenceFixture({ run = predecessor, closed = closure, ancestor = true,
   return {
     downloads,
     async readRun(id) {
-      assert.equal(id, "49624541026");
+      assert.equal(id, "49839793013");
       return run;
     },
     async requireAncestor(head) {
@@ -71,7 +71,7 @@ function evidenceFixture({ run = predecessor, closed = closure, ancestor = true,
     async readAttemptJobs(runId, attempt) {
       assert.equal(runId, predecessor.id);
       assert.equal(attempt, 1);
-      return changeJobs({ total_count: 1, jobs: [{ id: 152847830948, name: "verify-and-deploy",
+      return changeJobs({ total_count: 1, jobs: [{ id: 153591583381, name: "verify-and-deploy",
         run_id: predecessor.id, run_attempt: 1, head_sha: predecessor.head_sha,
         status: "completed", conclusion: "failure", steps: protectedSteps,
       }] });
@@ -88,16 +88,16 @@ test("admits the verified closed Clarity deployment using both mandatory archive
   const evidence = evidenceFixture();
   assert.deepEqual(await readClarityStagingPredecessor({ origin, revision }, evidence), parked);
   assert.deepEqual(evidence.downloads, [
-    ["clarity-staging-parked-worker-identity", "worker-identity.json", false, 16923495778,
-      "5bc5a2246196dc354e685e838355c6dbf2b2d0259f3b3aa9c18a39c02a1c2a67"],
-    ["clarity-staging-closure", "closure-receipt.json", false, 16924155151,
-      "e5f199e748eea15580afcbc3a783b4a370d1d116140ba37572b003d41168660a"],
+    ["clarity-staging-parked-worker-identity", "worker-identity.json", false, 17024149201,
+      "378a87dba35e03fd732ccb6255447cfbe7564a8937583e7040875fee37a36a7e"],
+    ["clarity-staging-closure", "closure-receipt.json", false, 17024671102,
+      "8fbe716f2719427daea6e152b10e644e46f5e69e4b92688aaab04fd0fe25ec18"],
   ]);
 });
 
 test("rejects another run, revision, workflow or attempt before obtaining an archive", async () => {
   const conflictingRuns = [
-    { id: 49571522234, head_sha: "e9b5f4c812c4042a54c15f43d1c509df98dd6d71" },
+    { id: 49624541026, head_sha: "696cf8bb72ee6d8fc02a161c8d6cef4b681f2811" },
     { head_sha: revision },
     { path: ".github/workflows/booking-calendly-certification.yml" },
     { run_attempt: 2 },
@@ -316,17 +316,30 @@ test("the checkpoint command emits closed-schema failure evidence without exposi
     refusals: { ...checkpoint.refusals, providerTransport: 0 },
   };
   const preProviderSteps = [
-    "browser-setup", "navigation", "origin", "consent-controls",
+    "browser-setup", "navigation", "origin", "document-status", "consent-controls",
     "fresh-denial", "persisted-denial", "persisted-denial-click", "persisted-denial-reload",
     "persisted-denial-observation", "persisted-denial-controls", "persisted-denial-assertions",
     "grant-interaction", "awaiting-tag",
   ];
   const persistedDenialReload = { status: 403, matchesSiteOrigin: true, preference: "absent" };
   const reloaded = { ...beforeTag, preProviderStep: "persisted-denial-controls", persistedDenialReload };
+  const initialControls = {
+    ...beforeTag, preProviderStep: "consent-controls",
+    initialDocument: { status: 200, matchesSiteOrigin: true, declineControl: "absent" },
+  };
+  const initialStatus = {
+    ...beforeTag, preProviderStep: "document-status",
+    initialDocument: { status: 403, matchesSiteOrigin: true, declineControl: "not-checked" },
+  };
   const admitted = [
     checkpoint, tagUpgrade, { ...checkpoint, lanes: { tag: 200, sdk: 200, collection: 101 } },
     failedTagResponse, reportedTagFailure, beforeTag,
     ...preProviderSteps.map(preProviderStep => ({ ...beforeTag, preProviderStep })),
+    initialControls, initialStatus,
+    { ...initialControls, initialDocument: { ...initialControls.initialDocument, declineControl: "hidden" } },
+    { ...initialStatus, initialDocument: { ...initialStatus.initialDocument, status: null } },
+    { ...initialStatus, preProviderStep: "origin",
+      initialDocument: { ...initialStatus.initialDocument, matchesSiteOrigin: false } },
     reloaded,
     { ...reloaded, preProviderStep: "persisted-denial-observation",
       persistedDenialReload: { status: null, matchesSiteOrigin: true, preference: null } },
@@ -340,6 +353,17 @@ test("the checkpoint command emits closed-schema failure evidence without exposi
     { ...beforeTag, preProviderStep: null },
     { ...beforeTag, preProviderStep: "awaiting-tag", lanes: { ...beforeTag.lanes, tag: "unconfirmed" } },
     { ...reportedTagFailure, preProviderStep: "awaiting-tag" },
+    { ...initialControls, preProviderStep: "fresh-denial" },
+    { ...initialControls, lanes: { ...initialControls.lanes, tag: "unconfirmed" } },
+    { ...initialControls, persistedDenialReload },
+    { ...initialControls, initialDocument: null },
+    { ...initialControls, initialDocument: { ...initialControls.initialDocument, url: "https://private.example.invalid/" } },
+    { ...initialControls, initialDocument: { ...initialControls.initialDocument, matchesSiteOrigin: false } },
+    { ...initialControls, initialDocument: { ...initialControls.initialDocument, status: 403 } },
+    { ...initialControls, initialDocument: { ...initialControls.initialDocument, declineControl: "private" } },
+    { ...initialStatus, initialDocument: { ...initialStatus.initialDocument, status: 600 } },
+    { ...initialStatus, initialDocument: { ...initialStatus.initialDocument, matchesSiteOrigin: false } },
+    { ...initialStatus, initialDocument: { ...initialStatus.initialDocument, declineControl: "hidden" } },
     { ...reloaded, preProviderStep: "persisted-denial-click" },
     { ...reloaded, preProviderStep: "grant-interaction" },
     { ...reloaded, lanes: { ...reloaded.lanes, tag: "unconfirmed" } },
