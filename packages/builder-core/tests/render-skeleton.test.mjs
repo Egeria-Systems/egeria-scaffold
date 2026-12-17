@@ -2544,9 +2544,9 @@ test("generated workspaces constrain vulnerable transitive dependency ranges", a
   assert.equal(workspace.resolutionMode, "time-based");
   assert.equal(workspace.overrides["vitest@4.1.10"], undefined);
   assert.equal(workspace.overrides["next@>=16.2.0 <16.4.5"], "16.4.5");
-  assert.equal(workspace.overrides["vite@>=8.2.0 <8.2.4"], "8.2.4");
+  assert.equal(workspace.overrides["vite@>=8.2.0 <8.2.6"], "8.2.6");
   assert.equal(workspace.overrides["sharp@>=0.35.0 <0.35.5"], "0.35.5");
-  assert.ok(workspace.minimumReleaseAgeExclude.includes("vite@8.2.4"));
+  assert.equal(workspace.minimumReleaseAgeExclude.includes("vite@8.2.4"), false);
 
 });
 
@@ -6756,7 +6756,19 @@ test("security dependency policy shares exact reviewed patches with environment 
     assert.equal(policy.overrides["minimatch@>=7.0.0 <11.0.8"], "11.0.8");
     assert.equal(policy.overrides["miniflare@5.20261006.0-alpha>ws"], "8.23.0");
     assert.equal(policy.overrides["terser@>=5.0.0 <5.51.3"], "5.51.3");
-    assert.deepEqual(policy, parseGeneratedYaml(candidate.files, "pnpm-workspace.yaml"));
+    const legacy = assertSuccess(await core.renderSkeleton({
+      ...request, packageVersions: { ...request.packageVersions, standards: "0.1.0" },
+    }));
+    assert.deepEqual(parseGeneratedYaml(legacy.files, "pnpm-workspace.yaml"), policy);
+    assert.equal(parseGeneratedJson(legacy.files, "apps/web/package.json").devDependencies["@egeria-systems/standards"], "0.1.0");
+    const retainedPolicy = parseGeneratedYaml(candidate.files, "pnpm-workspace.yaml");
+    assert.equal(retainedPolicy.overrides["vite@>=8.2.0 <8.2.4"], "8.2.4");
+    assert.ok(retainedPolicy.minimumReleaseAgeExclude.includes("vite@8.2.4"));
+    assert.equal(policy.overrides["vite@>=8.2.0 <8.2.6"], "8.2.6");
+    assert.equal(policy.overrides["vite@8.2.6>rolldown"], "1.2.18");
+    assert.equal(policy.overrides["vite@8.2.6>postcss"], "8.5.26");
+    assert.equal(policy.overrides["vite@>=8.2.0 <8.2.4"], undefined);
+    assert.ok(!policy.minimumReleaseAgeExclude.some(entry => entry.startsWith("vite@")));
     assert.equal(policy.minimumReleaseAge, 1440);
     assert.equal(policy.resolutionMode, "time-based");
     assert.equal(current.project.schemaVersion, "2.0.0");

@@ -13,7 +13,7 @@ import {
 } from "../catalog/capability-catalog.js";
 import { createGenerationRenderingContext, isApplicationEnvironmentRenderingContext, withStandardsView } from "../catalog/verified-package-versions.js";
 import { currentNextVersion, globModuleEntriesPatch } from "./recipe-lockfiles.js";
-import type { RetainedDependencyPolicy } from "./recipe-lockfile-versions.js";
+import { currentViteDependencyPolicy, type RetainedDependencyPolicy } from "./recipe-lockfile-versions.js";
 import { applicationBoundaryLauncher, backgroundJobDeliveryVersions, standardsTypecheck, standardsVersions, standardsViewForVersion, type ManagedSurfaceDescriptor, type StandardsView } from "../contracts/capability.js";
 import {
   type ProjectConfiguration,
@@ -232,6 +232,7 @@ function enrichApplicationManifest(
   foundation: boolean,
   includeGlobPatch: boolean,
   standardsView: StandardsView,
+  dependencyPolicy: RetainedDependencyPolicy | undefined,
 ): ValidationResult<readonly GeneratedFile[]> {
   const manifestIndex = files.findIndex(
     ({ path }) => path === "apps/web/package.json",
@@ -329,10 +330,14 @@ function enrichApplicationManifest(
         workspaceSource += `\npatchedDependencies:\n  "${plugin}": "patches/next-eslint-plugin-next.patch"\n`;
         if (includeGlobPatch) workspaceSource += `  "glob@14.0.6": "${globModuleEntriesPatch.path}"\n`;
       }
-      {
+      const patchedVite = dependencyPolicy === currentViteDependencyPolicy;
+      const viteVersion = patchedVite ? "8.2.6" : "8.2.4";
+      const rolldownVersion = patchedVite ? "1.2.18" : "1.2.5";
+      if (!patchedVite) {
         workspaceSource = workspaceSource.replace("minimumReleaseAgeExclude:\n", 'minimumReleaseAgeExclude:\n  - "vite@8.2.4"\n');
-        workspaceSource = workspaceSource.replace("overrides:\n", 'overrides:\n  "vite@>=8.2.0 <8.2.4": "8.2.4"\n  "vite@8.2.4>rolldown": "1.2.5"\n  "vite@8.2.4>postcss": "8.5.26"\n');
       }
+      workspaceSource = workspaceSource.replace("overrides:\n",
+        `overrides:\n  "vite@>=8.2.0 <${viteVersion}": "${viteVersion}"\n  "vite@${viteVersion}>rolldown": "${rolldownVersion}"\n  "vite@${viteVersion}>postcss": "8.5.26"\n`);
       return { path: file.path, content: encoder.encode(workspaceSource) };
     }
     return file;
@@ -693,6 +698,7 @@ export async function renderSkeleton(
     if (request.packageVersions.standards === standardsVersions.legacy.packageVersion) {
       context = withStandardsView(context, "legacy");
     }
+    context = { ...context, retainDependencyPolicy: currentViteDependencyPolicy };
   }
   if (!isApplicationEnvironmentRenderingContext(context)) return generatedIssue("APPLICATION_ENVIRONMENT_CONTEXT_INVALID", ["context"], "unsupported-context");
   if (Object.hasOwn(request, "contactFormWeb3Forms") && request.contactFormWeb3Forms !== true) {
@@ -787,6 +793,7 @@ export async function renderSkeleton(
     foundation,
     includeGlobPatch,
     standardsView,
+    renderingContext.retainDependencyPolicy,
   );
   if (!manifestResult.ok) {
     return manifestResult;

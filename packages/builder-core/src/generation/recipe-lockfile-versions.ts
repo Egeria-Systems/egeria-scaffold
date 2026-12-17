@@ -11,21 +11,29 @@ const earliestDependencyPolicy = "glob-14.0.3-cross-spawn-7.0.6";
 export const previousDependencyPolicy = "glob-14.0.6-cross-spawn-7.1.0";
 export const retainedReleasedDependencyPolicy = "semver-6.3.1-7.8.5";
 export const currentLegacyDependencyPolicy = "semver-6.3.2-7.8.6";
+export const currentViteDependencyPolicy = "vite-8.2.6";
 export type RetainedDependencyPolicy =
   | true
   | typeof previousDependencyPolicy
   | typeof retainedReleasedDependencyPolicy
-  | typeof currentLegacyDependencyPolicy;
+  | typeof currentLegacyDependencyPolicy
+  | typeof currentViteDependencyPolicy;
 type ArchivedDependencyPolicy = typeof earliestDependencyPolicy | typeof previousDependencyPolicy;
 type CurrentRecipeLockfileVersion = `${EnvironmentLockfileKey}-next-${typeof currentNextVersion}`;
 const releasedStandardsSuffix = `standards-${standardsVersions.released.packageVersion}` as const;
 const retainedReleasedStandardsSuffix = `${releasedStandardsSuffix}-${retainedReleasedDependencyPolicy}` as const;
-const currentLegacyStandardsSuffix = `standards-${standardsVersions.legacy.packageVersion}-${currentLegacyDependencyPolicy}` as const;
+const legacyStandardsSuffix = `standards-${standardsVersions.legacy.packageVersion}` as const;
+const currentLegacyStandardsSuffix = `${legacyStandardsSuffix}-${currentLegacyDependencyPolicy}` as const;
+const viteStandardsSuffixes = {
+  legacy: `${legacyStandardsSuffix}-${currentViteDependencyPolicy}`,
+  released: `${releasedStandardsSuffix}-${currentViteDependencyPolicy}`,
+} as const;
 type RecipeLockfileSuffix =
   | ArchivedDependencyPolicy
   | typeof releasedStandardsSuffix
   | typeof retainedReleasedStandardsSuffix
-  | typeof currentLegacyStandardsSuffix;
+  | typeof currentLegacyStandardsSuffix
+  | typeof viteStandardsSuffixes[StandardsView];
 export type RecipeLockfileVersion = CurrentRecipeLockfileVersion | `${CurrentRecipeLockfileVersion}-${RecipeLockfileSuffix}`;
 
 function archiveSuffix(policy?: RetainedDependencyPolicy): ArchivedDependencyPolicy | undefined {
@@ -36,7 +44,9 @@ function archiveSuffix(policy?: RetainedDependencyPolicy): ArchivedDependencyPol
 export function recipeLockfileVersion(key: EnvironmentLockfileKey, policy?: RetainedDependencyPolicy, standardsView: StandardsView = "legacy"): RecipeLockfileVersion {
   const base = `${key}-next-${currentNextVersion}` as const;
   let suffix: RecipeLockfileSuffix | undefined = archiveSuffix(policy);
-  if (standardsView === "released") {
+  if (policy === currentViteDependencyPolicy) {
+    suffix = viteStandardsSuffixes[standardsView];
+  } else if (standardsView === "released") {
     suffix = policy === retainedReleasedDependencyPolicy ? retainedReleasedStandardsSuffix : releasedStandardsSuffix;
   } else if (policy === currentLegacyDependencyPolicy) {
     suffix = currentLegacyStandardsSuffix;
@@ -49,6 +59,7 @@ export function retainedDependencyPolicy(version: RecipeLockfileVersion): Retain
   if (version.endsWith(`-${previousDependencyPolicy}`)) return previousDependencyPolicy;
   if (version.endsWith(`-${retainedReleasedStandardsSuffix}`)) return retainedReleasedDependencyPolicy;
   if (version.endsWith(`-${currentLegacyStandardsSuffix}`)) return currentLegacyDependencyPolicy;
+  if (version.endsWith(`-${currentViteDependencyPolicy}`)) return currentViteDependencyPolicy;
   return undefined;
 }
 
@@ -57,6 +68,8 @@ export const supportedRecipeLockfileVersions: readonly RecipeLockfileVersion[] =
     recipeLockfileVersion(key), recipeLockfileVersion(key, previousDependencyPolicy), recipeLockfileVersion(key, true),
     recipeLockfileVersion(key, undefined, "released"), recipeLockfileVersion(key, retainedReleasedDependencyPolicy, "released"),
     recipeLockfileVersion(key, currentLegacyDependencyPolicy),
+    recipeLockfileVersion(key, currentViteDependencyPolicy),
+    recipeLockfileVersion(key, currentViteDependencyPolicy, "released"),
   ]),
 );
 
@@ -65,7 +78,10 @@ export function createRecipeLockfileUrl(version: string): URL {
   if (supported === undefined) {
     throw new TypeError("recipe-lockfile-version-unsupported");
   }
-  const suffix = [releasedStandardsSuffix, retainedReleasedStandardsSuffix, currentLegacyStandardsSuffix]
+  const suffix = [
+    releasedStandardsSuffix, retainedReleasedStandardsSuffix, currentLegacyStandardsSuffix,
+    viteStandardsSuffixes.legacy, viteStandardsSuffixes.released,
+  ]
     .find(value => supported.endsWith(`-${value}`))
     ?? archiveSuffix(retainedDependencyPolicy(supported));
   const directory = suffix === undefined ? supported : supported.slice(0, -suffix.length - 1);

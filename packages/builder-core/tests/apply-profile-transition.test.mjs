@@ -19,12 +19,12 @@ import { promisify } from "node:util";
 import test from "node:test";
 import { assertInstalledConsent, consentWitnesses, readConsentView, withPriorConsentSession } from "./helpers/analytics-consent-view.mjs";
 import { createGenerationRenderingContext, packageVersionsFor } from "../dist/catalog/verified-package-versions.js";
-import { currentLegacyDependencyPolicy } from "../dist/generation/recipe-lockfile-versions.js";
+import { currentLegacyDependencyPolicy, currentViteDependencyPolicy, retainedReleasedDependencyPolicy } from "../dist/generation/recipe-lockfile-versions.js";
 import { createRecipeLockfileUrl, resolveRenderedRecipeLockfileVersion } from "../dist/generation/recipe-lockfiles.js";
 const currentTransitionCohorts = [
   { label: "Current", generation: "current", portfolio: "0.12.0", site: "0.13.0", app: "0.3.0" },
 ];
-const currentTransitionContexts = { current: createGenerationRenderingContext() };
+const currentTransitionContexts = { current: { ...createGenerationRenderingContext(), retainDependencyPolicy: currentViteDependencyPolicy } };
 const currentSiteAppMigration = `transition-site-${currentTransitionCohorts[0].site.replaceAll(".", "-")}-to-app-${currentTransitionCohorts[0].app.replaceAll(".", "-")}`;
 
 import { parseDocument } from "yaml";
@@ -673,10 +673,10 @@ test("archived site approval refuses changed state bytes and a fresh dependency 
     assert.deepEqual(repository.writes, []);
     assertUnchanged(repository, snapshotFiles(source));
     if (source === fresh) {
-      assert.equal(core.fingerprintFileContent(source.get("pnpm-lock.yaml")), "sha256:ed8510f8368089e710a4bd4c8c016470994e6fce2879ca9ea6957ce36891b344");
+      assert.equal(core.fingerprintFileContent(source.get("pnpm-lock.yaml")), "sha256:193a285f5ddd3166987e3e2be65c7739f377dcebb54e3e8d64ec27cd5dc14049");
       const applied = await invokeApply(repository, { toProfile: "app", approvedPlanFingerprint: replanned.planFingerprint });
       assert.equal(applied.result.ok, true, JSON.stringify(applied.result));
-      assert.equal(core.fingerprintFileContent(repository.files.get("pnpm-lock.yaml")), "sha256:a8f95dc8eb709f4999557d7798d4d29904ccce2e40ee8b4e485eef49a00f22bc");
+      assert.equal(core.fingerprintFileContent(repository.files.get("pnpm-lock.yaml")), "sha256:a5cf5a0ccbd995c2cf921790692b16a382c368cb9ac5634080e0888bb3fd45b7");
     }
   }
 });
@@ -684,7 +684,11 @@ test("archived site approval refuses changed state bytes and a fresh dependency 
 test("site-to-app preserves the preceding released semver policy and refuses a fresh approval", async () => {
   const source = await loadEntries(resolve(packageRoot, "../../fixtures/generated/site-0.13.0-next-16.4.5"));
   const freshApproval = (await approvedAppPlan(createRepository(source).reader)).planFingerprint;
-  const workspace = bytes(decode(source.get("pnpm-workspace.yaml")).replace(/^  "semver@[^\n]+"\n/gmu, ""));
+  const prior = await core.renderSkeleton({
+    profile: "site", ...appTransitionVisualProject, packageVersions: core.verifiedCapabilityPackageVersions,
+  }, { ...createGenerationRenderingContext(), retainDependencyPolicy: retainedReleasedDependencyPolicy });
+  assert.equal(prior.ok, true, JSON.stringify(prior.issues));
+  const workspace = prior.value.files.find(({ path }) => path === "pnpm-workspace.yaml").content;
   const lock = new Uint8Array(await readFile(new URL(
     "../lockfiles/web-recipe-site-0.13.0-next-16.4.5/pnpm-lock.standards-0.3.0-semver-6.3.1-7.8.5.yaml", import.meta.url,
   )));
@@ -939,7 +943,7 @@ for (const profile of ["portfolio", "site"]) {
       assert.equal(manifest.dependencies.effect, "4.0.0-rc.112");
       assert.equal(manifest.dependencies.next, "16.4.5");
       assert.equal(manifest.scripts["test:integration:cloudflare"], "vitest run --config vitest.cloudflare.config.ts");
-      assert.deepEqual(repository.files.get("pnpm-lock.yaml"), bytes(await readFile(resolve(packageRoot, "lockfiles/web-recipe-app-0.3.0-next-16.4.5/pnpm-lock.standards-0.3.0.yaml"))));
+      assert.deepEqual(repository.files.get("pnpm-lock.yaml"), bytes(await readFile(resolve(packageRoot, "lockfiles/web-recipe-app-0.3.0-next-16.4.5/pnpm-lock.standards-0.3.0-vite-8.2.6.yaml"))));
       const state = core.parseStateJson(decode(repository.files.get(".egeria/state.json")));
       const migrations = core.parseMigrationLog(decode(repository.files.get(".egeria/migrations.jsonl")));
       assert.equal(state.ok, true, JSON.stringify(state));
@@ -994,7 +998,7 @@ for (const cohort of currentTransitionCohorts) test(`${cohort.label} incoming ap
       assert.deepEqual(state.value.lastSuccessfulVerification.checks, core.appProfileTransitionPersistedVerificationChecks);
       assert.equal(JSON.parse(decode(repository.files.get("apps/web/package.json"))).devDependencies.vitest, "5.0.3");
       assert.equal(JSON.parse(decode(repository.files.get("apps/web/package.json"))).dependencies.next, "16.4.5");
-      assert.deepEqual(repository.files.get("pnpm-lock.yaml"), bytes(await readFile(resolve(packageRoot, `lockfiles/web-recipe-app-${cohort.app}-next-16.4.5/pnpm-lock.standards-0.3.0.yaml`))));
+      assert.deepEqual(repository.files.get("pnpm-lock.yaml"), bytes(await readFile(resolve(packageRoot, `lockfiles/web-recipe-app-${cohort.app}-next-16.4.5/pnpm-lock.standards-0.3.0-vite-8.2.6.yaml`))));
       for (const { path, kind } of plan.dispositions) if (kind === "preserve-file") assert.deepEqual(repository.files.get(path), source.get(path), path);
       assertExactChangedPaths(repository.files, snapshotFiles(source), execution.result.value.changedPaths);
     }
@@ -1006,6 +1010,8 @@ const consentRuntimePath = "apps/web/src/integrations/analytics/analytics-runtim
 
 test("site-to-app preserves its installed deployment, consent bytes and Next graph", async () => {
   for (const [retainDeployment, dependencyPolicy, expectedLockfile] of [
+    [false, "vite-8.2.6", "pnpm-lock.standards-0.3.0-vite-8.2.6.yaml"],
+    [true, "vite-8.2.6", "pnpm-lock.standards-0.1.0-vite-8.2.6.yaml"],
     [false, undefined, "pnpm-lock.standards-0.3.0.yaml"],
     [true, undefined, "pnpm-lock.yaml"],
     [true, currentLegacyDependencyPolicy, "pnpm-lock.standards-0.1.0-semver-6.3.2-7.8.6.yaml"],

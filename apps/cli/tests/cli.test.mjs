@@ -22,6 +22,7 @@ import { readArchivedGeneratedFixture } from "../../../tests/helpers/installed-f
 import { createGenerationRenderingContext } from "../../../packages/builder-core/dist/catalog/verified-package-versions.js";
 import { fingerprintJsonValue } from "../../../packages/builder-core/dist/ownership/fingerprint.js";
 import { createRecipeLockfileUrl, resolveRecipeLockfileVersion } from "../../../packages/builder-core/dist/generation/recipe-lockfiles.js";
+import { currentViteDependencyPolicy } from "../../../packages/builder-core/dist/generation/recipe-lockfile-versions.js";
 const selectedCliTestScope = process.env.EGERIA_CLI_TEST_SCOPE;
 let registeredCaseCount = 0;
 
@@ -4046,7 +4047,8 @@ async function replaceFakeLockfileWithFixture(root, profile) {
   const project = assertSuccess(core.parseProjectYaml(await readFile(join(root, ".egeria/project.yaml"), "utf8")));
   assert.equal(project.originProfile, profile);
   const manifest = JSON.parse(await readFile(join(root, "apps/web/package.json"), "utf8"));
-  const version = resolveRecipeLockfileVersion(project, manifest);
+  const workspace = await readFile(join(root, "pnpm-workspace.yaml"));
+  const version = resolveRecipeLockfileVersion(project, manifest, workspace);
   assert.notEqual(version, undefined);
   const lockfile = new Uint8Array(await readFile(createRecipeLockfileUrl(version)));
   await writeFile(join(root, "pnpm-lock.yaml"), lockfile);
@@ -5615,7 +5617,7 @@ test("compiled doctor refuses competing Standards declarations alongside the own
 for (const [profile, lockFamily] of [["site", "app-0.3.0"], ["app", "app-0.2.7-persistence"]]) {
   for (const [version, descriptor, seed, archivedFixture] of [
     ["0.1.0", profile === "site" ? "0.9.0" : "0.10.0", "pnpm-lock.glob-14.0.3-cross-spawn-7.0.6.yaml", true],
-    ["0.3.0", profile === "site" ? "0.11.0" : "0.12.0", "pnpm-lock.standards-0.3.0.yaml", false],
+    ["0.3.0", profile === "site" ? "0.11.0" : "0.12.0", "pnpm-lock.standards-0.3.0-vite-8.2.6.yaml", false],
   ]) {
     testForScope("app-transitions", `compiled ${profile} lifecycle preserves Standards family ${version} with production verification`, { timeout: 20 * 60_000 }, async () => {
       const manifestPath = "apps/web/package.json";
@@ -5687,7 +5689,7 @@ for (const cohort of lifecycleCohorts) for (const profile of ["portfolio", "site
       assert.deepEqual(state.origin, { profile: "app", recipeVersion: cohort.app });
       assert.deepEqual(state.lastSuccessfulVerification.checks, core.appProfileTransitionPersistedVerificationChecks);
       assert.equal(JSON.parse(await readFile(join(linked, "apps/web/package.json"), "utf8")).devDependencies.vitest, "5.0.3");
-      assert.deepEqual(await readFile(join(linked, "pnpm-lock.yaml")), await readFile(resolve(repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${cohort.appLock}/pnpm-lock.standards-0.3.0.yaml`)));
+      assert.deepEqual(await readFile(join(linked, "pnpm-lock.yaml")), await readFile(resolve(repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${cohort.appLock}/pnpm-lock.standards-0.3.0-vite-8.2.6.yaml`)));
       await assertExactInstalledAgreement(linked);
     }, cohort.generation);
   });
@@ -5823,7 +5825,10 @@ for (const cohort of lifecycleCohorts) for (const profile of ["portfolio", "site
       for (const path of healthFoundationPaths) await assert.rejects(readFile(join(linked, path)), { code: "ENOENT" });
       const appFixture = generatedFixtureContracts.find(({ identifier }) => identifier === "app");
       const freshHealth = await readFoundationHealth(join(repositoryRoot, appFixture.relativeRoot));
-      const renderingContext = createGenerationRenderingContext(false, true);
+      const renderingContext = {
+        ...createGenerationRenderingContext(false, true),
+        retainDependencyPolicy: currentViteDependencyPolicy,
+      };
       const capability = "transactional-email-resend";
       const migrations = [];
       for (const operation of ["add", "remove", "add"]) {
@@ -5882,7 +5887,7 @@ for (const cohort of lifecycleCohorts) for (const profile of ["portfolio", "site
         }
         const foundationLock = profile === "portfolio" ? cohort.portfolioFoundationLock : cohort.siteFoundationLock;
         assert.deepEqual(await readFile(join(linked, "pnpm-lock.yaml")), await readFile(resolve(
-          repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${foundationLock}/pnpm-lock.standards-0.3.0.yaml`,
+          repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${foundationLock}/pnpm-lock.standards-0.3.0-vite-8.2.6.yaml`,
         )));
         await commitAll(linked, `${operation} transactional email`);
         const diagnosis = await executeBuilt(["doctor", "--directory", linked]);

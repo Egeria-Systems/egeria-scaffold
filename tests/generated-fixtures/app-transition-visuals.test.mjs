@@ -422,7 +422,7 @@ test(`${preparation} visual ${mode} preserve captures and receipts without retai
     assert.equal(result.project.sourceProject.recipeVersion, "0.12.0");
     assert.equal(result.project.targetProject.schemaVersion, "2.0.0");
     assert.equal(result.project.targetProject.recipeVersion, "0.3.0");
-    assert.equal(result.project.files.find(({ path }) => path === "pnpm-lock.yaml").sha256, "a8f95dc8eb709f4999557d7798d4d29904ccce2e40ee8b4e485eef49a00f22bc");
+    assert.equal(result.project.files.find(({ path }) => path === "pnpm-lock.yaml").sha256, "a5cf5a0ccbd995c2cf921790692b16a382c368cb9ac5634080e0888bb3fd45b7");
     assert.ok(result.influencingFingerprints.some(({ path }) => path === "patches/next-eslint-plugin-next.patch"));
     const globPatch = "patches/glob-unbundled-entries.patch";
     assert.deepEqual(result.project.files.filter(file => file.path === globPatch), [
@@ -619,7 +619,7 @@ test("comparison rejects missing or unsafe source, lock, PNG and policy before e
   h.effects.length = 0;
   const paths = [admissionLeaf, "scripts/verify-app-transition-visuals.mjs", "packages/builder-core/src/lifecycle/app-profile-transition.ts",
     "packages/builder-core/templates/common/apps/web/app/globals.css", "packages/builder-core/templates/common/apps/web/tests/visual/home-visual.spec.ts",
-    "packages/builder-core/lockfiles/web-recipe-app-0.3.0-next-16.4.5/pnpm-lock.standards-0.3.0.yaml",
+    "packages/builder-core/lockfiles/web-recipe-app-0.3.0-next-16.4.5/pnpm-lock.standards-0.3.0-vite-8.2.6.yaml",
     "packages/builder-core/templates/portfolio/apps/web/tests/visual/home-visual.spec.ts-snapshots/app-transition-home-desktop-chromium-linux.png"];
   for (const path of paths) for (const kind of ["missing", "symlink"]) {
     const effects = [];
@@ -678,7 +678,7 @@ test("synthetic source entry ignores compiled output before the environment boun
 test("synthetic comparison executes all subsets with canonical baseline bytes and leaves source PNGs unchanged", async t => {
   const h = await comparisonHarness(t);
   for (const graph of ["portfolio-0.12.0", "site-0.13.0", "app-0.3.0", "portfolio-0.11.7-foundation", "app-0.2.7", "app-0.2.7-persistence"]) {
-    const path = `packages/builder-core/lockfiles/web-recipe-${graph}-next-16.4.5/pnpm-lock.standards-0.3.0.yaml`;
+    const path = `packages/builder-core/lockfiles/web-recipe-${graph}-next-16.4.5/pnpm-lock.standards-0.3.0-vite-8.2.6.yaml`;
     const original = await readFile(join(sourceRoot, path));
     assert.deepEqual(h.admissionObservations.sourceFiles.find(entry => entry.path === path), { path, sha256: sha256(original) });
   }
@@ -792,7 +792,7 @@ test("fresh comparison measures stable unaccepted inputs without granting lifecy
   await writeFile(join(h.root, sourcePath), Buffer.concat([await readFile(join(h.root, sourcePath)), Buffer.from("\n/* fresh measurement source */\n")]));
   const prepared = h.preparedProjects.get("none");
   const targetLockfileFingerprint = "sha256:" + sha256(prepared.files.find(file => file.path === "pnpm-lock.yaml").content);
-  assert.equal(targetLockfileFingerprint, "sha256:a8f95dc8eb709f4999557d7798d4d29904ccce2e40ee8b4e485eef49a00f22bc");
+  assert.equal(targetLockfileFingerprint, "sha256:a5cf5a0ccbd995c2cf921790692b16a382c368cb9ac5634080e0888bb3fd45b7");
   const patchPath = "patches/glob-unbundled-entries.patch";
   const patchFingerprint = "sha256:" + sha256(prepared.files.find(file => file.path === patchPath).content);
   assert.equal(patchFingerprint, "sha256:d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca");
@@ -852,7 +852,7 @@ test("visual command failure retains its exit when its report is missing or malf
 
 test("comparison binds operation inputs before build and refuses their drift before artifact writes", async t => {
   for (const path of [admissionLeaf, "packages/builder-core/src/lifecycle/app-profile-transition.ts",
-    "packages/builder-core/lockfiles/web-recipe-app-0.3.0-next-16.4.5/pnpm-lock.standards-0.3.0.yaml",
+    "packages/builder-core/lockfiles/web-recipe-app-0.3.0-next-16.4.5/pnpm-lock.standards-0.3.0-vite-8.2.6.yaml",
     "packages/builder-core/templates/portfolio/apps/web/tests/visual/home-visual.spec.ts-snapshots/app-transition-home-mobile-chromium-linux.png",
     "packages/builder-core/src/fresh-measurement-input.ts"]) {
     const h = await comparisonHarness(t);

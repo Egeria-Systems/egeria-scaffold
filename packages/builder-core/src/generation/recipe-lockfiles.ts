@@ -5,7 +5,7 @@ import { fingerprintFileContent, fingerprintJsonValue } from "../ownership/finge
 import type { RenderedSkeleton } from "./render-skeleton.js";
 import { applicationEnvironmentRecipeVersions } from "../contracts/profile.js";
 
-import { currentLegacyDependencyPolicy, currentNextVersion, previousDependencyPolicy, recipeLockfileVersion, retainedReleasedDependencyPolicy, type EnvironmentLockfileKey, type RecipeLockfileVersion, type RetainedDependencyPolicy } from "./recipe-lockfile-versions.js";
+import { currentLegacyDependencyPolicy, currentNextVersion, currentViteDependencyPolicy, previousDependencyPolicy, recipeLockfileVersion, retainedReleasedDependencyPolicy, type EnvironmentLockfileKey, type RecipeLockfileVersion, type RetainedDependencyPolicy } from "./recipe-lockfile-versions.js";
 
 export { createRecipeLockfileUrl, currentNextVersion, supportedRecipeLockfileVersions } from "./recipe-lockfile-versions.js";
 
@@ -20,7 +20,10 @@ export const globModuleEntriesPatch = {
 // Installed state can be reconstructed from controls before reading any package files.
 const dependencyPolicies = [
   { family: "app-0.2.7-persistence",
-    current: { workspace: "sha256:00c5d6ee4bca8bee1f3cfceee5e1824ca34f30dbc5783d784671f8f6a1e80941",
+    vite: { workspace: "sha256:546004027ac0c39e2fb5194944a66a5b9302cb7bc54e6761924a1691eb76fc52",
+      releasedLock: "sha256:8cbf3ca2921a8080453b6e864ba943565dc6e850bdc84d2fc754f46c30faf6af",
+      legacyLock: "sha256:11c379d5619af251b0bc84dcf0d54c16dde64a99ec58d924e6a2cc917300cee4" },
+    semver: { workspace: "sha256:00c5d6ee4bca8bee1f3cfceee5e1824ca34f30dbc5783d784671f8f6a1e80941",
       releasedLock: "sha256:af328de29e3ee80f55bec749c619434e00fce0a62ac8a62bf7b9eaa2ae157885",
       legacyLock: "sha256:0dd423f2c8cbaae4345bec5f1be8db83de53ea2f03116b99a9ec2c3f07c5405b" },
     retainedReleasedLock: "sha256:ec5a5e267e6140836f02b040f04612a2d329cd241ddd4ad33a8c8ee756f37705",
@@ -28,7 +31,10 @@ const dependencyPolicies = [
     previous: { workspace: "sha256:85c132dcc638822c79ba90da6f85e2352773582ed2fdd21aaa90fe4702290445", lock: "sha256:ac963ac90d5735a09ddf038ef30b32622e9b5ea0c2593d7122aaccb7ff430590" },
     retained: { workspace: "sha256:bce2f25a339e28fdc6ec7d248318ff2b1273a338e23134d760bc67852f23180d", lock: "sha256:e70b7ad107c93d245c32f9f2c7f8424fd1c4a35a2c146679c55f30cc0c977830" } },
   { family: "app-0.3.0",
-    current: { workspace: "sha256:16499b0f4ab01c9a51a3a6fd36fae1aa49af25039a0cda1350a17ce959a2bedf",
+    vite: { workspace: "sha256:7469d770a427095034ce20ec075410a96c9e475efc0c2656fed68d4b4e4e673c",
+      releasedLock: "sha256:a5cf5a0ccbd995c2cf921790692b16a382c368cb9ac5634080e0888bb3fd45b7",
+      legacyLock: "sha256:25f3ccb85d14ae4696dd553d490adea1015b15d608b16cfd63e0288027b8eaae" },
+    semver: { workspace: "sha256:16499b0f4ab01c9a51a3a6fd36fae1aa49af25039a0cda1350a17ce959a2bedf",
       releasedLock: "sha256:a8f95dc8eb709f4999557d7798d4d29904ccce2e40ee8b4e485eef49a00f22bc",
       legacyLock: "sha256:8979901f2b766cd8f391eede41158de50578007e50d5acde288c366257056ccf" },
     retainedReleasedLock: "sha256:158665a26fa72aeddbabf694f7bd7ab3d996f1af088383850e13ba178485ebb1",
@@ -36,7 +42,10 @@ const dependencyPolicies = [
     previous: { workspace: "sha256:d2d778675e50a17d6aab90faaa70bd0fa761f71e87a3ecb0df019707685d5e41", lock: "sha256:f4d6328477b11be1cfb1cd1656d7f9751ffe274e272af1a7b11f2a0639d1f523" },
     retained: { workspace: "sha256:559a5acf71f6950c2ca20e759c54b04f93afb80c3f5a03a6448ad0f73c3dff1d", lock: "sha256:17988722d44ecb809a7d73d7eb553b33f422596f7089ab9ee04900242260c10f" } },
   { family: "portfolio-0.11.7-foundation",
-    current: { workspace: "sha256:c7213cec2775371ec90c5a07bbc15b6cc35273664c83f73ab46dea94cd63b921",
+    vite: { workspace: "sha256:caa1c36108aac22046bc7c93dbb681d9895190dc9446fae7a9f58925d2180945",
+      releasedLock: "sha256:2460eb1f13bcc58954ba14db7c69b7b2a1697d94ef84f2574951cad0a48ed8ec",
+      legacyLock: "sha256:5f050c5e2ec30667d3a0acb8df96280597376c27b2c8e348fbfd8da8eee5801c" },
+    semver: { workspace: "sha256:c7213cec2775371ec90c5a07bbc15b6cc35273664c83f73ab46dea94cd63b921",
       releasedLock: "sha256:167f6fe67d9d1184fcc8714e1a87ddaa0f40a65e1a6f3998bf5358960b456a7b",
       legacyLock: "sha256:2f918a4d132f1df6e2a69973c71ee83895589a05a7b3b9caae89d1c356c6ad23" },
     retainedReleasedLock: "sha256:f883b0e19a249325af7c68632778669917bdb5590a03fe7976bd1667bfb2799e",
@@ -44,7 +53,10 @@ const dependencyPolicies = [
     previous: { workspace: "sha256:1a3a102b7a7d57f608c6701c4c04756e8d90c15b894d049ee6171d6d712719ab", lock: "sha256:aca4fe7bd9bc1aed36bde16dbc42d6ffb90fbe374c54f20f81f6bf962f27f9db" },
     retained: { workspace: "sha256:5e0c092b271e3322a583c6a9ce037e8f6943c9719e0658ce8bb8e7bae10d4984", lock: "sha256:526c473aa0bac20c39435216ceac88b6daca911367ac16a9a13dd1ad53fc3070" } },
   { family: "portfolio-0.12.0",
-    current: { workspace: "sha256:fca01ce8c1030c3797ec726768d675f6c0c5f71a587c1978bd3e07cba5d229ab",
+    vite: { workspace: "sha256:c2b52fc366e3a97afb586ef98d1e41ec11a33ed6567ba3ccf8c0aa1319aa0c28",
+      releasedLock: "sha256:2c02c48b63c4647c216fbddbd01b7a40a7224259c473952eaceec7b23ed6ad5d",
+      legacyLock: "sha256:7d6a6c22a67affeeeee7fcffdf63cb2e6e34724969e2a29e4afeac3dcf5a14a6" },
+    semver: { workspace: "sha256:fca01ce8c1030c3797ec726768d675f6c0c5f71a587c1978bd3e07cba5d229ab",
       releasedLock: "sha256:785a82d3dd5499c03ba23d95a84fef3bb18d14fc6aba68addf530295603cb01e",
       legacyLock: "sha256:b2b4f82801084720b19a753b9ff354639fd50bedc23e36007fa4643dda270ad1" },
     retainedReleasedLock: "sha256:9235f874c5e24e016e8a5892b404c52f8284644034b60a2bc404e89e646fa50f",
@@ -52,7 +64,10 @@ const dependencyPolicies = [
     previous: { workspace: "sha256:e36c15b376ab2005b3096e8634f5f8aafd42c37ead7a4daab0f7b977ee738e71", lock: "sha256:62ee6194af2e1acfab68880ec6c3af15fa207bb99bb427d74aa44b6d8afce9c8" },
     retained: { workspace: "sha256:a91e1b66e04605fff44dc168eddd60cab2027adf6218ef89e29fbde892b022da", lock: "sha256:e46a83d2b2fcd45b1368965cc02694cd60d1d9000283341e884287a9df4f3597" } },
   { family: "site-0.13.0",
-    current: { workspace: "sha256:d097d110b44bec686458044948803c214fe2e93bdd8d07d0f31e655037bf50a8",
+    vite: { workspace: "sha256:bac74491bce6ef38d5d98ff94e19825172e754e7c2426baea09a58cb1dda9acc",
+      releasedLock: "sha256:193a285f5ddd3166987e3e2be65c7739f377dcebb54e3e8d64ec27cd5dc14049",
+      legacyLock: "sha256:cb616766c0a8fc9bc187005ddebc7f252bcadd3aa5d1b60a62697b005afccf4b" },
+    semver: { workspace: "sha256:d097d110b44bec686458044948803c214fe2e93bdd8d07d0f31e655037bf50a8",
       releasedLock: "sha256:ed8510f8368089e710a4bd4c8c016470994e6fce2879ca9ea6957ce36891b344",
       legacyLock: "sha256:9737f014bbf801b4171fc17aa8df34fad52a0e97b0c1bc5edca411f6563ef9c5" },
     retainedReleasedLock: "sha256:c4963934406dafcc0524b61e7af415b3f21ffddf4884a21df72006b8a5e4f053",
@@ -62,7 +77,8 @@ const dependencyPolicies = [
 ] as const;
 
 const knownLockFingerprints = new Set<string>(dependencyPolicies.flatMap(policy => [
-  policy.current.releasedLock, policy.current.legacyLock, policy.retainedReleasedLock, policy.legacy.lock, policy.previous.lock, policy.retained.lock,
+  policy.vite.releasedLock, policy.vite.legacyLock, policy.semver.releasedLock, policy.semver.legacyLock,
+  policy.retainedReleasedLock, policy.legacy.lock, policy.previous.lock, policy.retained.lock,
 ]));
 
 function recipeFamily(profile: string, foundation: boolean, persistence: boolean): EnvironmentLockfileKey {
@@ -80,10 +96,14 @@ function dependencyPolicy(
   // A site with foundation and a default app use the same dependency graph.
   const policy = dependencyPolicies.find(row => row.family === (key === "app-0.2.7" ? "app-0.3.0" : key));
   if (policy === undefined) return undefined;
-  if (policy.current.workspace === workspace) {
+  if (policy.vite.workspace === workspace) {
+    const lock = standardsView === "released" ? policy.vite.releasedLock : policy.vite.legacyLock;
+    return { lock, retained: currentViteDependencyPolicy };
+  }
+  if (policy.semver.workspace === workspace) {
     return standardsView === "released"
-      ? { lock: policy.current.releasedLock, retained: undefined }
-      : { lock: policy.current.legacyLock, retained: currentLegacyDependencyPolicy };
+      ? { lock: policy.semver.releasedLock, retained: undefined }
+      : { lock: policy.semver.legacyLock, retained: currentLegacyDependencyPolicy };
   }
   if (standardsView === "released") {
     if (policy.legacy.workspace === workspace) return { lock: policy.retainedReleasedLock, retained: retainedReleasedDependencyPolicy };

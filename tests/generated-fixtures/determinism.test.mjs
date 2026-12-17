@@ -221,7 +221,7 @@ test("representative current app fixtures retain exact descriptor ownership, pro
       assert.deepEqual(foundation.managedSurfaces.filter(({ fingerprintTarget }) => fingerprintTarget.kind === "json-value")
         .map(({ fingerprintTarget }) => fingerprintTarget.pointer).sort(), ["/dependencies/effect", "/scripts/test:integration:cloudflare"]);
       const recipe = fixture.expectedApplicationPersistenceVersion ? "app-0.2.7-persistence" : "app-0.3.0";
-      const seed = `packages/builder-core/lockfiles/web-recipe-${recipe}-next-16.4.5/pnpm-lock.standards-0.3.0.yaml`;
+      const seed = `packages/builder-core/lockfiles/web-recipe-${recipe}-next-16.4.5/pnpm-lock.standards-0.3.0-vite-8.2.6.yaml`;
       assert.deepEqual(await readFile(join(root, "pnpm-lock.yaml")), await readFile(resolve(repositoryRoot, seed)));
       const wrangler = JSON.parse(await readFile(join(root, "apps/web/wrangler.jsonc"), "utf8"));
       assert.ok(wrangler.compatibility_flags.includes("enable_request_signal"));
