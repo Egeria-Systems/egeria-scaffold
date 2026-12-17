@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
+import { cleanupOwnedDirectory, createOwnedTemporaryDirectory } from "../dist/generation/source-tree-safety.js";
 import { derivePnpmToolEnvironment } from "../dist/generation/verify-generated-project.js";
 import { createApplicationEnvironmentRenderingContext, createFileSystemRepositoryReader, createPnpmGeneratedProjectVerifier, generateProject, inferRepository, readVerifiedProjectSnapshot } from "../dist/index.js";
 import { generatedJobGroups } from "./helpers/generated-jobs-cases.mjs";
@@ -103,8 +104,11 @@ for (const { name, request, kind, selection, explicitContext } of jobsCases) {
         const fixture = await createJobCompositionFixture({ generatedRoot: destination, parent: owner, selection });
         if (request.profile === "portfolio") {
           await context.test("portfolio queue preparation uses a pristine copy", async () => {
-            await verifyLocalQueuePreparation(destination, owner);
+            const preparation = await createOwnedTemporaryDirectory(owner, "queue-preparation-");
+            assert.ok(preparation.ok, `Queue preparation directory creation failed (${preparation.reason})`);
+            await verifyLocalQueuePreparation(destination, preparation.value.path);
             await assertCompositionSourcePreserved(fixture);
+            assert.equal(await cleanupOwnedDirectory(preparation.value), true, "Queue preparation directory cleanup failed");
           });
         }
         const { verifyApplicationEnvironmentProject } = await import("../../../scripts/verify-generated-skeletons.mjs");
