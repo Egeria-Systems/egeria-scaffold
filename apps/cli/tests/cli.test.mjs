@@ -31,6 +31,10 @@ function testForScope(scope, name, ...testArguments) {
   return nodeTest(name, ...testArguments);
 }
 
+function testForAnalyticsScope(qualityScope, name, ...testArguments) {
+  return testForScope(selectedCliTestScope === "analytics" ? "analytics" : qualityScope, name, ...testArguments);
+}
+
 const test = testForScope.bind(undefined, "contracts");
 
 const lifecycleCohorts = [
@@ -107,6 +111,18 @@ test("CLI test scopes partition the original certification test names", async ()
   assert.ok(scopeNames.every((names) => names.length > 0));
   assert.deepEqual(scopeNames.flat().toSorted(), allNames.toSorted());
   assert.equal(new Set(allNames).size, allNames.length);
+  const [publicAnalytics, appAnalytics] = await Promise.all([
+    namesFor("analytics-public-profiles"), namesFor("analytics-app-and-install-order"),
+  ]);
+  assert.deepEqual(publicAnalytics.toSorted(), [
+    "compiled environment analytics and neighbor lifecycle on portfolio preserves exact neighbors and re-adds",
+    "compiled environment analytics and neighbor lifecycle on site preserves exact neighbors and re-adds",
+  ]);
+  assert.deepEqual(appAnalytics.toSorted(), [
+    "compiled environment analytics and neighbor lifecycle on app preserves exact neighbors and re-adds",
+    "the compiled CLI preserves analytics and multilingual across both install orders and analytics re-addition",
+  ]);
+  assert.deepEqual([...publicAnalytics, ...appAnalytics].toSorted(), scopeNames[scopes.indexOf("analytics")].toSorted());
   await assert.rejects(namesFor("unknown"), /CLI test scope selected no tests/u);
 });
 
@@ -4677,7 +4693,7 @@ testForScope("booking-and-multilingual", "the compiled CLI preserves multilingua
   }
 });
 
-testForScope("analytics", "the compiled CLI preserves analytics and multilingual across both install orders and analytics re-addition", async () => {
+testForAnalyticsScope("analytics-app-and-install-order", "the compiled CLI preserves analytics and multilingual across both install orders and analytics re-addition", async () => {
   const cases = ["portfolio", "site"].flatMap((profile) => [
     { profile, installationOrder: ["analytics", "multilingual"] },
     { profile, installationOrder: ["multilingual", "analytics"] },
@@ -6361,7 +6377,8 @@ test("retired upgrade commands refuse before repository or verifier access", asy
 });
 
 for (const [profile, mode, multilingual] of [["portfolio", "link", false], ["site", "popup", true], ["app", "inline", false]]) {
-  testForScope("analytics", `compiled environment analytics and neighbor lifecycle on ${profile} preserves exact neighbors and re-adds`, { timeout: 3_600_000 }, async () => {
+  const qualityScope = profile === "app" ? "analytics-app-and-install-order" : "analytics-public-profiles";
+  testForAnalyticsScope(qualityScope, `compiled environment analytics and neighbor lifecycle on ${profile} preserves exact neighbors and re-adds`, { timeout: 3_600_000 }, async () => {
     const renderingContext = core.createApplicationEnvironmentRenderingContext();
     await withGitFixture(profile, async ({ linked, primary }) => {
       const primaryBefore = withoutSharedRefs(await gitRepositorySnapshot(primary));

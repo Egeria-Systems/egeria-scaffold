@@ -66,13 +66,38 @@ This documentation contract by itself does not prove any runtime or provider res
 
 When a planned gate is implemented, update this table in the same focused change as the executable gate and its test. Record the exact command and result in implementation evidence. Passing a document-structure contract proves only structure and ownership; it does not prove prose semantics or a later runtime gate.
 
+## Repository quality selection
+
+Ready pull requests qualify for consumer-specific test selection when the Git
+comparison succeeds and every changed path belongs to one recognized class.
+Changes confined to the workflow's exact Clarity paths keep certification,
+admission, build, public package, and repository policy checks. Standalone
+top-level builder-core test changes run their owning suite. Changes confined to
+the compiled CLI test file run the CLI contracts and lifecycle matrix. Mixed
+and unclassified changes keep their applicable suites. Comparison failures
+select the full scope. The workflow owns the exact path and trigger rules.
+[Repository quality workflow](../../.github/workflows/repository-quality.yml)
+
+Repository quality divides the four analytics lifecycle journeys between two
+workers. Certification keeps the complete analytics scope. Determinism keeps
+both fresh creations per fixture and assigns the provider-boundary exercise to
+the shard containing the third fixture. The unsharded run includes the provider
+exercise once.
+
 ## Background jobs runtime verification
 
 The [jobs boundary](capability-model.md#background-job-delivery-boundary) maps to builder retained-byte/catalog/installed-state/refusal tests, compiled CLI lifecycle and fresh removal-evidence tests, generated operator/contract unit tests, native Queue and built-Worker integration, and `pnpm run test:generated-jobs` for actual state-last fresh generation on all current profiles. Native retry/DLQ evidence is local; deployed retention, provider behavior and live authorized replay remain separate pending certification; local synthetic replay/checkpoint tests do not certify provider outcomes.
 
 Ready pull requests run the groups affected by the generated changes. Eligible pushes to `main` run all five groups. Shared compiler inputs, unknown generated paths and uncertain comparisons select every group. Drafts bypass jobs selection and retain the app-transition visual gate. The stable `generated-jobs` check requires success for selected work and a skipped matrix for an empty selection. The [selector](../../scripts/select-generated-jobs.mjs) owns the routing.
 
-The five groups can run concurrently and cover seven named scenarios. The full local command also exercises the independent email-only site. Real-Git scope tests exercise partial, empty and fallback selections, and builder-core checks each scenario against the template sources its renderer reads. Hosted runs supply runtime outcomes and scheduling measurements.
+The five groups can run concurrently and cover five distinct jobs generations.
+The site runtime and multilingual site extension run in separate groups.
+Portfolio queue preparation and application-owned extension checks use separate
+copies of the verified portfolio source. The full local command also exercises
+the independent email-only site. Real-Git scope tests exercise partial, empty
+and fallback selections, and builder-core checks each scenario against the
+template sources its renderer reads. Hosted runs supply runtime outcomes and
+scheduling measurements.
 
 ## Application environment enforcement
 

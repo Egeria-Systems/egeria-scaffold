@@ -150,7 +150,8 @@ exec "${gitPath}" "$@"
       });
     assert.deepEqual(
       entries.map(([name]) => name).toSorted(),
-      ["compatibility-proof", "documentation-only", "generated-jobs-matrix", "generated-jobs-required", "generated-projects"],
+      ["builder-core-required", "cli-contracts-required", "cli-lifecycle-required", "compatibility-proof",
+        "documentation-only", "generated-jobs-matrix", "generated-jobs-required", "generated-projects"],
     );
     if (input.diffFault === "quiet") await assert.rejects(access(listingProbe), { code: "ENOENT" });
     else if (input.diffFault) await access(listingProbe);
@@ -513,7 +514,9 @@ function assertQualityMatrixSummary(job, identifier, matrixJob) {
   assert.equal(step.shell, "bash");
   assert.deepEqual(step.env, {
     SCOPE_RESULT: "${{ needs.scope.result }}",
-    GENERATED_REQUIRED: "${{ needs.scope.outputs.generated-projects }}",
+    ...(identifier === "cli-lifecycle"
+      ? { CLI_LIFECYCLE_REQUIRED: "${{ needs.scope.outputs.cli-lifecycle-required }}" }
+      : { GENERATED_REQUIRED: "${{ needs.scope.outputs.generated-projects }}" }),
     MATRIX_RESULT: "${{ needs." + matrixJob + ".result }}",
   });
 }
@@ -585,7 +588,10 @@ function assertConsolidatedRepositoryQualityWorkflow(source, workflow) {
   const expectedScheduling = {
     scope: {},
     "builder-and-packages": { condition: summaryCondition, needs: ["scope"] },
-    "cli-lifecycle-cases": { condition: generatedQualityEvent, needs: ["scope"] },
+    "cli-lifecycle-cases": {
+      condition: "(" + ordinaryQualityEvent + ") && needs.scope.outputs.cli-lifecycle-required == 'true'",
+      needs: ["scope"],
+    },
     "cli-lifecycle": { condition: summaryCondition, needs: ["scope", "cli-lifecycle-cases"] },
     "generated-project-fixtures": { condition: generatedQualityEvent, needs: ["scope"] },
     "generated-projects": { condition: summaryCondition, needs: ["scope", "generated-project-fixtures"] },
@@ -619,9 +625,11 @@ function assertConsolidatedRepositoryQualityWorkflow(source, workflow) {
     const buildIndex = job.steps.findIndex(({ name }) => name === "Build builder and packages");
     assert.ok(buildIndex >= 0, identifier);
     for (const [index, step] of job.steps.entries()) {
-      const condition = identifier === "builder-and-packages" && index >= buildIndex
+      let condition = identifier === "builder-and-packages" && index >= buildIndex
         ? "needs.scope.outputs.documentation-only != 'true'"
         : undefined;
+      if (step.name === "Test builder core") condition = "needs.scope.outputs.builder-core-required != 'false'";
+      if (step.name === "Test CLI contracts") condition = "needs.scope.outputs.cli-contracts-required != 'false'";
       assert.equal(step.if, condition, step.name);
       assert.equal(Object.hasOwn(step, "continue-on-error"), false, identifier);
     }
@@ -640,6 +648,9 @@ function assertConsolidatedRepositoryQualityWorkflow(source, workflow) {
     "generated-jobs-matrix": "${{ steps.classify.outputs.generated-jobs-matrix }}",
     "compatibility-proof": "${{ steps.classify.outputs.compatibility-proof }}",
     "documentation-only": "${{ steps.classify.outputs.documentation-only }}",
+    "builder-core-required": "${{ steps.classify.outputs.builder-core-required }}",
+    "cli-contracts-required": "${{ steps.classify.outputs.cli-contracts-required }}",
+    "cli-lifecycle-required": "${{ steps.classify.outputs.cli-lifecycle-required }}",
   });
   assert.deepEqual(scopeStep?.env, {
     EVENT_NAME: "${{ github.event_name }}",
@@ -745,7 +756,8 @@ function assertConsolidatedRepositoryQualityWorkflow(source, workflow) {
   assert.deepEqual(lifecycle.strategy, {
     "fail-fast": false,
     "max-parallel": 4,
-    matrix: { group: ["analytics", "contact", "booking-and-multilingual", "app-transitions", "foundation-optionals"] },
+    matrix: { group: ["contact", "analytics-public-profiles", "foundation-optionals",
+      "analytics-app-and-install-order", "app-transitions", "booking-and-multilingual"] },
   });
   assert.deepEqual(lifecycle.steps.filter(({ run }) => run).map(({ run }) => run), [
     "pnpm install --frozen-lockfile",
@@ -809,7 +821,7 @@ function assertConsolidatedRepositoryQualityWorkflow(source, workflow) {
   });
   const retainedFixtureCommand = withVerificationGit('node scripts/verify-generated-skeletons.mjs --visual --shard="$EGERIA_GENERATED_FIXTURE_SHARD"');
   const completeFixtureCommand = withVerificationGit("pnpm run test:generated-fixtures");
-  const determinismCommand = withVerificationGit('node --test --test-name-pattern="^compiled project generation matches every committed fixture identifier$" tests/generated-fixtures/determinism.test.mjs');
+  const determinismCommand = withVerificationGit('node --test --test-name-pattern="^(compiled project generation matches every committed fixture identifier|generated app enforces the installed released provider boundaries)$" tests/generated-fixtures/determinism.test.mjs');
   const generatedCommands = {
     "generated-project-fixtures": ["pnpm run build:builder", retainedFixtureCommand],
     "generated-determinism-fixtures": ["pnpm run build:builder", completeFixtureCommand, determinismCommand],
@@ -1471,6 +1483,7 @@ test("quality summaries refuse incomplete selected matrices", async () => {
   const workflow = parse(await readRepositoryFile(".github/workflows/repository-quality.yml"));
   for (const identifier of ["cli-lifecycle", "generated-projects", "generated-fixtures"]) {
     const job = workflow.jobs[identifier];
+    const requiredVariable = identifier === "cli-lifecycle" ? "CLI_LIFECYCLE_REQUIRED" : "GENERATED_REQUIRED";
     assert.equal(job.steps.length, 1, identifier);
     const { run } = job.steps[0];
     for (const [scope, required, matrix, expected] of [
@@ -1492,7 +1505,7 @@ test("quality summaries refuse incomplete selected matrices", async () => {
           cwd: repositoryRoot,
           timeout: 3000,
           maxBuffer: 16 * 1024,
-          env: { PATH: process.env.PATH, SCOPE_RESULT: scope, GENERATED_REQUIRED: required, MATRIX_RESULT: matrix },
+          env: { PATH: process.env.PATH, SCOPE_RESULT: scope, [requiredVariable]: required, MATRIX_RESULT: matrix },
         });
       } catch (error) {
         assert.equal(error.killed, false, input);
@@ -1569,6 +1582,20 @@ test("repository quality scope classification executes fail-safe Git behavior", 
     "generated-projects": "true",
     "compatibility-proof": "true",
   };
+  const withoutGeneratedScope = { "generated-projects": "false", "compatibility-proof": "false" };
+  const clarityScript = "scripts/clarity-staging.mjs";
+  const coreTest = "packages/builder-core/tests/contracts.test.mjs";
+  const movedCoreTest = "packages/builder-core/tests/verification.test.mjs";
+  const cliTest = "apps/cli/tests/cli.test.mjs";
+  const clarityScope = { "builder-core-required": "false", "cli-contracts-required": "false" };
+  const coreOnlyScope = { "cli-contracts-required": "false" };
+  const readyOverridesByPath = new Map([
+    [clarityScript, clarityScope],
+    ["docs/governance/shared-test-deployment.md", clarityScope],
+    [coreTest, coreOnlyScope],
+    [movedCoreTest, coreOnlyScope],
+    [cliTest, { "builder-core-required": "false", "generated-projects": "false" }],
+  ]);
   const scenarios = [
     {
       name: "unchanged revision",
@@ -1676,10 +1703,16 @@ test("repository quality scope classification executes fail-safe Git behavior", 
     ["docs/architecture/enforcement-map.md", "false", "false", "false"],
     ["docs/governance/shared-test-deployment.md", "false", "false", "false"],
     ["docs/implementation-evidence/receipt.md", "false", "false", "false"],
-    ["packages/builder-core/tests/verification.test.mjs", "false", "false", "false"],
+    [clarityScript, "false", "false", "false"],
+    ["scripts/clarity-staging.mjs.bak", "false", "false", "false"],
+    ["scripts/clarity-tag-destination-diagnostic.mjs/child", "false", "false", "false"],
+    [coreTest, "false", "false", "false"],
+    ["packages/builder-core/tests/contracts.test.mjs\n", "false", "true", "false"],
+    ["packages/builder-core/tests/.hidden.test.mjs", "false", "false", "false"],
+    [movedCoreTest, "false", "false", "false"],
     ["packages/builder-core/tests/verification.integration.mjs", "false", "true", "false"],
     ["packages/builder-core/tests/fixtures/runtime.test.mjs", "false", "true", "false"],
-    ["apps/cli/tests/cli.test.mjs", "false", "true", "false", []],
+    [cliTest, "false", "true", "false", []],
     ["apps/cli/src/commands/example.mjs", "false", "true", "false", []],
     ["tests/helpers/installed-fixture-ancestor.mjs", "false", "true", "false", []],
     ["tests/helpers/synthetic-app-transition-admission.mjs", "false", "true", "false", []],
@@ -1706,12 +1739,15 @@ test("repository quality scope classification executes fail-safe Git behavior", 
       ["multilingual/apps/web/src/i18n/locale.ts", allJobGroups],
     ].map(([source, groups]) => [`${templates}/${source}`, "false", "true", "false", groups]),
   ];
+  let cliTestComparison;
   let previousRevision = repositoryQualityWorkflowRevision;
   for (const [path, documentationOnly, generatedProjects, compatibilityProof, expectedGroups] of fileScenarios) {
     const revision = await commitFile(path, "fixture\n", path);
+    if (path === cliTest) cliTestComparison = [previousRevision, revision];
     scenarios.push({
       name: path,
       expectedGroups,
+      readyOverrides: readyOverridesByPath.get(path),
       pushBaseSha: previousRevision,
       pushHeadSha: revision,
       expected: {
@@ -1735,10 +1771,9 @@ test("repository quality scope classification executes fail-safe Git behavior", 
     expected: bothEnabled,
   });
 
-  const testPath = "packages/builder-core/tests/verification.test.mjs";
   const sourcePath = "packages/builder-core/src/verification.mjs";
   await mkdir(dirname(resolve(fixtureRoot, sourcePath)), { recursive: true });
-  for (const [from, to] of [[testPath, sourcePath], [sourcePath, testPath]]) {
+  for (const [from, to] of [[movedCoreTest, sourcePath], [sourcePath, movedCoreTest]]) {
     await git("mv", from, to);
     await git("commit", "--quiet", "-m", "move verification file across the scope boundary");
     const revision = (await git("rev-parse", "HEAD")).stdout.trim();
@@ -1750,6 +1785,24 @@ test("repository quality scope classification executes fail-safe Git behavior", 
     });
     previousRevision = revision;
   }
+
+  const clarityModified = await commitFile(clarityScript, "changed\n", "modify Clarity script");
+  scenarios.push({
+    name: "modified Clarity script", pushBaseSha: previousRevision, pushHeadSha: clarityModified,
+    expected: withoutGeneratedScope, readyOverrides: clarityScope,
+  });
+  const mixedClarityHead = await commitFile("packages/builder-core/src/quality-case.mjs", "core\n", "mix Clarity and core");
+  scenarios.push({
+    name: "Clarity script and core source", pushBaseSha: previousRevision, pushHeadSha: mixedClarityHead,
+    expected: { "generated-projects": "true", "compatibility-proof": "false" },
+  });
+  await git("rm", "--", clarityScript);
+  await git("commit", "--quiet", "-m", "delete Clarity script");
+  previousRevision = (await git("rev-parse", "HEAD")).stdout.trim();
+  scenarios.push({
+    name: "deleted Clarity script", pushBaseSha: mixedClarityHead, pushHeadSha: previousRevision,
+    expected: withoutGeneratedScope, readyOverrides: clarityScope,
+  });
 
   const portfolioFile = `${templates}/portfolio/moved.ts`;
   const emailFile = `${templates}/transactional-email-resend/moved.ts`;
@@ -1790,6 +1843,14 @@ test("repository quality scope classification executes fail-safe Git behavior", 
     pushHeadSha: eventName === "push" ? head : "not-used",
     ...options,
   });
+  const expectedScope = (scope, readyOverrides = {}) => ({
+    "documentation-only": "false",
+    "builder-core-required": scope["documentation-only"] === "true" ? "false" : "true",
+    "cli-contracts-required": scope["documentation-only"] === "true" ? "false" : "true",
+    "cli-lifecycle-required": scope["generated-projects"],
+    ...scope,
+    ...readyOverrides,
+  });
   for (const scenario of scenarios) {
     const events = scenario.eventName ? [scenario.eventName] : ["pull_request", "push"];
     for (const event of events) {
@@ -1798,20 +1859,22 @@ test("repository quality scope classification executes fail-safe Git behavior", 
         expectedGroups: event === "pull_request" ? scenario.expectedGroups : undefined,
       });
       const documentationOnly = ["unchanged revision", "unrelated documentation"].includes(scenario.name) ? "true" : "false";
-      assert.deepEqual(actual, { "documentation-only": documentationOnly, ...scenario.expected }, scenario.name);
+      assert.deepEqual(actual, expectedScope({ "documentation-only": documentationOnly, ...scenario.expected },
+        event === "pull_request" ? scenario.readyOverrides : undefined), `${event}: ${scenario.name}`);
     }
   }
 
-  const activeGeneratedScope = { "documentation-only": "false", ...generatedOnly };
+  assert.deepEqual(await classify("pull_request", ...cliTestComparison, { draft: true, expectedGroups: [] }),
+    expectedScope(generatedOnly), "draft CLI test diff retains the existing classification");
   for (const diffFault of ["listing", "empty", "truncated", "invalid-path", "empty-record", "invalid-utf8"]) {
     assert.deepEqual(await classify("pull_request", mixedBase, portfolioHead, { diffFault, expectedGroups: allJobGroups }),
-      activeGeneratedScope, diffFault);
+      expectedScope(diffFault === "empty" ? generatedOnly : bothEnabled), diffFault);
   }
   await rename(join(fixtureRoot, selector), join(fixtureRoot, "disabled-selector.mjs"));
   assert.deepEqual(await classify("pull_request", mixedBase, portfolioHead, { draft: true, expectedGroups: [] }),
-    activeGeneratedScope, "draft retains app-transition scope without loading the jobs selector");
+    expectedScope(generatedOnly), "draft retains app-transition scope without loading the jobs selector");
   assert.deepEqual(await classify("pull_request", baseRevision, documentationRevision, { expectedGroups: [] }),
-    { "documentation-only": "true", "generated-projects": "false", "compatibility-proof": "false" });
+    expectedScope({ "documentation-only": "true", ...withoutGeneratedScope }));
   await assert.rejects(classify("pull_request", mixedBase, portfolioHead),
     error => error.code === 1 && error.stderr.includes("select-generated-jobs.mjs"));
 });

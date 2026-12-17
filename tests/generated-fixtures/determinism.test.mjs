@@ -446,8 +446,8 @@ test("compiled project generation matches every committed fixture identifier", a
 
 test("generated app enforces the installed released provider boundaries", async (context) => {
   const selected = generatedFixtureShardIdentifiers(process.env.EGERIA_GENERATED_FIXTURE_SHARD);
-  if (!selected.includes(generatedFixtureContracts[0].identifier)) {
-    context.skip("The released provider boundary is verified on fixture shard 1.");
+  if (!selected.includes(generatedFixtureContracts[2].identifier)) {
+    context.skip("The released provider boundary runs on the shard containing the third fixture.");
     return;
   }
 
