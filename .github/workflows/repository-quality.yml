@@ -26,7 +26,6 @@ jobs:
       documentation-only: ${{ steps.classify.outputs.documentation-only }}
       builder-core-required: ${{ steps.classify.outputs.builder-core-required }}
       cli-contracts-required: ${{ steps.classify.outputs.cli-contracts-required }}
-      cli-lifecycle-required: ${{ steps.classify.outputs.cli-lifecycle-required }}
     steps:
       - name: Check out repository history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -225,8 +224,6 @@ jobs:
             documentation_only="false"
           fi
 
-          generated_jobs_scope="$generated_projects"
-          cli_lifecycle_required="$generated_projects"
           builder_core_required="true"
           cli_contracts_required="true"
           if [[ "$documentation_only" == "true" ]]; then
@@ -243,7 +240,6 @@ jobs:
               ;;
             cli-tests)
               builder_core_required="false"
-              generated_projects="false"
               ;;
           esac
 
@@ -252,9 +248,8 @@ jobs:
           printf 'documentation-only=%s\n' "$documentation_only" >> "$GITHUB_OUTPUT"
           printf 'builder-core-required=%s\n' "$builder_core_required" >> "$GITHUB_OUTPUT"
           printf 'cli-contracts-required=%s\n' "$cli_contracts_required" >> "$GITHUB_OUTPUT"
-          printf 'cli-lifecycle-required=%s\n' "$cli_lifecycle_required" >> "$GITHUB_OUTPUT"
 
-          if [[ "$generated_jobs_scope" == "false" || ( "$EVENT_NAME" == "pull_request" && "$PULL_REQUEST_DRAFT" == "true" ) ]]; then
+          if [[ "$generated_projects" == "false" || ( "$EVENT_NAME" == "pull_request" && "$PULL_REQUEST_DRAFT" == "true" ) ]]; then
             printf '%s\n' 'generated-jobs-required=false' 'generated-jobs-matrix={"include":[]}' >> "$GITHUB_OUTPUT"
           elif [[ "$scope_error" == "true" || "$EVENT_NAME" == "push" ]]; then
             node scripts/select-generated-jobs.mjs --all
@@ -339,7 +334,7 @@ jobs:
     needs: [scope]
     if: >-
       (github.event_name == 'push' || (github.event_name == 'pull_request' && !github.event.pull_request.draft))
-      && needs.scope.outputs.cli-lifecycle-required == 'true'
+      && needs.scope.outputs.generated-projects == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -386,10 +381,10 @@ jobs:
         shell: bash
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
-          CLI_LIFECYCLE_REQUIRED: ${{ needs.scope.outputs.cli-lifecycle-required }}
+          GENERATED_REQUIRED: ${{ needs.scope.outputs.generated-projects }}
           MATRIX_RESULT: ${{ needs.cli-lifecycle-cases.result }}
         run: |
-          case "$SCOPE_RESULT:$CLI_LIFECYCLE_REQUIRED:$MATRIX_RESULT" in
+          case "$SCOPE_RESULT:$GENERATED_REQUIRED:$MATRIX_RESULT" in
             success:true:success|success:false:skipped) exit 0 ;;
             *) printf '%s\n' 'CLI lifecycle verification did not complete successfully.' >&2; exit 1 ;;
           esac

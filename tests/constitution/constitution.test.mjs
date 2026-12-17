@@ -150,7 +150,7 @@ exec "${gitPath}" "$@"
       });
     assert.deepEqual(
       entries.map(([name]) => name).toSorted(),
-      ["builder-core-required", "cli-contracts-required", "cli-lifecycle-required", "compatibility-proof",
+      ["builder-core-required", "cli-contracts-required", "compatibility-proof",
         "documentation-only", "generated-jobs-matrix", "generated-jobs-required", "generated-projects"],
     );
     if (input.diffFault === "quiet") await assert.rejects(access(listingProbe), { code: "ENOENT" });
@@ -514,9 +514,7 @@ function assertQualityMatrixSummary(job, identifier, matrixJob) {
   assert.equal(step.shell, "bash");
   assert.deepEqual(step.env, {
     SCOPE_RESULT: "${{ needs.scope.result }}",
-    ...(identifier === "cli-lifecycle"
-      ? { CLI_LIFECYCLE_REQUIRED: "${{ needs.scope.outputs.cli-lifecycle-required }}" }
-      : { GENERATED_REQUIRED: "${{ needs.scope.outputs.generated-projects }}" }),
+    GENERATED_REQUIRED: "${{ needs.scope.outputs.generated-projects }}",
     MATRIX_RESULT: "${{ needs." + matrixJob + ".result }}",
   });
 }
@@ -588,10 +586,7 @@ function assertConsolidatedRepositoryQualityWorkflow(source, workflow) {
   const expectedScheduling = {
     scope: {},
     "builder-and-packages": { condition: summaryCondition, needs: ["scope"] },
-    "cli-lifecycle-cases": {
-      condition: "(" + ordinaryQualityEvent + ") && needs.scope.outputs.cli-lifecycle-required == 'true'",
-      needs: ["scope"],
-    },
+    "cli-lifecycle-cases": { condition: generatedQualityEvent, needs: ["scope"] },
     "cli-lifecycle": { condition: summaryCondition, needs: ["scope", "cli-lifecycle-cases"] },
     "generated-project-fixtures": { condition: generatedQualityEvent, needs: ["scope"] },
     "generated-projects": { condition: summaryCondition, needs: ["scope", "generated-project-fixtures"] },
@@ -650,7 +645,6 @@ function assertConsolidatedRepositoryQualityWorkflow(source, workflow) {
     "documentation-only": "${{ steps.classify.outputs.documentation-only }}",
     "builder-core-required": "${{ steps.classify.outputs.builder-core-required }}",
     "cli-contracts-required": "${{ steps.classify.outputs.cli-contracts-required }}",
-    "cli-lifecycle-required": "${{ steps.classify.outputs.cli-lifecycle-required }}",
   });
   assert.deepEqual(scopeStep?.env, {
     EVENT_NAME: "${{ github.event_name }}",
@@ -1483,7 +1477,6 @@ test("quality summaries refuse incomplete selected matrices", async () => {
   const workflow = parse(await readRepositoryFile(".github/workflows/repository-quality.yml"));
   for (const identifier of ["cli-lifecycle", "generated-projects", "generated-fixtures"]) {
     const job = workflow.jobs[identifier];
-    const requiredVariable = identifier === "cli-lifecycle" ? "CLI_LIFECYCLE_REQUIRED" : "GENERATED_REQUIRED";
     assert.equal(job.steps.length, 1, identifier);
     const { run } = job.steps[0];
     for (const [scope, required, matrix, expected] of [
@@ -1505,7 +1498,7 @@ test("quality summaries refuse incomplete selected matrices", async () => {
           cwd: repositoryRoot,
           timeout: 3000,
           maxBuffer: 16 * 1024,
-          env: { PATH: process.env.PATH, SCOPE_RESULT: scope, [requiredVariable]: required, MATRIX_RESULT: matrix },
+          env: { PATH: process.env.PATH, SCOPE_RESULT: scope, GENERATED_REQUIRED: required, MATRIX_RESULT: matrix },
         });
       } catch (error) {
         assert.equal(error.killed, false, input);
@@ -1594,7 +1587,7 @@ test("repository quality scope classification executes fail-safe Git behavior", 
     ["docs/governance/shared-test-deployment.md", clarityScope],
     [coreTest, coreOnlyScope],
     [movedCoreTest, coreOnlyScope],
-    [cliTest, { "builder-core-required": "false", "generated-projects": "false" }],
+    [cliTest, { "builder-core-required": "false" }],
   ]);
   const scenarios = [
     {
@@ -1847,7 +1840,6 @@ test("repository quality scope classification executes fail-safe Git behavior", 
     "documentation-only": "false",
     "builder-core-required": scope["documentation-only"] === "true" ? "false" : "true",
     "cli-contracts-required": scope["documentation-only"] === "true" ? "false" : "true",
-    "cli-lifecycle-required": scope["generated-projects"],
     ...scope,
     ...readyOverrides,
   });

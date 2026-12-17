@@ -73,9 +73,10 @@ comparison succeeds and every changed path belongs to one recognized class.
 Changes confined to the workflow's exact Clarity paths keep certification,
 admission, build, public package, and repository policy checks. Standalone
 top-level builder-core test changes run their owning suite. Changes confined to
-the compiled CLI test file run the CLI contracts and lifecycle matrix. Mixed
-and unclassified changes keep their applicable suites. Comparison failures
-select the full scope. The workflow owns the exact path and trigger rules.
+the compiled CLI test file run the CLI contracts, lifecycle matrix, generated
+project and fixture checks, and app-transition visual checks. Mixed and
+unclassified changes keep their applicable suites. Comparison failures select
+the full scope. The workflow owns the exact path and trigger rules.
 [Repository quality workflow](../../.github/workflows/repository-quality.yml)
 
 Repository quality divides the four analytics lifecycle journeys between two
