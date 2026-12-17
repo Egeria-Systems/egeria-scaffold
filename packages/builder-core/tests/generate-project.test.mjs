@@ -136,26 +136,55 @@ test("default generation preserves state-last verification and supports exact re
 });
 
 test("application environment jobs state reconstructs its exact installed deployment context", async () => {
-  for (const persistence of [false, true]) {
+  for (const [profile, persistence, lockfileVersion] of [
+    ["portfolio", false, "portfolio-0.11.7-foundation-next-16.4.5-standards-0.3.0"],
+    ["app", false, "app-0.3.0-next-16.4.5-standards-0.3.0"],
+    ["app", true, "app-0.2.7-persistence-next-16.4.5-standards-0.3.0"],
+  ]) {
     await withTestRoot(async owner => {
       const checks = persistence
         ? [...generatedChecks.slice(0, 3), "cloudflare-types", ...generatedChecks.slice(3), "worker-integration", "binding-integration"]
         : [...generatedChecks, "worker-integration"];
-      const verifier = createFakeVerifier({ verify: async () => ({ ok: true, value: { checks } }) });
+      const expectedLock = await readFile(recipeLockfiles.createRecipeLockfileUrl(lockfileVersion));
       const context = core.createApplicationEnvironmentRenderingContext(persistence, false, true);
-      const result = assertSuccess(await core.generateProject({
-        request: { profile: "app", projectName: "jobs-environment", displayName: "Jobs Environment", backgroundJobDelivery: true, ...(persistence ? { applicationPersistence: true } : {}) },
-        destination: join(owner, "jobs-environment"), verifier: verifier.verifier, renderingContext: context,
-      }));
+      const request = {
+        profile, projectName: `jobs-${profile}`, displayName: `Jobs ${profile}`, backgroundJobDelivery: true,
+        ...(persistence ? { applicationPersistence: true } : {}),
+      };
+      const generate = async (name, contextInput = {}) => {
+        const verifier = createFakeVerifier({
+          prepare: verifierModule.prepareLockfile,
+          async verify(root) {
+            assert.deepEqual(await readFile(join(root, "pnpm-lock.yaml")), expectedLock);
+            return { ok: true, value: { checks } };
+          },
+        });
+        const result = assertSuccess(await core.generateProject({
+          request, destination: join(owner, name), verifier: verifier.verifier, ...contextInput,
+        }));
+        assert.deepEqual(verifier.calls, ["prepare-lockfile", "verify-isolated-copy"]);
+        return result;
+      };
+      const result = await generate("explicit", { renderingContext: context });
+      assert.deepEqual(result.state.origin, { profile, recipeVersion: profile === "portfolio" ? "0.12.0" : "0.3.0" });
+      if (profile === "portfolio" || persistence) {
+        const implicit = await generate("implicit");
+        assert.deepEqual(implicit.state, result.state);
+        assert.deepEqual(await snapshotFileBytes(implicit.destination), await snapshotFileBytes(result.destination));
+      }
       const reader = core.createFileSystemRepositoryReader(result.destination);
       const snapshot = assertSuccess(await core.readVerifiedProjectSnapshot(reader, core.createApplicationEnvironmentRenderingContext()));
       assert.deepEqual(snapshot.renderingContext, core.createApplicationEnvironmentRenderingContext(persistence, true, true));
       assert.deepEqual(await core.doctorRepository({ reader, catalog: snapshot.catalog, profiles: snapshot.profiles, projectSchemaVersion: "2.0.0" }), { healthy: true, diagnostics: [] });
-      for (const [identifier, version] of [["background-job-delivery", "0.2.0"], ["deployment-cloudflare", persistence ? "0.10.0" : "0.9.0"], ["site-routing", "0.4.0"]]) {
+      const retiredVersions = [
+        ["background-job-delivery", "0.2.0"],
+        ["deployment-cloudflare", persistence ? "0.10.0" : "0.9.0"],
+        ...(profile === "app" ? [["site-routing", "0.4.0"]] : []),
+      ];
+      for (const [identifier, version] of retiredVersions) {
         const mixed = { ...result.state, installedCapabilities: result.state.installedCapabilities.map(capability => capability.identifier === identifier ? { ...capability, version } : capability) };
         assert.equal(core.parseStateJson(JSON.stringify(mixed), "2.0.0").ok, false);
       }
-      assert.deepEqual(verifier.calls, ["prepare-lockfile", "verify-isolated-copy"]);
     });
   }
 });
@@ -184,7 +213,8 @@ test("environment analytics generation verifies and infers the selected candidat
 
 test("application environment generation rejects invalid contexts before destination or verifier access", async (context) => {
   const candidate = core.createApplicationEnvironmentRenderingContext();
-  for (const [name, renderingContext] of [
+  const jobs = core.createApplicationEnvironmentRenderingContext(false, false, true);
+  for (const [name, renderingContext, selection = {}] of [
     ["null", null],
     ["a current legacy policy on released Standards", { ...candidate, retainDependencyPolicy: currentLegacyDependencyPolicy }],
     ["undefined", undefined],
@@ -193,12 +223,13 @@ test("application environment generation rejects invalid contexts before destina
     ["mixed catalog", { ...candidate, catalogSnapshot: { ...candidate.catalogSnapshot, schemaVersion: "retired" } }],
     ["malformed profiles", { ...candidate, profiles: undefined }],
     ["invalid dependency policy", { ...candidate, retainDependencyPolicy: false }],
+    ["unknown jobs descriptor", { ...jobs, catalogSnapshot: { ...jobs.catalogSnapshot, backgroundJobDelivery: "unsupported" } }, { backgroundJobDelivery: true }],
   ]) {
     await context.test(name, async () => {
       let destinationReads = 0;
       let verifierReads = 0;
       const result = await core.generateProject({
-        request: { profile: "portfolio", projectName: "target-example", displayName: "Target Example" },
+        request: { profile: "portfolio", projectName: "target-example", displayName: "Target Example", ...selection },
         renderingContext,
         get destination() { destinationReads += 1; return ""; },
         get verifier() { verifierReads += 1; throw new Error("unexpected verifier access"); },
@@ -1061,14 +1092,14 @@ function createFakeVerifier(options = {}) {
     roots,
     preStateInferences,
     verifier: {
-      async prepareLockfile(root) {
+      async prepareLockfile(root, project) {
         calls.push("prepare-lockfile");
         roots.push(root);
         assert.equal(await exists(join(root, ".egeria/state.json")), false);
         assert.equal(await exists(join(root, ".egeria/migrations.jsonl")), false);
 
         if (options.prepare !== undefined) {
-          return options.prepare(root);
+          return options.prepare(root, project);
         }
 
         await writeFile(join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");

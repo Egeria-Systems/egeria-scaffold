@@ -53,14 +53,12 @@ test("credential-bearing workflow steps forbid package and direct OpenNext build
 
 const expectedJobTitles = {
   portfolio: [
-    "portfolio jobs generation verifies its actual runtime before persisting confirmed state",
     "portfolio environment jobs prepare all targets with independent selected services {}",
   ],
   site: [
-    "site jobs generation verifies its actual runtime before persisting confirmed state",
     'site environment jobs prepare all targets with independent selected services {"transactionalEmailResend":true,"multilingual":true}',
   ],
-  "app-runtime": ["app jobs generation verifies its actual runtime before persisting confirmed state"],
+  "site-runtime": ["site jobs generation verifies its actual runtime before persisting confirmed state"],
   "app-environment-persistence": ['app environment jobs prepare all targets with independent selected services {"applicationPersistence":true}'],
   "app-environment-persistence-email": ['app environment jobs prepare all targets with independent selected services {"applicationPersistence":true,"transactionalEmailResend":true}'],
 };
@@ -74,6 +72,8 @@ function assertGeneratedJobsOutputs(required, encodedMatrix, expectedGroups) {
   const hostedTitles = Object.values(expectedJobTitles).flat();
   const excludedTitles = [
     ...hostedTitles.flatMap(title => [`prefix ${title}`, `${title} extra`]),
+    "portfolio jobs generation verifies its actual runtime before persisting confirmed state",
+    "app jobs generation verifies its actual runtime before persisting confirmed state",
     "independent email-only site verifies its actual HTTP sender without jobs or persistence",
     "unknown jobs generation verifies its actual runtime before persisting confirmed state",
     "app environment jobs prepare all targets with independent selected services {}",
@@ -82,7 +82,7 @@ function assertGeneratedJobsOutputs(required, encodedMatrix, expectedGroups) {
   ];
   for (const row of matrix.include) {
     assert.deepEqual(Object.keys(row).sort(), ["group", "profile", "test-pattern"]);
-    assert.equal(row.profile, row.group.startsWith("app-") ? "app" : row.group);
+    assert.equal(row.profile, row.group.split("-", 1)[0]);
     const selector = new RegExp(row["test-pattern"], "u");
     assert.deepEqual(hostedTitles.filter(title => selector.test(title)), expectedJobTitles[row.group]);
     assert.deepEqual(excludedTitles.filter(title => selector.test(title)), []);
@@ -1668,8 +1668,8 @@ test("repository quality scope classification executes fail-safe Git behavior", 
   ];
 
 
-  const appGroups = allJobGroups.slice(2);
-  const emailGroups = ["site", "app-environment-persistence-email"];
+  const appGroups = allJobGroups.filter(group => group.startsWith("app-"));
+  const emailGroups = ["site", "site-runtime", "app-environment-persistence-email"];
   const templates = "packages/builder-core/templates";
   const fileScenarios = [
     ["UNRELATED.md", "true", "false", "false"],
@@ -1691,7 +1691,7 @@ test("repository quality scope classification executes fail-safe Git behavior", 
     ["packages/builder-core/lockfiles/example.yaml", "false", "true", "false"],
     ...[
       ["portfolio/example.ts", ["portfolio"]],
-      ["site/example.ts", ["site", ...appGroups]],
+      ["site/example.ts", ["site", "site-runtime", ...appGroups]],
       ["multilingual/nested/unusual\\nfile name.ts", ["site"]],
       ["transactional-email-resend/example.ts", emailGroups],
       ["application-persistence/example.ts", appGroups],
