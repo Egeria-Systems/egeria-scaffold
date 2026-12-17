@@ -112,7 +112,7 @@ function sourceLocation(file, line, column, packageRoot = "") {
   }
 }
 
-function outputObservation(line, skeletonOutput, skeletonError, visualOutput) {
+export function outputObservation(line, skeletonOutput, skeletonError, visualOutput) {
   const text = stripVTControlCharacters(line).trim();
   const prefix = /^((?:apps|packages|proofs)\/[\w.-]+) [\w:-]+: (.+)$/u.exec(text);
   const message = prefix?.[2] ?? text;
@@ -387,6 +387,53 @@ async function runChild(step, log, setActive) {
     diagnostic, log: logPublished ? log : null, capture, exitCode, signal, launchError, cleanup, ...drainEvidence };
 }
 
+export async function runKernelSchedule(runGroup, includeFixedVisuals = false) {
+  await runGroup("test:constitution");
+  await runGroup("test:package-boundaries");
+  const [coreBuild, observabilityBuild, cliBuild] = await runGroup("build:builder", [
+    packageScript("builder-core", "build"),
+    packageScript("observability", "build"),
+    steps => buildSucceeded(steps[0]) ? packageScript("cli", "build") : blocked("cli build", "builder-core build"),
+  ]);
+  const coreReady = buildSucceeded(coreBuild);
+  const observabilityReady = buildSucceeded(observabilityBuild);
+  const cliReady = buildSucceeded(cliBuild);
+  const packet = "tests/client-journey/synthetic-client-packet.test.mjs";
+
+  await runGroup("test:synthetic-client-journey", coreReady ? undefined : [
+    { name: packet, executable: process.execPath, args: ["--test", packet] },
+    blocked("tests/client-journey/environment-composition.test.mjs", "builder-core build"),
+  ]);
+  await runGroup("test:generated-fixtures", coreReady && cliReady ? undefined : [
+    blocked("test:generated-fixtures", coreReady ? "cli build" : "builder-core build"),
+  ]);
+  await runGroup("test:packages", observabilityReady ? undefined : [
+    packageScript("standards", "test"),
+    blocked("observability test", "observability build"),
+  ]);
+  await runGroup("lint:builder", coreReady ? undefined : [
+    blocked("cli lint", "builder-core build"),
+    packageScript("builder-core", "lint"),
+    packageScript("standards", "lint"),
+    packageScript("observability", "lint"),
+    rootScript("check:copy-externalization"),
+  ]);
+  await runGroup("typecheck:builder", coreReady ? undefined : [
+    blocked("cli typecheck", "builder-core build"),
+    packageScript("builder-core", "typecheck"),
+    packageScript("observability", "typecheck"),
+  ]);
+  await runGroup("test:cli", coreReady ? undefined : [blocked("test:cli", "builder-core build")]);
+  await runGroup("test:builder-core", observabilityReady ? undefined : [
+    blocked("test:builder-core", "observability build"),
+  ]);
+  await runGroup(fixedRootGroup, [rootScript(includeFixedVisuals ? fixedVisualScript : fixedRootGroup)]);
+  await runGroup("test:capability-certification");
+  await runGroup("check:capability-certification");
+  await runGroup("test:generated-jobs");
+  await runGroup("changeset:status");
+}
+
 async function main(includeFixedVisuals) {
   const fixedRootScript = includeFixedVisuals ? fixedVisualScript : fixedRootGroup;
   const directory = mkdtempSync(join(resolve(tmpdir()), "builder-kernel-"));
@@ -461,50 +508,7 @@ async function main(includeFixedVisuals) {
   }
 
   try {
-    await runGroup("test:constitution");
-    await runGroup("test:package-boundaries");
-    const [coreBuild, observabilityBuild, cliBuild] = await runGroup("build:builder", [
-      packageScript("builder-core", "build"),
-      packageScript("observability", "build"),
-      steps => buildSucceeded(steps[0]) ? packageScript("cli", "build") : blocked("cli build", "builder-core build"),
-    ]);
-    const coreReady = buildSucceeded(coreBuild);
-    const observabilityReady = buildSucceeded(observabilityBuild);
-    const cliReady = buildSucceeded(cliBuild);
-    const packet = "tests/client-journey/synthetic-client-packet.test.mjs";
-
-    await runGroup("test:synthetic-client-journey", coreReady ? undefined : [
-      { name: packet, executable: process.execPath, args: ["--test", packet] },
-      blocked("tests/client-journey/environment-composition.test.mjs", "builder-core build"),
-    ]);
-    await runGroup("test:generated-fixtures", coreReady && cliReady ? undefined : [
-      blocked("test:generated-fixtures", coreReady ? "cli build" : "builder-core build"),
-    ]);
-    await runGroup("test:packages", observabilityReady ? undefined : [
-      packageScript("standards", "test"),
-      blocked("observability test", "observability build"),
-    ]);
-    await runGroup("lint:builder", coreReady ? undefined : [
-      blocked("cli lint", "builder-core build"),
-      packageScript("builder-core", "lint"),
-      packageScript("standards", "lint"),
-      packageScript("observability", "lint"),
-      rootScript("check:copy-externalization"),
-    ]);
-    await runGroup("typecheck:builder", coreReady ? undefined : [
-      blocked("cli typecheck", "builder-core build"),
-      packageScript("builder-core", "typecheck"),
-      packageScript("observability", "typecheck"),
-    ]);
-    await runGroup("test:cli", coreReady ? undefined : [blocked("test:cli", "builder-core build")]);
-    await runGroup("test:builder-core", observabilityReady ? undefined : [
-      blocked("test:builder-core", "observability build"),
-    ]);
-    await runGroup(fixedRootGroup, [rootScript(fixedRootScript)]);
-    await runGroup("test:capability-certification");
-    await runGroup("check:capability-certification");
-    await runGroup("test:generated-jobs");
-    await runGroup("changeset:status");
+    await runKernelSchedule(runGroup, includeFixedVisuals);
   } finally {
     process.off("SIGINT", onInterrupt);
     process.off("SIGTERM", onTerminate);

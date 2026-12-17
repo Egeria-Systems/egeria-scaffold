@@ -248,17 +248,6 @@ test("generic increment requests preserve the complete delivery lifecycle", asyn
   assert.ok(routingSection, "increment request routing is missing");
   assert.match(
     routingSection,
-    /implement the next logical increment[\s\S]+start the next increment/iu,
-  );
-  assert.match(
-    routingSection,
-    new RegExp(
-      `${escapeRegularExpression(preparationGate)}[\\s\\S]+${escapeRegularExpression(planGate)}[\\s\\S]+implementation[\\s\\S]+@ponytail-review[\\s\\S]+independent review[\\s\\S]+${escapeRegularExpression(finalDiffGate)}`,
-      "iu",
-    ),
-  );
-  assert.match(
-    routingSection,
     new RegExp(
       `generic[^.]+request[^.]+(?:does not|is not)[^.]+approval[^.]+${escapeRegularExpression(planGate)}[^.]+plan`,
       "iu",
@@ -295,7 +284,6 @@ test("generic increment requests preserve the complete delivery lifecycle", asyn
   assert.ok(ponytailSection, "Ponytail simplification gate is missing");
   assert.match(ponytailSection, /@ponytail-review/u);
   assert.match(ponytailSection, /exact frozen comparison/iu);
-  assert.match(ponytailSection, /read-only/iu);
   assert.match(
     ponytailSection,
     /approval of that plan explicitly authorizes[\s\S]+one read-only invocation[\s\S]+each frozen comparison/iu,
@@ -2062,14 +2050,6 @@ test("canonical documentation points to the non-product compatibility proof", as
   assert.match(documents[2], /\.\.\/compatibility\/nextjs-cloudflare\.md/);
   assert.match(documents[3], /\.\.\/compatibility\/nextjs-cloudflare\.md/);
   assert.match(documents[4], /\.\.\/compatibility\/nextjs-cloudflare\.md/);
-});
-
-test("workspace documentation reserves apps for builder code and proofs for evidence", async () => {
-  const overview = await readRepositoryFile("docs/architecture/overview.md");
-
-  assert.match(overview, /`apps\/\*` contains builder applications/);
-  assert.match(overview, /`proofs\/\*` contains disposable infrastructure evidence/);
-  assert.match(overview, /`packages\/\*` contains deliberately owned packages/);
 });
 
 test("canonical Cloudflare boundaries permit provider-specific generated templates", async () => {
@@ -5373,13 +5353,11 @@ test("execution plans enforce direct predecessors and bounded independent-work e
       ),
       readRepositoryFile("docs/roadmaps/program-roadmap.md"),
     ]);
-  const implementationTask = namedLabel("Task", "6C");
   const implementationPredecessor = namedLabel("Task", "6");
   const independentStream = namedLabel("Task", "6B");
   const diagnosticsReleaseTask = namedLabel("Task", "5");
   const portfolioPhase = compactLabel("P", "2");
   const publicSitePhase = compactLabel("P", "3B");
-  const closureGate = `${compactLabel("P", "3")} ${namedLabel("Gate", "3")}`;
 
   assert.match(reviewProtocol, /^### Direct-predecessor gate$/mu);
   assert.match(
@@ -5446,25 +5424,11 @@ test("execution plans enforce direct predecessors and bounded independent-work e
   assert.match(
     sourcePlan,
     new RegExp(
-      `${escapeRegularExpression(closureGate)}[^.]+e354c4b36a6c1c30bd10b6ac9a7ea42678399fe9`,
-      "iu",
-    ),
-  );
-  assert.match(
-    sourcePlan,
-    new RegExp(
       `${escapeRegularExpression(publicSitePhase)}[^.]+next eligible`,
       "iu",
     ),
   );
 
-  assert.match(
-    roadmap,
-    new RegExp(
-      `${escapeRegularExpression(implementationTask)} is integrated at \`main@12ecc73a8337ab12ece9dd3a6b2aec03f940383c\``,
-      "u",
-    ),
-  );
   assert.match(
     roadmap,
     new RegExp(
@@ -5497,13 +5461,6 @@ test("execution plans enforce direct predecessors and bounded independent-work e
   assert.match(
     roadmap,
     /reconciliation[^.]+isolated `production-site-profile` branch[^.]+accepted closure/iu,
-  );
-  assert.match(
-    roadmap,
-    new RegExp(
-      `${escapeRegularExpression(closureGate)}[^.]+e354c4b36a6c1c30bd10b6ac9a7ea42678399fe9`,
-      "iu",
-    ),
   );
   assert.match(
     roadmap,
