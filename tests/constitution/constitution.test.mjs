@@ -3251,7 +3251,6 @@ test("Calendly uses one exact protected manual deployment through verified closu
   const source = await readRepositoryFile(".github/workflows/booking-calendly-certification.yml");
   const policy = await readRepositoryFile("docs/governance/shared-test-deployment.md");
   const workflow = parse(source);
-  const qualityWorkflow = parse(await readRepositoryFile(".github/workflows/repository-quality.yml"));
   assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
   const inputs = workflow.on.workflow_dispatch.inputs;
   assert.deepEqual(Object.keys(inputs).sort(), ["analytics_cleanup_run_id", "analytics_exercise_run_id", "calendly_closed_run_id", "expected_revision"]);
@@ -3278,7 +3277,6 @@ test("Calendly uses one exact protected manual deployment through verified closu
   assert.deepEqual(checkout.with, { "fetch-depth": 0, ref: "${{ github.sha }}", "persist-credentials": false });
   assert.equal(isPinnedGitHubActionReference(steps["Set up pnpm and Node.js"].uses, "pnpm/setup"), true);
   assert.equal(steps["Verify approved revision"].run, "node scripts/verify-approved-revision.mjs");
-  const lifecycleGroups = qualityWorkflow.jobs["cli-lifecycle-cases"].strategy.matrix.group;
   const compiledCliTest = "pnpm --filter @egeria-systems/cli run test";
   assert.equal(cliVerification.if, job.if);
   assert.equal(cliVerification["runs-on"], "ubuntu-24.04");
@@ -3290,7 +3288,7 @@ test("Calendly uses one exact protected manual deployment through verified closu
   assert.deepEqual(cliVerification.strategy, {
     "fail-fast": false,
     "max-parallel": 4,
-    matrix: { group: ["contracts", ...lifecycleGroups] },
+    matrix: { group: ["contracts", "analytics", "contact", "booking-and-multilingual", "app-transitions", "foundation-optionals"] },
   });
   assert.deepEqual(cliVerification.steps, [
     checkout,
