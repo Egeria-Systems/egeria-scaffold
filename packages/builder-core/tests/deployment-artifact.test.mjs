@@ -592,7 +592,9 @@ test("native fetch cancellation requires successful headers and preserves every 
 test("guarded development rendering uses standards ownership for both current entry points", async () => {
   const core = await import("../dist/index.js");
   const request = { profile: "portfolio", projectName: "guarded-development", displayName: "Guarded Development", packageVersions: core.verifiedCapabilityPackageVersions };
-  const candidate = await core.renderSkeleton(request, core.createApplicationEnvironmentRenderingContext());
+  const { currentViteDependencyPolicy } = await import("../dist/generation/recipe-lockfile-versions.js");
+  const context = { ...core.createApplicationEnvironmentRenderingContext(), retainDependencyPolicy: currentViteDependencyPolicy };
+  const candidate = await core.renderSkeleton(request, context);
   const current = await core.renderSkeleton(request);
   assert.equal(candidate.ok, true); assert.equal(current.ok, true);
   for (const path of ["apps/web/scripts/browser-development-server.ts", "apps/web/playwright.dev.config.ts"]) {
