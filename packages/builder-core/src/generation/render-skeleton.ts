@@ -332,7 +332,7 @@ function enrichApplicationManifest(
       }
       const patchedVite = dependencyPolicy === currentViteDependencyPolicy;
       const viteVersion = patchedVite ? "8.2.6" : "8.2.4";
-      const rolldownVersion = patchedVite ? "1.2.18" : "1.2.5";
+      const rolldownVersion = patchedVite ? "1.2.19" : "1.2.5";
       if (!patchedVite) {
         workspaceSource = workspaceSource.replace("minimumReleaseAgeExclude:\n", 'minimumReleaseAgeExclude:\n  - "vite@8.2.4"\n');
       }

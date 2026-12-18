@@ -422,7 +422,7 @@ test(`${preparation} visual ${mode} preserve captures and receipts without retai
     assert.equal(result.project.sourceProject.recipeVersion, "0.12.0");
     assert.equal(result.project.targetProject.schemaVersion, "2.0.0");
     assert.equal(result.project.targetProject.recipeVersion, "0.3.0");
-    assert.equal(result.project.files.find(({ path }) => path === "pnpm-lock.yaml").sha256, "a5cf5a0ccbd995c2cf921790692b16a382c368cb9ac5634080e0888bb3fd45b7");
+    assert.equal(result.project.files.find(({ path }) => path === "pnpm-lock.yaml").sha256, "73b4b9501397f120a1b8f74797e5f17f467578e80c2642109ff32f3bb44fb13d");
     assert.ok(result.influencingFingerprints.some(({ path }) => path === "patches/next-eslint-plugin-next.patch"));
     const globPatch = "patches/glob-unbundled-entries.patch";
     assert.deepEqual(result.project.files.filter(file => file.path === globPatch), [
@@ -792,7 +792,7 @@ test("fresh comparison measures stable unaccepted inputs without granting lifecy
   await writeFile(join(h.root, sourcePath), Buffer.concat([await readFile(join(h.root, sourcePath)), Buffer.from("\n/* fresh measurement source */\n")]));
   const prepared = h.preparedProjects.get("none");
   const targetLockfileFingerprint = "sha256:" + sha256(prepared.files.find(file => file.path === "pnpm-lock.yaml").content);
-  assert.equal(targetLockfileFingerprint, "sha256:a5cf5a0ccbd995c2cf921790692b16a382c368cb9ac5634080e0888bb3fd45b7");
+  assert.equal(targetLockfileFingerprint, "sha256:73b4b9501397f120a1b8f74797e5f17f467578e80c2642109ff32f3bb44fb13d");
   const patchPath = "patches/glob-unbundled-entries.patch";
   const patchFingerprint = "sha256:" + sha256(prepared.files.find(file => file.path === patchPath).content);
   assert.equal(patchFingerprint, "sha256:d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca");

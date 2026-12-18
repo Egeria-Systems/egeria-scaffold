@@ -673,10 +673,10 @@ test("archived site approval refuses changed state bytes and a fresh dependency 
     assert.deepEqual(repository.writes, []);
     assertUnchanged(repository, snapshotFiles(source));
     if (source === fresh) {
-      assert.equal(core.fingerprintFileContent(source.get("pnpm-lock.yaml")), "sha256:193a285f5ddd3166987e3e2be65c7739f377dcebb54e3e8d64ec27cd5dc14049");
+      assert.equal(core.fingerprintFileContent(source.get("pnpm-lock.yaml")), "sha256:bc8944ad4add6ec74f6f555b07ad3851bd992f83d003957421a5864584ac3300");
       const applied = await invokeApply(repository, { toProfile: "app", approvedPlanFingerprint: replanned.planFingerprint });
       assert.equal(applied.result.ok, true, JSON.stringify(applied.result));
-      assert.equal(core.fingerprintFileContent(repository.files.get("pnpm-lock.yaml")), "sha256:a5cf5a0ccbd995c2cf921790692b16a382c368cb9ac5634080e0888bb3fd45b7");
+      assert.equal(core.fingerprintFileContent(repository.files.get("pnpm-lock.yaml")), "sha256:73b4b9501397f120a1b8f74797e5f17f467578e80c2642109ff32f3bb44fb13d");
     }
   }
 });

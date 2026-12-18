@@ -222,15 +222,15 @@ test("current and retained generated graphs bind their counts and reject blockin
       await writeFile(join(crossed.directory, "pnpm-workspace.yaml"), workspace);
       assert.equal((await inspectDependencyAuditInputs(crossed.directory)).graph, null);
     }
-    for (const [suffix, lock, workspace, countDelta] of [
+    for (const [suffix, lock, workspace, countDelta, additionalOptionalDevDependencies = 0] of [
       ["", archived.get("pnpm-lock.yaml"), archived.get("pnpm-workspace.yaml"), 0],
       [previousSuffix, previousLock, previousWorkspace, 1],
       [currentSuffix, legacyLock, retainedWorkspace, 1],
       [releasedSuffix, retainedReleasedLock, retainedWorkspace, -10],
       [renewedSuffix, releasedLock, semverWorkspace, -10],
       [currentLegacySuffix, currentLegacyLock, semverWorkspace, 1],
-      [viteReleasedSuffix, newReleasedLock, newWorkspace, -10],
-      [viteLegacySuffix, newLegacyLock, newWorkspace, 1],
+      [viteReleasedSuffix, newReleasedLock, newWorkspace, -10, 5],
+      [viteLegacySuffix, newLegacyLock, newWorkspace, 1, 5],
     ]) {
       const id = family + suffix;
       const { directory, input, adapters } = await fixture(t);
@@ -239,8 +239,12 @@ test("current and retained generated graphs bind their counts and reject blockin
       const recognized = await inspectDependencyAuditInputs(directory);
       assert.equal(recognized.graph?.id, id, "the exact " + id + " lock and workspace identify a known graph");
       ids.add(id);
-      const counts = { dependencies, devDependencies: historicalDev - countDelta,
-        optionalDependencies, totalDependencies: historicalTotal - countDelta };
+      const counts = {
+        dependencies,
+        devDependencies: historicalDev - countDelta + additionalOptionalDevDependencies,
+        optionalDependencies: optionalDependencies + additionalOptionalDevDependencies,
+        totalDependencies: historicalTotal - countDelta + additionalOptionalDevDependencies,
+      };
       assert.deepEqual(recognized.graph.dependencyCounts, counts);
       for (const [severity, delta] of [[undefined, 0], [undefined, 1], ["moderate", 0], ["high", 0], ["critical", 0]]) {
         const report = reportFor(severity);

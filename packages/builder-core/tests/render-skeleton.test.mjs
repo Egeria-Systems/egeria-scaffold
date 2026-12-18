@@ -6765,7 +6765,7 @@ test("security dependency policy shares exact reviewed patches with environment 
     assert.equal(retainedPolicy.overrides["vite@>=8.2.0 <8.2.4"], "8.2.4");
     assert.ok(retainedPolicy.minimumReleaseAgeExclude.includes("vite@8.2.4"));
     assert.equal(policy.overrides["vite@>=8.2.0 <8.2.6"], "8.2.6");
-    assert.equal(policy.overrides["vite@8.2.6>rolldown"], "1.2.18");
+    assert.equal(policy.overrides["vite@8.2.6>rolldown"], "1.2.19");
     assert.equal(policy.overrides["vite@8.2.6>postcss"], "8.5.26");
     assert.equal(policy.overrides["vite@>=8.2.0 <8.2.4"], undefined);
     assert.ok(!policy.minimumReleaseAgeExclude.some(entry => entry.startsWith("vite@")));

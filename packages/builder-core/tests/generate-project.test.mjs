@@ -351,8 +351,8 @@ test("new projects use current dependencies while preserving other installed ren
   const routing = "apps/web/src/routing/routing-content-schema.ts";
   const paths = ["pnpm-workspace.yaml", "pnpm-lock.yaml", "patches/glob-unbundled-entries.patch", routing];
   const current = new Map([
-    ["pnpm-workspace.yaml", "sha256:bac74491bce6ef38d5d98ff94e19825172e754e7c2426baea09a58cb1dda9acc"],
-    ["pnpm-lock.yaml", "sha256:193a285f5ddd3166987e3e2be65c7739f377dcebb54e3e8d64ec27cd5dc14049"],
+    ["pnpm-workspace.yaml", "sha256:8c62153f4d7430007c41edfbc44ec62ea4a956005ab7998b89a88cd4d073e5ba"],
+    ["pnpm-lock.yaml", "sha256:bc8944ad4add6ec74f6f555b07ad3851bd992f83d003957421a5864584ac3300"],
     ...await Promise.all(["patches/glob-unbundled-entries.patch", routing].map(async path =>
       [path, core.fingerprintFileContent(await readFile(new URL(path, fixtureRoot)))],
     )),
@@ -371,7 +371,7 @@ test("new projects use current dependencies while preserving other installed ren
       }));
       for (const path of paths) {
         const expected = path === routing && context === historical ? retainedRouting :
-          path === "pnpm-lock.yaml" && context === historical ? "sha256:cb616766c0a8fc9bc187005ddebc7f252bcadd3aa5d1b60a62697b005afccf4b" : current.get(path);
+          path === "pnpm-lock.yaml" && context === historical ? "sha256:afe09861024024f112fd30febae39d147287a5dbec752daafb7dc5babb2f1ddf" : current.get(path);
         assert.equal(core.fingerprintFileContent(await readFile(join(destination, path))), expected, path);
         assert.equal(generated.state.managedSurfaces.find(surface => surface.path === path).fingerprint, expected, path);
       }
@@ -2744,9 +2744,12 @@ test("security lock selection requires complete exact recipe manifests", async (
           const viteSnapshots = Object.entries(snapshots).filter(([key]) => key === "vite@8.2.6" || key.startsWith("vite@8.2.6("));
           assert.ok(viteSnapshots.length, "the current lock includes Vite snapshots");
           for (const [, { dependencies }] of viteSnapshots) {
-            assert.equal(dependencies.rolldown, "1.2.18");
+            assert.equal(dependencies.rolldown, "1.2.19");
             assert.equal(dependencies.postcss, "8.5.26");
           }
+          const optionalBindings = snapshots["rolldown@1.2.19"]?.optionalDependencies;
+          assert.equal(optionalBindings?.["@rolldown/binding-linux-x64-gnu"], "1.2.19");
+          assert.equal(optionalBindings?.["@rolldown/binding-wasm32-wasi"], "1.2.19");
           assert.equal(packages["vite@8.2.4"], undefined);
         }
         if (view !== historical) {
@@ -2787,8 +2790,8 @@ test("installed released dependency controls select the matching Vite and semver
   const priorLock = "sha256:158665a26fa72aeddbabf694f7bd7ab3d996f1af088383850e13ba178485ebb1";
   const semverWorkspace = "sha256:16499b0f4ab01c9a51a3a6fd36fae1aa49af25039a0cda1350a17ce959a2bedf";
   const semverLock = "sha256:a8f95dc8eb709f4999557d7798d4d29904ccce2e40ee8b4e485eef49a00f22bc";
-  const viteWorkspace = "sha256:7469d770a427095034ce20ec075410a96c9e475efc0c2656fed68d4b4e4e673c";
-  const viteLock = "sha256:a5cf5a0ccbd995c2cf921790692b16a382c368cb9ac5634080e0888bb3fd45b7";
+  const viteWorkspace = "sha256:3fd3d609479e563c2d4c89d8d68116fdf26ceea513aa6668b94e227e2f54d5db";
+  const viteLock = "sha256:73b4b9501397f120a1b8f74797e5f17f467578e80c2642109ff32f3bb44fb13d";
   const recorded = (workspace, lock) => ({
     ...state,
     managedSurfaces: state.managedSurfaces.map(surface => {
@@ -2828,8 +2831,8 @@ test("installed released dependency controls select the matching Vite and semver
     for (const [workspace, lock] of [
       [semverWorkspace, viteLock],
       [viteWorkspace, semverLock],
-      [viteWorkspace, "sha256:25f3ccb85d14ae4696dd553d490adea1015b15d608b16cfd63e0288027b8eaae"],
-      [viteWorkspace, "sha256:193a285f5ddd3166987e3e2be65c7739f377dcebb54e3e8d64ec27cd5dc14049"],
+      [viteWorkspace, "sha256:88af557e1624734d78fc7bf7ae747909ba36100e651241e7b009a93164817446"],
+      [viteWorkspace, "sha256:bc8944ad4add6ec74f6f555b07ad3851bd992f83d003957421a5864584ac3300"],
       [priorWorkspace, semverLock],
       [semverWorkspace, priorLock],
       [semverWorkspace, "sha256:ed8510f8368089e710a4bd4c8c016470994e6fce2879ca9ea6957ce36891b344"],
@@ -2885,8 +2888,8 @@ test("installed legacy dependency controls select their exact workspace and lock
     ["previous cross-spawn", previousWorkspace, previousLock, "-glob-14.0.6-cross-spawn-7.1.0", "glob-14.0.6-cross-spawn-7.1.0"],
     ["preceding legacy", precedingWorkspace, precedingLock, "", undefined],
     ["semver-fixed legacy", currentWorkspace, currentLock, "-standards-0.1.0-semver-6.3.2-7.8.6", currentLegacyDependencyPolicy],
-    ["Vite-fixed legacy", "sha256:7469d770a427095034ce20ec075410a96c9e475efc0c2656fed68d4b4e4e673c",
-      "sha256:25f3ccb85d14ae4696dd553d490adea1015b15d608b16cfd63e0288027b8eaae", "-standards-0.1.0-vite-8.2.6", "vite-8.2.6"],
+    ["Vite-fixed legacy", "sha256:3fd3d609479e563c2d4c89d8d68116fdf26ceea513aa6668b94e227e2f54d5db",
+      "sha256:88af557e1624734d78fc7bf7ae747909ba36100e651241e7b009a93164817446", "-standards-0.1.0-vite-8.2.6", "vite-8.2.6"],
   ]) {
     await context.test(name + " reconstructs its exact installed choice", async () => {
       const input = installed(workspace, lock);
