@@ -14,7 +14,7 @@ import {
   packageVersionsFor,
 } from "../catalog/verified-package-versions.js";
 import { createCapabilityCatalogSnapshot } from "../catalog/capability-catalog.js";
-import { standardsVersions, type CapabilityDescriptor } from "../contracts/capability.js";
+import { type CapabilityDescriptor } from "../contracts/capability.js";
 import { safeRelativePathSchema } from "../contracts/identifiers.js";
 import { appGenerationVerificationChecks, persistenceGenerationVerificationChecks } from "../contracts/generation-verification.js";
 import type {
@@ -42,7 +42,7 @@ import { serializeProjectYaml, serializeStateJson } from "../state/codecs.js";
 import {
   createBuilderStateSurfaces,
 } from "./builder-state-surfaces.js";
-import { currentLegacyDependencyPolicy } from "./recipe-lockfile-versions.js";
+import { currentViteDependencyPolicy } from "./recipe-lockfile-versions.js";
 import { installedRecipeLockfileVersion } from "./recipe-lockfiles.js";
 import {
   renderSkeleton,
@@ -708,12 +708,8 @@ export async function generateProject(input: GenerateProjectInput): Promise<Vali
     request.value.transactionalEmailResend === true,
     request.value.backgroundJobDelivery === true,
   );
-  const renderingContext = { ...requestedContext };
-  delete renderingContext.retainDependencyPolicy;
+  const renderingContext: ApplicationEnvironmentRenderingContext = { ...requestedContext, retainDependencyPolicy: currentViteDependencyPolicy };
   const packageVersions = packageVersionsFor(renderingContext.catalogSnapshot);
-  if (packageVersions.standards === standardsVersions.legacy.packageVersion) {
-    renderingContext.retainDependencyPolicy = currentLegacyDependencyPolicy;
-  }
   const catalog = createCapabilityCatalogSnapshot(packageVersions, renderingContext.catalogSnapshot);
   if (!catalog.ok) return issue("VERIFIED_CATALOG_INVALID", [], "catalog-invalid");
   const rendered = await renderSkeleton({ ...request.value, packageVersions }, renderingContext);

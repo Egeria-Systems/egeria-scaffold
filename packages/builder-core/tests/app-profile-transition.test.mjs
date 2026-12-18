@@ -12,11 +12,16 @@ const currentTransitionCohorts = [
 const currentTransitionContexts = {
   "current": createGenerationRenderingContext(),
 };
+const viteReleasedDependencies = {
+  context: { ...currentTransitionContexts.current, retainDependencyPolicy: currentViteDependencyPolicy },
+  lockfile: "pnpm-lock.standards-0.3.0-vite-8.2.6.yaml",
+};
 
 import { deflateSync } from "node:zlib";
 import { parseDocument, stringify } from "yaml";
 import * as core from "../dist/index.js";
 import { createBuilderStateSurfaces } from "../dist/generation/builder-state-surfaces.js";
+import { currentViteDependencyPolicy } from "../dist/generation/recipe-lockfile-versions.js";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const bookingCalendly = { mode: "popup" };
@@ -31,17 +36,21 @@ async function fixture(profile, subset = 0, project = { projectName: "transition
   const request = {
     profile, ...project, ...(subset & 1 ? { bookingCalendly } : {}), ...(subset & 2 ? { multilingual: true } : {}), ...(subset & 4 ? { analytics } : {})
   };
-  const context = retainDependencyPolicy === undefined ? currentTransitionContexts[generation] : {
-    ...withStandardsView(currentTransitionContexts[generation], "legacy"), retainDependencyPolicy,
+  const released = retainDependencyPolicy === currentViteDependencyPolicy ? viteReleasedDependencies : {
+    context: currentTransitionContexts[generation], lockfile: "pnpm-lock.standards-0.3.0.yaml",
   };
+  const retainsLegacyDependencies = retainDependencyPolicy !== undefined && retainDependencyPolicy !== currentViteDependencyPolicy;
+  const context = retainsLegacyDependencies ? {
+    ...withStandardsView(released.context, "legacy"), retainDependencyPolicy,
+  } : released.context;
   const packageVersions = packageVersionsFor(context.catalogSnapshot);
   const rendered = await core.renderSkeleton({ ...request, packageVersions }, context);
   assert.equal(rendered.ok, true, JSON.stringify(rendered.issues));
   const target = await core.renderSkeleton({ ...request, profile: "app", packageVersions }, context);
   assert.equal(target.ok, true);
   const files = new Map(rendered.value.files.map(({ path, content }) => [path, new Uint8Array(content)]));
-  const lockfile = retainDependencyPolicy === undefined ? "pnpm-lock.standards-0.3.0.yaml" : `pnpm-lock.${retainDependencyPolicy}.yaml`;
-  if (retainDependencyPolicy !== undefined) {
+  const lockfile = retainsLegacyDependencies ? `pnpm-lock.${retainDependencyPolicy}.yaml` : released.lockfile;
+  if (retainsLegacyDependencies) {
     assert.match(decoder.decode(files.get("pnpm-workspace.yaml")), /"eslint@9\.39\.5>cross-spawn": "7\.1\.0"/u);
   }
   const recipe = currentTransitionCohorts.find(cohort => cohort.generation === generation)[profile];
@@ -571,9 +580,9 @@ test("synthetic wrapper admission refuses changed runtime and lock identities wh
   const { loadAppTransitionContentValidators } = await import("../dist/lifecycle/app-transition-content-validation.js");
   const validators = await loadAppTransitionContentValidators();
   const cohorts = [
-    { context: currentTransitionContexts.current, lock: "app-0.3.0-next-16.4.5" },
+    { context: viteReleasedDependencies.context, lock: "app-0.3.0-next-16.4.5" },
   ];
-  const lockFingerprints = await Promise.all(cohorts.map(async ({ lock }) => core.fingerprintFileContent(new Uint8Array(await readFile(new URL(`../lockfiles/web-recipe-${lock}/pnpm-lock.standards-0.3.0.yaml`, import.meta.url))))));
+  const lockFingerprints = await Promise.all(cohorts.map(async ({ lock }) => core.fingerprintFileContent(new Uint8Array(await readFile(new URL(`../lockfiles/web-recipe-${lock}/${viteReleasedDependencies.lockfile}`, import.meta.url))))));
   for (const [cohortIndex, cohort] of cohorts.entries()) {
   const targetLockfileFingerprint = lockFingerprints[cohortIndex];
   for (let subset = 0; subset < 8; subset++) {
@@ -737,7 +746,7 @@ test("the default planner reads only the current destinations of reviewed promot
   try { ({ planProfileTransition: planner } = await import(plannerUrl)); }
   finally { hooks.deregister(); }
 
-  const source = await fixture("portfolio", 0, policy.appTransitionVisualProject);
+  const source = await fixture("portfolio", 0, policy.appTransitionVisualProject, "current", currentViteDependencyPolicy);
   const before = await plan(source, undefined, planner);
   assert.equal(before.issues?.[0]?.code, "PROFILE_TRANSITION_VISUAL_EVIDENCE_REQUIRED");
   const adapters = {
@@ -836,7 +845,7 @@ test("current preparation fingerprints and canonical admission protect exact bas
   }
   const appLockfiles = new URL("../lockfiles/web-recipe-app-0.3.0-next-16.4.5/", import.meta.url);
   const targetLockfileFingerprint = core.fingerprintFileContent(await readFile(new URL("pnpm-lock.yaml", appLockfiles)));
-  const releasedTargetLockfileFingerprint = core.fingerprintFileContent(await readFile(new URL("pnpm-lock.standards-0.3.0.yaml", appLockfiles)));
+  const releasedTargetLockfileFingerprint = core.fingerprintFileContent(await readFile(new URL(viteReleasedDependencies.lockfile, appLockfiles)));
   const previousTargetLockfileFingerprint = core.fingerprintFileContent(await readFile(new URL("pnpm-lock.glob-14.0.6-cross-spawn-7.1.0.yaml", appLockfiles)));
   const retainedTargetLockfileFingerprint = core.fingerprintFileContent(await readFile(new URL("pnpm-lock.glob-14.0.3-cross-spawn-7.0.6.yaml", appLockfiles)));
   assert.equal(targetLockfileFingerprint, "sha256:dcfc7c3371e3ece8a27a92379d1ffa2016348936b305f9203c247a4f3b39936c");
@@ -916,7 +925,7 @@ test("current preparation fingerprints and canonical admission protect exact bas
     assert.deepEqual(currentFingerprints.filter((entry, i) => entry.fingerprint !== previousFingerprints[i].fingerprint)
       .map(entry => entry.path), ["pnpm-workspace.yaml"]);
     assert.equal(currentFingerprints.some(({ path }) => path === "apps/web/tests/unit/localized-content.test.ts"), false);
-    const released = await prepare(request, context);
+    const released = await prepare(request, { ...context, retainDependencyPolicy: currentViteDependencyPolicy });
     const identity = {
       optionalCapabilities, influencingFingerprints: released.prepared.influencingFingerprints,
       targetLockfileFingerprint: releasedTargetLockfileFingerprint,

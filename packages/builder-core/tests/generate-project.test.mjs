@@ -22,7 +22,7 @@ import test from "node:test";
 import { parse as parseYaml } from "yaml";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const { currentLegacyDependencyPolicy } = await import(
+const { currentLegacyDependencyPolicy, currentViteDependencyPolicy } = await import(
   pathToFileURL(resolve(packageRoot, "dist/generation/recipe-lockfile-versions.js")),
 );
 const portfolioRecipeLockfile = resolve(
@@ -137,9 +137,9 @@ test("default generation preserves state-last verification and supports exact re
 
 test("application environment jobs state reconstructs its exact installed deployment context", async () => {
   for (const [profile, persistence, lockfileVersion] of [
-    ["portfolio", false, "portfolio-0.11.7-foundation-next-16.4.5-standards-0.3.0"],
-    ["app", false, "app-0.3.0-next-16.4.5-standards-0.3.0"],
-    ["app", true, "app-0.2.7-persistence-next-16.4.5-standards-0.3.0"],
+    ["portfolio", false, "portfolio-0.11.7-foundation-next-16.4.5-standards-0.3.0-vite-8.2.6"],
+    ["app", false, "app-0.3.0-next-16.4.5-standards-0.3.0-vite-8.2.6"],
+    ["app", true, "app-0.2.7-persistence-next-16.4.5-standards-0.3.0-vite-8.2.6"],
   ]) {
     await withTestRoot(async owner => {
       const checks = persistence
@@ -174,7 +174,10 @@ test("application environment jobs state reconstructs its exact installed deploy
       }
       const reader = core.createFileSystemRepositoryReader(result.destination);
       const snapshot = assertSuccess(await core.readVerifiedProjectSnapshot(reader, core.createApplicationEnvironmentRenderingContext()));
-      assert.deepEqual(snapshot.renderingContext, core.createApplicationEnvironmentRenderingContext(persistence, true, true));
+      assert.deepEqual(snapshot.renderingContext, {
+        ...core.createApplicationEnvironmentRenderingContext(persistence, true, true),
+        retainDependencyPolicy: currentViteDependencyPolicy,
+      });
       assert.deepEqual(await core.doctorRepository({ reader, catalog: snapshot.catalog, profiles: snapshot.profiles, projectSchemaVersion: "2.0.0" }), { healthy: true, diagnostics: [] });
       const retiredVersions = [
         ["background-job-delivery", "0.2.0"],
@@ -378,9 +381,13 @@ test("new projects use current dependencies while preserving other installed ren
   const originalContexts = structuredClone([historical, prior]);
   const routing = "apps/web/src/routing/routing-content-schema.ts";
   const paths = ["pnpm-workspace.yaml", "pnpm-lock.yaml", "patches/glob-unbundled-entries.patch", routing];
-  const current = new Map(await Promise.all(paths.map(async path =>
-    [path, core.fingerprintFileContent(await readFile(new URL(path, fixtureRoot)))],
-  )));
+  const current = new Map([
+    ["pnpm-workspace.yaml", "sha256:8c62153f4d7430007c41edfbc44ec62ea4a956005ab7998b89a88cd4d073e5ba"],
+    ["pnpm-lock.yaml", "sha256:bc8944ad4add6ec74f6f555b07ad3851bd992f83d003957421a5864584ac3300"],
+    ...await Promise.all(["patches/glob-unbundled-entries.patch", routing].map(async path =>
+      [path, core.fingerprintFileContent(await readFile(new URL(path, fixtureRoot)))],
+    )),
+  ]);
   const retainedRouting = core.fingerprintFileContent(archived.get(routing));
   assert.notEqual(retainedRouting, current.get(routing));
   const request = { profile: "site", projectName: "site-dependencies", displayName: "Site Dependencies", multilingual: true };
@@ -395,7 +402,7 @@ test("new projects use current dependencies while preserving other installed ren
       }));
       for (const path of paths) {
         const expected = path === routing && context === historical ? retainedRouting :
-          path === "pnpm-lock.yaml" && context === historical ? "sha256:9737f014bbf801b4171fc17aa8df34fad52a0e97b0c1bc5edca411f6563ef9c5" : current.get(path);
+          path === "pnpm-lock.yaml" && context === historical ? "sha256:afe09861024024f112fd30febae39d147287a5dbec752daafb7dc5babb2f1ddf" : current.get(path);
         assert.equal(core.fingerprintFileContent(await readFile(join(destination, path))), expected, path);
         assert.equal(generated.state.managedSurfaces.find(surface => surface.path === path).fingerprint, expected, path);
       }
@@ -766,7 +773,10 @@ test("environment persistence generation verifies bindings and derives the insta
       assert.equal(generated.state.installedCapabilities.find(({ identifier }) => identifier === "application-persistence").version, "0.2.0");
       const reader = core.createFileSystemRepositoryReader(destination);
       const snapshot = assertSuccess(await core.readVerifiedProjectSnapshot(reader, core.createApplicationEnvironmentRenderingContext()));
-      assert.deepEqual(snapshot.renderingContext, core.createApplicationEnvironmentRenderingContext(true, true));
+      assert.deepEqual(snapshot.renderingContext, {
+        ...core.createApplicationEnvironmentRenderingContext(true, true),
+        retainDependencyPolicy: currentViteDependencyPolicy,
+      });
       assert.deepEqual(await core.doctorRepository({ reader, catalog: snapshot.catalog, profiles: snapshot.profiles, projectSchemaVersion: "2.0.0" }), { healthy: true, diagnostics: [] });
       const projectPath = join(destination, ".egeria/project.yaml");
       const project = assertSuccess(core.parseProjectYaml(await readFile(projectPath, "utf8"), "2.0.0"));
@@ -1137,12 +1147,16 @@ test("generation publishes matching or custom locks and refuses known crossed de
   const renderingContext = withStandardsView(createGenerationRenderingContext(), "legacy");
   const siteLock = new URL("../lockfiles/web-recipe-site-0.13.0-next-16.4.5/", import.meta.url);
   const legacyLock = await readFile(new URL("pnpm-lock.yaml", siteLock));
-  const currentLegacyLock = await readFile(new URL("pnpm-lock.standards-0.1.0-semver-6.3.2-7.8.6.yaml", siteLock));
-  const releasedLock = await readFile(new URL("pnpm-lock.standards-0.3.0.yaml", siteLock));
+  const semverLegacyLock = await readFile(new URL("pnpm-lock.standards-0.1.0-semver-6.3.2-7.8.6.yaml", siteLock));
+  const semverReleasedLock = await readFile(new URL("pnpm-lock.standards-0.3.0.yaml", siteLock));
+  const currentLegacyLock = await readFile(new URL("pnpm-lock.standards-0.1.0-vite-8.2.6.yaml", siteLock));
+  const releasedLock = await readFile(new URL("pnpm-lock.standards-0.3.0-vite-8.2.6.yaml", siteLock));
   for (const [lock, context, expectedPin] of [
     [legacyLock, undefined, undefined],
     [releasedLock, undefined, "0.3.0"],
     [legacyLock, renderingContext, undefined],
+    [semverLegacyLock, renderingContext, undefined],
+    [semverReleasedLock, undefined, undefined],
     [currentLegacyLock, undefined, undefined],
     [releasedLock, renderingContext, undefined],
     [currentLegacyLock, renderingContext, "0.1.0"],
@@ -2672,13 +2686,13 @@ test("security lock selection requires complete exact recipe manifests", async (
     assert.equal(manifest.devDependencies["eslint-config-next"], profile === "portfolio" ? "16.3.0" : "16.3.3");
     assert.equal(manifest.devDependencies.vitest, "5.0.3");
     assert.equal(manifest.dependencies.effect, profile === "app" || options.transactionalEmailResend ? "4.0.0-rc.112" : undefined);
-    const selected = recipeLockfiles.resolveRecipeLockfileVersion(rendered.project, manifest);
-    assert.equal(selected, expected + "-standards-0.3.0");
+    const selected = recipeLockfiles.resolveRenderedRecipeLockfileVersion(rendered);
+    assert.equal(selected, expected + "-standards-0.3.0-vite-8.2.6");
     for (const section of ["dependencies", "optionalDependencies", "peerDependencies"]) {
       const member = { ...manifest[section], "@egeria-systems/standards": "0.1.0" };
       assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(rendered.project, { ...manifest, [section]: member }), undefined);
     }
-    const expectedPath = resolve(packageRoot, "lockfiles/web-recipe-" + expected + "/pnpm-lock.standards-0.3.0.yaml");
+    const expectedPath = resolve(packageRoot, "lockfiles/web-recipe-" + expected + "/pnpm-lock.standards-0.3.0-vite-8.2.6.yaml");
     assert.equal(fileURLToPath(recipeLockfiles.createRecipeLockfileUrl(selected)), expectedPath);
     const bytes = await readFile(expectedPath);
     const lock = parseYaml(bytes.toString("utf8"));
@@ -2704,6 +2718,11 @@ test("security lock selection requires complete exact recipe manifests", async (
     const currentLegacy = assertSuccess(await core.renderSkeleton(archivedRequest, {
       ...archivedContext, retainDependencyPolicy: currentLegacyDependencyPolicy,
     }));
+    const viteLegacy = assertSuccess(await core.renderSkeleton(archivedRequest, {
+      ...archivedContext, retainDependencyPolicy: currentViteDependencyPolicy,
+    }));
+    const semverReleased = assertSuccess(await core.renderSkeleton(request,
+      createGenerationRenderingContext(options.applicationPersistence, options.transactionalEmailResend)));
     const historical = assertSuccess(await core.renderSkeleton(archivedRequest, { ...archivedContext, retainDependencyPolicy: true }));
     const previous = assertSuccess(await core.renderSkeleton(archivedRequest, {
       ...archivedContext,
@@ -2715,7 +2734,9 @@ test("security lock selection requires complete exact recipe manifests", async (
     }));
     const patchedGlob = "14.0.6(patch_hash=d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca)";
     for (const [view, suffix, glob, spawn] of [
-      [rendered, ".standards-0.3.0", patchedGlob, "7.1.1"],
+      [rendered, ".standards-0.3.0-vite-8.2.6", patchedGlob, "7.1.1"],
+      [viteLegacy, ".standards-0.1.0-vite-8.2.6", patchedGlob, "7.1.1"],
+      [semverReleased, ".standards-0.3.0", patchedGlob, "7.1.1"],
       [precedingReleased, ".standards-0.3.0-semver-6.3.1-7.8.5", patchedGlob, "7.1.1"],
       [legacy, "", patchedGlob, "7.1.1"],
       [currentLegacy, ".standards-0.1.0-semver-6.3.2-7.8.6", patchedGlob, "7.1.1"],
@@ -2739,11 +2760,28 @@ test("security lock selection requires complete exact recipe manifests", async (
         const { packages, snapshots, overrides, patchedDependencies } = parseYaml(actual.toString());
         assert.deepEqual(overrides, parseYaml(new TextDecoder().decode(policy)).overrides);
         if (view === currentLegacy) {
+          assert.deepEqual(policy, semverReleased.files.find(file => file.path === "pnpm-workspace.yaml").content);
+        }
+        if (view === viteLegacy) {
           assert.deepEqual(policy, rendered.files.find(file => file.path === "pnpm-workspace.yaml").content);
+        }
+        if (view === currentLegacy || view === viteLegacy) {
           for (const [fixed, preceding] of [["6.3.2", "6.3.1"], ["7.8.6", "7.8.5"]]) {
             assert.ok(packages["semver@" + fixed]);
             assert.equal(packages["semver@" + preceding], undefined);
           }
+        }
+        if (view === rendered || view === viteLegacy) {
+          const viteSnapshots = Object.entries(snapshots).filter(([key]) => key === "vite@8.2.6" || key.startsWith("vite@8.2.6("));
+          assert.ok(viteSnapshots.length, "the current lock includes Vite snapshots");
+          for (const [, { dependencies }] of viteSnapshots) {
+            assert.equal(dependencies.rolldown, "1.2.19");
+            assert.equal(dependencies.postcss, "8.5.26");
+          }
+          const optionalBindings = snapshots["rolldown@1.2.19"]?.optionalDependencies;
+          assert.equal(optionalBindings?.["@rolldown/binding-linux-x64-gnu"], "1.2.19");
+          assert.equal(optionalBindings?.["@rolldown/binding-wasm32-wasi"], "1.2.19");
+          assert.equal(packages["vite@8.2.4"], undefined);
         }
         if (view !== historical) {
           assert.equal(patchedDependencies["glob@14.0.6"], "d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca");
@@ -2772,7 +2810,7 @@ test("security lock selection requires complete exact recipe manifests", async (
 });
 
 
-test("installed released dependency controls select the matching semver policy", async context => {
+test("installed released dependency controls select the matching Vite and semver policy", async context => {
   const root = new URL("../../../fixtures/generated/app-0.3.0-next-16.4.5/", import.meta.url);
   const [project, manifest, stateSource] = await Promise.all(
     [".egeria/project.yaml", "apps/web/package.json", ".egeria/state.json"]
@@ -2781,8 +2819,10 @@ test("installed released dependency controls select the matching semver policy",
   const state = JSON.parse(stateSource);
   const priorWorkspace = "sha256:af684c1555b404eb0aca527dc5817bad7dee3bb3ec23608da13ae4f4fa0a2123";
   const priorLock = "sha256:158665a26fa72aeddbabf694f7bd7ab3d996f1af088383850e13ba178485ebb1";
-  const freshWorkspace = "sha256:16499b0f4ab01c9a51a3a6fd36fae1aa49af25039a0cda1350a17ce959a2bedf";
-  const freshLock = "sha256:a8f95dc8eb709f4999557d7798d4d29904ccce2e40ee8b4e485eef49a00f22bc";
+  const semverWorkspace = "sha256:16499b0f4ab01c9a51a3a6fd36fae1aa49af25039a0cda1350a17ce959a2bedf";
+  const semverLock = "sha256:a8f95dc8eb709f4999557d7798d4d29904ccce2e40ee8b4e485eef49a00f22bc";
+  const viteWorkspace = "sha256:3fd3d609479e563c2d4c89d8d68116fdf26ceea513aa6668b94e227e2f54d5db";
+  const viteLock = "sha256:73b4b9501397f120a1b8f74797e5f17f467578e80c2642109ff32f3bb44fb13d";
   const recorded = (workspace, lock) => ({
     ...state,
     managedSurfaces: state.managedSurfaces.map(surface => {
@@ -2794,7 +2834,8 @@ test("installed released dependency controls select the matching semver policy",
 
   for (const [name, workspace, lock, versionSuffix, retained] of [
     ["preceding released", priorWorkspace, priorLock, "-semver-6.3.1-7.8.5", "semver-6.3.1-7.8.5"],
-    ["fresh released", freshWorkspace, freshLock, "", undefined],
+    ["semver-fixed released", semverWorkspace, semverLock, "", undefined],
+    ["Vite-fixed released", viteWorkspace, viteLock, "-vite-8.2.6", "vite-8.2.6"],
   ]) {
     await context.test(name + " reconstructs its own workspace and lock", async () => {
       const input = recorded(workspace, lock);
@@ -2819,13 +2860,24 @@ test("installed released dependency controls select the matching semver policy",
 
   await context.test("known crossed policies and recipe families refuse", () => {
     for (const [workspace, lock] of [
-      [priorWorkspace, freshLock],
-      [freshWorkspace, priorLock],
-      [freshWorkspace, "sha256:ed8510f8368089e710a4bd4c8c016470994e6fce2879ca9ea6957ce36891b344"],
+      [semverWorkspace, viteLock],
+      [viteWorkspace, semverLock],
+      [viteWorkspace, "sha256:88af557e1624734d78fc7bf7ae747909ba36100e651241e7b009a93164817446"],
+      [viteWorkspace, "sha256:bc8944ad4add6ec74f6f555b07ad3851bd992f83d003957421a5864584ac3300"],
+      [priorWorkspace, semverLock],
+      [semverWorkspace, priorLock],
+      [semverWorkspace, "sha256:ed8510f8368089e710a4bd4c8c016470994e6fce2879ca9ea6957ce36891b344"],
       [priorWorkspace, "sha256:c4963934406dafcc0524b61e7af415b3f21ffddf4884a21df72006b8a5e4f053"],
     ]) {
-      assert.equal(recipeLockfiles.installedRecipeLockfileVersion(recorded(workspace, lock)), undefined);
+      assert.equal(recipeLockfiles.installedRecipeLockfileVersion(recorded(workspace, lock)), undefined, workspace + " / " + lock);
     }
+  });
+  await context.test("a custom lock remains valid under a recognized workspace", () => {
+    const custom = core.fingerprintFileContent(Buffer.from("custom dependency lock"));
+    assert.equal(recipeLockfiles.installedRecipeLockfileVersion(recorded(semverWorkspace, custom)),
+      "app-0.3.0-next-16.4.5-standards-0.3.0");
+    assert.equal(recipeLockfiles.installedRecipeLockfileVersion(recorded(viteWorkspace, custom)),
+      "app-0.3.0-next-16.4.5-standards-0.3.0-vite-8.2.6");
   });
 });
 
@@ -2866,7 +2918,9 @@ test("installed legacy dependency controls select their exact workspace and lock
   for (const [name, workspace, lock, suffix, retained] of [
     ["previous cross-spawn", previousWorkspace, previousLock, "-glob-14.0.6-cross-spawn-7.1.0", "glob-14.0.6-cross-spawn-7.1.0"],
     ["preceding legacy", precedingWorkspace, precedingLock, "", undefined],
-    ["current legacy", currentWorkspace, currentLock, "-standards-0.1.0-semver-6.3.2-7.8.6", currentLegacyDependencyPolicy],
+    ["semver-fixed legacy", currentWorkspace, currentLock, "-standards-0.1.0-semver-6.3.2-7.8.6", currentLegacyDependencyPolicy],
+    ["Vite-fixed legacy", "sha256:3fd3d609479e563c2d4c89d8d68116fdf26ceea513aa6668b94e227e2f54d5db",
+      "sha256:88af557e1624734d78fc7bf7ae747909ba36100e651241e7b009a93164817446", "-standards-0.1.0-vite-8.2.6", "vite-8.2.6"],
   ]) {
     await context.test(name + " reconstructs its exact installed choice", async () => {
       const input = installed(workspace, lock);
@@ -2947,7 +3001,10 @@ test("environment email generation requires Worker verification and reads the ac
         assert.deepEqual(generated.state.lastSuccessfulVerification.checks, ["contracts", "pre-state-inference", ...complete, "post-state-inference"]);
         const reader = core.createFileSystemRepositoryReader(destination);
         const snapshot = assertSuccess(await core.readVerifiedProjectSnapshot(reader, core.createApplicationEnvironmentRenderingContext(!persistence)));
-        assert.deepEqual(snapshot.renderingContext, core.createApplicationEnvironmentRenderingContext(persistence, true));
+        assert.deepEqual(snapshot.renderingContext, {
+          ...core.createApplicationEnvironmentRenderingContext(persistence, true),
+          retainDependencyPolicy: currentViteDependencyPolicy,
+        });
         const inference = await core.inferRepository({ reader, catalog: snapshot.catalog, projectSchemaVersion: "2.0.0" });
         assert.equal(inference.state.kind, "valid");
         assert.ok(inference.capabilities.every(({ category }) => category === "confirmed"));

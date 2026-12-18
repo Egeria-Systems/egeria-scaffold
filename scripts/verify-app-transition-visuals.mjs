@@ -251,7 +251,7 @@ async function requirePreparedMeasurementIdentity(prepared, adapters) {
       !Array.isArray(prepared.files) || prepared.files.length === 0 || prepared.files.some(file => !safeRelative(file.path) || !(file.content instanceof Uint8Array)) ||
       new Set(prepared.files.map(file => file.path)).size !== prepared.files.length) fail("VISUAL_INPUT_IDENTITY_MISSING");
   const locks = prepared.files.filter(file => file.path === "pnpm-lock.yaml");
-  const expectedLock = await boundedRead(adapters.filesystem, adapters.repositoryRoot, "packages/builder-core/lockfiles/web-recipe-app-0.3.0-next-16.4.5/pnpm-lock.standards-0.3.0.yaml");
+  const expectedLock = await boundedRead(adapters.filesystem, adapters.repositoryRoot, "packages/builder-core/lockfiles/web-recipe-app-0.3.0-next-16.4.5/pnpm-lock.standards-0.3.0-vite-8.2.6.yaml");
   if (locks.length !== 1 || !Buffer.from(locks[0].content).equals(expectedLock) ||
       !same(prepared.influencingFingerprints, policy.appTransitionInfluencingFingerprints(prepared.files.filter(file => file.path !== "pnpm-lock.yaml")))) fail("VISUAL_INPUT_IDENTITY_MISSING");
 }
@@ -371,7 +371,12 @@ export async function prepareProject(root, subset, recipeVersion = "0.3.0") {
   };
   const { createGenerationRenderingContext } = await import(pathToFileURL(join(root, "packages/builder-core/dist/catalog/verified-package-versions.js")));
   const recipes = await import(pathToFileURL(join(root, "packages/builder-core/dist/profiles/profile-recipes.js")));
-  const context = { ...createGenerationRenderingContext(), profiles: recipes.createApplicationEnvironmentProfileRecipes() };
+  const { currentViteDependencyPolicy } = await import(pathToFileURL(join(root, "packages/builder-core/dist/generation/recipe-lockfile-versions.js")));
+  const context = {
+    ...createGenerationRenderingContext(),
+    profiles: recipes.createApplicationEnvironmentProfileRecipes(),
+    retainDependencyPolicy: currentViteDependencyPolicy,
+  };
   const source = await core.renderSkeleton({ ...request, profile: "portfolio" }, context);
   const target = await core.renderSkeleton({ ...request, profile: "app" }, context);
   if (!source.ok || !target.ok) fail("VISUAL_RENDER_FAILED");
@@ -382,7 +387,7 @@ export async function prepareProject(root, subset, recipeVersion = "0.3.0") {
     validators: await validation.loadAppTransitionContentValidators() });
   if (!prepared.ok) fail("VISUAL_PREPARATION_FAILED");
   const version = lockfiles.resolveRenderedRecipeLockfileVersion({ ...target.value, files: prepared.value.files });
-  if (version !== `app-${recipeVersion}-next-${lockfiles.currentNextVersion}-standards-0.3.0`) fail("VISUAL_LOCKFILE_INVALID");
+  if (version !== `app-${recipeVersion}-next-${lockfiles.currentNextVersion}-standards-0.3.0-${currentViteDependencyPolicy}`) fail("VISUAL_LOCKFILE_INVALID");
   const lockfile = await filesystem.readFile(lockfiles.createRecipeLockfileUrl(version));
   return { request, sourceProject: source.value.project, targetProject: target.value.project,
     files: [...prepared.value.files, { path: "pnpm-lock.yaml", content: lockfile }], influencingFingerprints: prepared.value.influencingFingerprints };
