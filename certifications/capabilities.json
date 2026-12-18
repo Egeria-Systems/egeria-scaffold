@@ -324,9 +324,30 @@
         "existing-repository-lifecycle",
         "fresh-scaffold"
       ],
-      "status": "pending",
+      "status": "certified",
       "taskPlan": "docs/superpowers/plans/2026-11-04-environment-generation-certification-handoff.md",
-      "evidence": []
+      "evidence": [
+        {
+          "kind": "existing-repository-lifecycle",
+          "path": "docs/implementation-evidence/2026-12-16-site-routing-0.5.0-certification-receipt.md",
+          "outcome": "passed",
+          "revision": "1bdf28de7ba66755c04ef69bf16481b59ccdbfb8",
+          "subject": {
+            "descriptorVersion": "0.5.0",
+            "behaviorContractDigest": "sha256:989b092f5d02af02fecde9cd06545119588bd2c6e684c4df52e85dc3ffc62ebb"
+          }
+        },
+        {
+          "kind": "fresh-scaffold",
+          "path": "docs/implementation-evidence/2026-12-16-site-routing-0.5.0-certification-receipt.md",
+          "outcome": "passed",
+          "revision": "1bdf28de7ba66755c04ef69bf16481b59ccdbfb8",
+          "subject": {
+            "descriptorVersion": "0.5.0",
+            "behaviorContractDigest": "sha256:989b092f5d02af02fecde9cd06545119588bd2c6e684c4df52e85dc3ffc62ebb"
+          }
+        }
+      ]
     },
     "standards": {
       "subject": {

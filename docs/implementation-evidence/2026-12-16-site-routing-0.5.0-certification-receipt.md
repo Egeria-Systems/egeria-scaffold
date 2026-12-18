@@ -1,0 +1,47 @@
+# Site routing certification receipt
+
+**Certification capability:** `site-routing`
+**Certification descriptor version:** `0.5.0`
+**Certification behavior-contract digest:** `sha256:989b092f5d02af02fecde9cd06545119588bd2c6e684c4df52e85dc3ffc62ebb`
+**Certification evidence revision:** `1bdf28de7ba66755c04ef69bf16481b59ccdbfb8`
+**Passed certification outcomes:** `existing-repository-lifecycle, fresh-scaffold`
+**Reviewed certification outcomes:** `existing-repository-lifecycle, fresh-scaffold`
+**Certification receipt status:** `complete`
+**Certification reviewer decision:** `accepted`
+**Certification unresolved prompts:** `none`
+
+## Historical fresh scaffold evidence
+
+The compiled CLI generated current Site and App twice for each exact retained fixture. The named deterministic cases passed. The verifier checked state and expected generated paths, compared pristine fixture bytes, and exercised `infer`, `doctor` and exact `diff`. The independent runtime jobs tested the same two fixture contracts with frozen dependencies, applicable unit, component and transport checks, Next.js and OpenNext builds, and development and Workerd preview Chromium. [Site determinism](https://github.com/Egeria-Systems/egeria-scaffold/actions/runs/49827582283/job/153526734024) · [App determinism](https://github.com/Egeria-Systems/egeria-scaffold/actions/runs/49827582283/job/153526734051) · [Site runtime](https://github.com/Egeria-Systems/egeria-scaffold/actions/runs/49827582283/job/153526734026) · [App runtime](https://github.com/Egeria-Systems/egeria-scaffold/actions/runs/49827582283/job/153526734055)
+
+The emitted routing and site quality specs assert nested route titles and descriptions, selected navigation, canonical origin, crawl policy, sitemap entry, the work-index redirect, and HTTP 404 with `noindex` and content-backed not-found copy. The checks used controlled synthetic projects. The ordinary verifier confirmed the committed fixtures stayed intact and cleaned its owned validation directories.
+
+The owning builder test exercised the ordinary nested work error boundary's single report, fallback copy, and retry callback. Both compiled fixtures and the tested template contain the boundary at Git blob `ee5fecc84fff52c2e0d37cf64c78ada97a48b887`. The boundary module check and the browser not-found cases cover distinct behaviors. [Builder job, TAP 636](https://github.com/Egeria-Systems/egeria-scaffold/actions/runs/49827582283/job/153526734023)
+
+The same builder job verified the emitted metadata policy across three targets and the expected ownership of routed files. A separate composed App job ran local preview across all three targets. [Metadata and ownership](https://github.com/Egeria-Systems/egeria-scaffold/actions/runs/49827582283/job/153526734023) · [Composed App preview](https://github.com/Egeria-Systems/egeria-scaffold/actions/runs/49827582283/job/153526734087)
+
+## Historical existing-repository lifecycle evidence
+
+The compiled current Site-to-App cases with none and all of the three public optionals passed production verification and content preservation. The refusal case passed the stale fingerprint and pre-write or retained-write recovery assertions. The cases verify current source and target profiles, authored content, resulting state, bounded changed paths and final installed agreement. Portfolio-to-App execution retains its separate visual-admission gate. [Compiled transition cases](https://github.com/Egeria-Systems/egeria-scaffold/actions/runs/49827582283/job/153526734089)
+
+The same baseline preserved plain Site lock selection, checked customized routed metadata during preparation and matched edited bilingual navigation after apply. The compiled lifecycle and source-admission cases checked retired, mixed and unsupported inputs before any repository writes. [Compiled transition job](https://github.com/Egeria-Systems/egeria-scaffold/actions/runs/49827582283/job/153526734089) · [Builder and CLI contracts](https://github.com/Egeria-Systems/egeria-scaffold/actions/runs/49827582283/job/153526734023)
+
+## Evidence boundary
+
+The historical evidence above was produced at `53c0dc55843ace8e8176ccb30cf63b50fc196c96` and retains its original test and audit limitations. The signed Vite-successor evidence below supplies the affected fresh Site/App and lifecycle checks for the new exact producing revision. Both accepted outcomes concern repo-local routing and use owned synthetic temporary inputs. [Certification protocol](../governance/review-and-contribution.md#capability-certification-planning) · [Vite advisory](https://github.com/advisories/GHSA-p4f5-76q4-ffq7)
+
+## Signed Vite-successor evidence supplement, December 18
+
+The coordinator verified current signed main `1bdf28de7ba66755c04ef69bf16481b59ccdbfb8`, tree `0537e4280f099a0196bcf95a9fc1d82fb997d428`, clean primary checkout, ancestry of the original producing revision and the unchanged pending site-routing `0.5.0` subject/digest. Content Files `0.4.0`, Section Composition `0.3.0` and Observability `0.4.0` remain certified. The integrated Vite correction received explicit final-diff acceptance; [post-merge Repository Quality 50223733086](https://github.com/Egeria-Systems/egeria-scaffold/actions/runs/50223733086) passed all 26 applicable jobs on this signed revision.
+
+The exact App and Site compiled generation cases passed on that revision, each in a four-test shard with zero failures and skips. The generated-project producers completed the normal checks for the `app` and `site` roots, including frozen installation, peers, dependency audit, registry signatures, lint, type, unit and component tests, deployment and transport contracts, Next/OpenNext build, development and preview Chromium and selected visual checks. Both graph audits record raw exit `1` and enforced moderate-threshold exit `0`. The ordinary verifier requires successful owned-directory cleanup before returning success. [App determinism](https://github.com/Egeria-Systems/egeria-scaffold/actions/runs/50223733086/job/154897245978) · [Site determinism](https://github.com/Egeria-Systems/egeria-scaffold/actions/runs/50223733086/job/154897246159) · [App generated project](https://github.com/Egeria-Systems/egeria-scaffold/actions/runs/50223733086/job/154897246049) · [Site generated project](https://github.com/Egeria-Systems/egeria-scaffold/actions/runs/50223733086/job/154897246157)
+
+Both committed route/runtime test sets match the earlier source exactly: each `site-routing.spec.ts`, `site-quality.spec.ts`, unit routing-content test, the nested work error boundary (`ee5fecc84fff52c2e0d37cf64c78ada97a48b887`) and the three applicable Playwright configurations retain their Git blobs. The builder's actual TAP includes routed content refusal and preservation (35–36), route metadata and browser contracts (623), the nested error boundary's reporting, fallback and retry (636), environment-specific metadata (675), ownership (677), and current localized-pair controls (576–578, 605). Its complete Builder Core suite passed 1,087/1,087 with zero skips. [Builder and packages](https://github.com/Egeria-Systems/egeria-scaffold/actions/runs/50223733086/job/154897246051)
+
+The actual compiled CLI transition group passed 9/9 with zero skips. Its named cases include Site-to-App with none/all optionals, fingerprint and pre-write or retained-write recovery refusal, both admitted Standards-family Site/App lifecycles, Portfolio visual-admission refusal and the ordinary current Site-to-App completion. [App transitions](https://github.com/Egeria-Systems/egeria-scaffold/actions/runs/50223733086/job/154897246176)
+
+The owner explicitly accepted both local outcomes on December 18, 2026 for signed `1bdf28de7ba66755c04ef69bf16481b59ccdbfb8`. The independent requirements and test-evidence reviews confirmed the unchanged exact subject, required behavior, signed producing revision, actual selected tests and scope. The test-evidence reviewer found no material improvements recommended. The requirements reviewer verified closure of the two documentation findings concerning the producing revision, predecessor and the descriptor's reviewed recovery limit.
+
+Site routing removal and recovery retain the descriptor's reviewed policy. Any actual route/content or crawl-metadata removal, redirect changes, or navigation recovery needs manual review of the exact source and content effects. The tested lifecycle cases verify supported transitions, preservation and refusal/recovery gates. Routing removal and rollback remain manual reviewed operations. Portfolio-to-App remains separately gated by the existing visual-admission contract. The normal verification cleaned its owned synthetic inputs and had zero external resources to dispose of.
+
+The tested Vite-successor graphs passed the repository's ordinary moderate audit gate. The separately reported [December Next.js security advisory](https://nextjs.org/blog/december-2026-security-release) and inherited Undici production-audit disposition remain open on the producing dependency graph. The isolated Next/Undici candidate has a confirmed OpenNext runtime failure and is under repair. A later accepted source that materially changes routing runtime inputs must receive its own applicable verification. The accepted scope is the two local certification outcomes. Provider, protected staging and production use retain their own approvals. Registry delivery and signed main integration require separate coordinated approval.
