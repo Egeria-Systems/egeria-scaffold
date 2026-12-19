@@ -19,10 +19,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import nodeTest from "node:test";
 import { generatedFixtureContracts } from "../../../scripts/verify-generated-skeletons.mjs";
 import { readArchivedGeneratedFixture } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
-import { createGenerationRenderingContext } from "../../../packages/builder-core/dist/catalog/verified-package-versions.js";
+import { createGenerationRenderingContext, withCurrentDependencyPolicy } from "../../../packages/builder-core/dist/catalog/verified-package-versions.js";
 import { fingerprintJsonValue } from "../../../packages/builder-core/dist/ownership/fingerprint.js";
 import { createRecipeLockfileUrl, resolveRecipeLockfileVersion } from "../../../packages/builder-core/dist/generation/recipe-lockfiles.js";
-import { currentViteDependencyPolicy } from "../../../packages/builder-core/dist/generation/recipe-lockfile-versions.js";
 const selectedCliTestScope = process.env.EGERIA_CLI_TEST_SCOPE;
 let registeredCaseCount = 0;
 
@@ -38,9 +37,9 @@ const lifecycleCohorts = [
   {
     label: "current", generation: "current", profiles: createGenerationRenderingContext().profiles,
     portfolio: "0.12.0", site: "0.13.0", app: "0.3.0",
-    appLock: "app-0.3.0-next-16.4.5",
-    portfolioFoundationLock: "portfolio-0.11.7-foundation-next-16.4.5",
-    siteFoundationLock: "app-0.2.7-next-16.4.5",
+    appLock: "app-0.3.0-next-16.5.2",
+    portfolioFoundationLock: "portfolio-0.11.7-foundation-next-16.5.2",
+    siteFoundationLock: "app-0.2.7-next-16.5.2",
   },
 ];
 
@@ -906,7 +905,7 @@ test("application persistence creation reaches installed state through the gener
     assert.equal(project.selectedCapabilities.includes("application-persistence"), true);
     assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "application-persistence")?.version, "0.2.0");
     assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "standards")?.version, "0.12.0");
-    assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare")?.version, "0.14.0");
+    assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare")?.version, "0.14.1");
   } finally {
     await rm(owner, { recursive: true, force: false });
   }
@@ -942,7 +941,7 @@ test("environment persistence creation reaches installed state through the gener
     assert.equal(project.selectedCapabilities.includes("application-persistence"), true);
     assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "application-persistence")?.version, "0.2.0");
     assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "standards")?.version, "0.12.0");
-    assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare")?.version, "0.14.0");
+    assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare")?.version, "0.14.1");
   } finally {
     await rm(owner, { recursive: true, force: false });
   }
@@ -2635,7 +2634,7 @@ test("infer, doctor, and diff preserve every fixture path and byte", async () =>
   await withGeneratedFixture(async (directory) => {
     const catalog = assertSuccess(core.createCapabilityCatalogSnapshot(
       core.verifiedCapabilityPackageVersions,
-      createGenerationRenderingContext().catalogSnapshot,
+      withCurrentDependencyPolicy(createGenerationRenderingContext()).catalogSnapshot,
     ));
     const operations = [
       {
@@ -2738,8 +2737,8 @@ test("CLI diagnostics refuse retired installed controls without changing reposit
 
 for (const [label, installed, declared] of [
   ["retired state and declaration", "16.4.1", "16.4.1"],
-  ["retired state with current declaration", "16.4.1", "16.4.5"],
-  ["current state with retired declaration", "16.4.5", "16.4.1"],
+  ["retired state with current declaration", "16.4.1", "16.5.2"],
+  ["current state with retired declaration", "16.5.2", "16.4.1"],
 ]) {
   test(`CLI diagnostics refuse ${label} before effects`, async () => {
     const owner = await mkdtemp(join(tmpdir(), "egeria-retired-next-cli-"));
@@ -2753,13 +2752,13 @@ for (const [label, installed, declared] of [
       const state = JSON.parse(await readFile(statePath, "utf8"));
       const nextSurface = state.managedSurfaces.find(({ identifier }) => identifier === "builder-web-package-next");
       const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-      assert.equal(nextSurface.fingerprint, fingerprintJsonValue("16.4.5"));
-      assert.equal(manifest.dependencies.next, "16.4.5");
-      if (installed !== "16.4.5") {
+      assert.equal(nextSurface.fingerprint, fingerprintJsonValue("16.5.2"));
+      assert.equal(manifest.dependencies.next, "16.5.2");
+      if (installed !== "16.5.2") {
         nextSurface.fingerprint = fingerprintJsonValue(installed);
         await writeFile(statePath, core.serializeStateJson(state));
       }
-      if (declared !== "16.4.5") {
+      if (declared !== "16.5.2") {
         manifest.dependencies.next = declared;
         await writeFile(manifestPath, `${JSON.stringify(manifest)}\n`);
       }
@@ -5617,7 +5616,7 @@ test("compiled doctor refuses competing Standards declarations alongside the own
 for (const [profile, lockFamily] of [["site", "app-0.3.0"], ["app", "app-0.2.7-persistence"]]) {
   for (const [version, descriptor, seed, archivedFixture] of [
     ["0.1.0", profile === "site" ? "0.9.0" : "0.10.0", "pnpm-lock.glob-14.0.3-cross-spawn-7.0.6.yaml", true],
-    ["0.3.0", profile === "site" ? "0.11.0" : "0.12.0", "pnpm-lock.standards-0.3.0-vite-8.2.6.yaml", false],
+    ["0.3.0", profile === "site" ? "0.11.0" : "0.12.0", "pnpm-lock.standards-0.3.0.yaml", false],
   ]) {
     testForScope("app-transitions", `compiled ${profile} lifecycle preserves Standards family ${version} with production verification`, { timeout: 20 * 60_000 }, async () => {
       const manifestPath = "apps/web/package.json";
@@ -5645,7 +5644,7 @@ for (const [profile, lockFamily] of [["site", "app-0.3.0"], ["app", "app-0.2.7-p
         assert.equal(manifest.scripts.typecheck, expectedCheck);
         const state = assertSuccess(core.parseStateJson(await readFile(join(linked, ".egeria/state.json"), "utf8")));
         assert.equal(state.installedCapabilities.find(value => value.identifier === "standards")?.version, descriptor);
-        const seedPath = resolve(repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${lockFamily}-next-16.4.5`, seed);
+        const seedPath = resolve(repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${lockFamily}-next-${archivedFixture ? "16.4.5" : "16.5.2"}`, seed);
         assert.deepEqual(await readFile(join(linked, "pnpm-lock.yaml")), await readFile(seedPath));
         await assertExactInstalledAgreement(linked);
       }, {
@@ -5689,7 +5688,7 @@ for (const cohort of lifecycleCohorts) for (const profile of ["portfolio", "site
       assert.deepEqual(state.origin, { profile: "app", recipeVersion: cohort.app });
       assert.deepEqual(state.lastSuccessfulVerification.checks, core.appProfileTransitionPersistedVerificationChecks);
       assert.equal(JSON.parse(await readFile(join(linked, "apps/web/package.json"), "utf8")).devDependencies.vitest, "5.0.3");
-      assert.deepEqual(await readFile(join(linked, "pnpm-lock.yaml")), await readFile(resolve(repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${cohort.appLock}/pnpm-lock.standards-0.3.0-vite-8.2.6.yaml`)));
+      assert.deepEqual(await readFile(join(linked, "pnpm-lock.yaml")), await readFile(resolve(repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${cohort.appLock}/pnpm-lock.standards-0.3.0.yaml`)));
       await assertExactInstalledAgreement(linked);
     }, cohort.generation);
   });
@@ -5825,10 +5824,7 @@ for (const cohort of lifecycleCohorts) for (const profile of ["portfolio", "site
       for (const path of healthFoundationPaths) await assert.rejects(readFile(join(linked, path)), { code: "ENOENT" });
       const appFixture = generatedFixtureContracts.find(({ identifier }) => identifier === "app");
       const freshHealth = await readFoundationHealth(join(repositoryRoot, appFixture.relativeRoot));
-      const renderingContext = {
-        ...createGenerationRenderingContext(false, true),
-        retainDependencyPolicy: currentViteDependencyPolicy,
-      };
+      const renderingContext = withCurrentDependencyPolicy(createGenerationRenderingContext(false, true));
       const capability = "transactional-email-resend";
       const migrations = [];
       for (const operation of ["add", "remove", "add"]) {
@@ -5887,7 +5883,7 @@ for (const cohort of lifecycleCohorts) for (const profile of ["portfolio", "site
         }
         const foundationLock = profile === "portfolio" ? cohort.portfolioFoundationLock : cohort.siteFoundationLock;
         assert.deepEqual(await readFile(join(linked, "pnpm-lock.yaml")), await readFile(resolve(
-          repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${foundationLock}/pnpm-lock.standards-0.3.0-vite-8.2.6.yaml`,
+          repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${foundationLock}/pnpm-lock.standards-0.3.0.yaml`,
         )));
         await commitAll(linked, `${operation} transactional email`);
         const diagnosis = await executeBuilt(["doctor", "--directory", linked]);
@@ -6589,7 +6585,7 @@ test("application environment CLI generates exact jobs compositions with simulat
       const state = assertSuccess(core.parseStateJson(await readFile(join(destination, ".egeria/state.json"), "utf8")));
       const versions = Object.fromEntries(state.installedCapabilities.map(({ identifier, version }) => [identifier, version]));
       assert.equal(versions.standards, persistence ? "0.12.0" : "0.11.0");
-      assert.equal(versions["deployment-cloudflare"], persistence ? "0.18.0" : "0.17.0");
+      assert.equal(versions["deployment-cloudflare"], persistence ? "0.18.1" : "0.17.1");
       assert.equal(versions["background-job-delivery"], "0.4.0");
       assert.equal(versions["app-foundation"], "0.3.0");
       assert.equal(versions["application-persistence"], persistence ? "0.2.0" : undefined);

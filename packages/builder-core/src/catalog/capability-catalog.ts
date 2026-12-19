@@ -1,7 +1,10 @@
 import {
   backgroundJobDeliveryVersions,
   capabilityDescriptorSchema,
+  deploymentAdapterVersions,
+  deploymentAdapterViewForVersion,
   deploymentVersionsFor,
+  deploymentViewForVersion,
   multilingualCapabilityVersion,
   publicBuildManagedFiles,
   standardsVersions,
@@ -10,6 +13,7 @@ import {
   supportedDeploymentViews,
   type BackgroundJobDeliveryVersion,
   type CapabilityDescriptor,
+  type DeploymentAdapterView,
   type DeploymentCapabilityVersion,
   type InferenceProbe,
   type ManagedSurfaceDescriptor,
@@ -46,26 +50,26 @@ export const applicationEnvironmentCatalogSnapshot: CapabilityCatalogSnapshot = 
   standards: standardsVersions.released.ordinary,
   siteRouting: "0.5.0",
   appFoundation: "0.3.0",
-  deploymentCloudflare: deploymentVersionsFor(false, false).current,
+  deploymentCloudflare: deploymentVersionsFor(false, false, "current").current,
   transactionalEmailResend: "0.2.0",
 });
 
 export const applicationEnvironmentPersistenceCatalogSnapshot: CapabilityCatalogSnapshot = Object.freeze({
   ...applicationEnvironmentCatalogSnapshot,
   standards: standardsVersions.released.persistence,
-  deploymentCloudflare: deploymentVersionsFor(true, false).current,
+  deploymentCloudflare: deploymentVersionsFor(true, false, "current").current,
   applicationPersistence: "0.2.0",
 });
 
 export const applicationEnvironmentJobsCatalogSnapshot: CapabilityCatalogSnapshot = Object.freeze({
   ...applicationEnvironmentCatalogSnapshot,
-  deploymentCloudflare: deploymentVersionsFor(false, true).current,
+  deploymentCloudflare: deploymentVersionsFor(false, true, "current").current,
   backgroundJobDelivery: backgroundJobDeliveryVersions.current,
 });
 
 export const applicationEnvironmentPersistenceJobsCatalogSnapshot: CapabilityCatalogSnapshot = Object.freeze({
   ...applicationEnvironmentPersistenceCatalogSnapshot,
-  deploymentCloudflare: deploymentVersionsFor(true, true).current,
+  deploymentCloudflare: deploymentVersionsFor(true, true, "current").current,
   backgroundJobDelivery: backgroundJobDeliveryVersions.current,
 });
 
@@ -74,36 +78,39 @@ export function applicationEnvironmentSnapshotFor(
   jobs: boolean,
   retainDeployment: RetainedDeploymentView,
   standardsView: StandardsView = retainDeployment === false ? "released" : "legacy",
+  adapterView: DeploymentAdapterView = "retained",
 ): CapabilityCatalogSnapshot {
   const snapshot = jobs
     ? (persistence ? applicationEnvironmentPersistenceJobsCatalogSnapshot : applicationEnvironmentJobsCatalogSnapshot)
     : (persistence ? applicationEnvironmentPersistenceCatalogSnapshot : applicationEnvironmentCatalogSnapshot);
-  const versions = deploymentVersionsFor(persistence, jobs);
+  const versions = deploymentVersionsFor(persistence, jobs, adapterView);
   const retainedVersion = retainDeployment === true ? versions.retained
     : retainDeployment === "public-build" ? versions.publicBuild : undefined;
   return {
     ...snapshot,
     standards: standardsVersionFor(standardsView, persistence),
+    deploymentCloudflare: retainedVersion ?? versions.current,
     ...(retainedVersion === undefined ? {} : {
-      deploymentCloudflare: retainedVersion,
       ...(jobs ? { backgroundJobDelivery: backgroundJobDeliveryVersions.retained } : {}),
     }),
   };
 }
 
 export function retainsDeploymentConfiguration(snapshot: CapabilityCatalogSnapshot): boolean {
-  return snapshot.deploymentCloudflare === deploymentVersionsFor(
+  return deploymentViewForVersion(
     snapshot.applicationPersistence !== undefined,
     snapshot.backgroundJobDelivery !== undefined,
-  ).retained;
+    snapshot.deploymentCloudflare,
+  ) === true;
 }
 
 const supportedEnvironmentSnapshots = [false, true].flatMap(persistence =>
   [false, true].flatMap(jobs =>
-    supportedDeploymentViews(jobs).flatMap(retainDeployment => [
-      applicationEnvironmentSnapshotFor(persistence, jobs, retainDeployment, "legacy"),
-      ...(retainDeployment === false ? [applicationEnvironmentSnapshotFor(persistence, jobs, false, "released")] : []),
-    ])));
+    supportedDeploymentViews(jobs).flatMap(retainDeployment =>
+      (["retained", "current"] as const).flatMap(adapterView => [
+        applicationEnvironmentSnapshotFor(persistence, jobs, retainDeployment, "legacy", adapterView),
+        ...(retainDeployment === false ? [applicationEnvironmentSnapshotFor(persistence, jobs, false, "released", adapterView)] : []),
+      ]))));
 
 export const applicationEnvironmentScripts = Object.freeze({
   "check:environment": "node scripts/check-application-environment.mjs --local",
@@ -303,6 +310,8 @@ function createDescriptors(
   const persistence = snapshot.applicationPersistence !== undefined;
   const jobsVersion = snapshot.backgroundJobDelivery;
   const jobs = jobsVersion !== undefined;
+  const adapterView = deploymentAdapterViewForVersion(persistence, jobs, snapshot.deploymentCloudflare);
+  if (adapterView === undefined) throw new TypeError("CAPABILITY_DESCRIPTOR_VERSION_INVALID");
   const sharedSupportedProfiles = (["portfolio", "site", "app"] as const);
   const siteRoutingSupportedProfiles = (["site", "app"] as const);
   const standardsEvidencePoints = [
@@ -672,7 +681,7 @@ function createDescriptors(
       "deployment-cloudflare",
       "dependencies",
       "@opennextjs/cloudflare",
-      "1.20.12",
+      deploymentAdapterVersions[adapterView],
     ),
     createPackageEvidencePoint(
       "deployment-cloudflare-wrangler-package",
@@ -2067,6 +2076,6 @@ export function createCapabilityCatalog(
   return createCapabilityCatalogSnapshot(
     packageVersions,
     applicationEnvironmentSnapshotFor(true, true, false,
-      packageVersions.standards === standardsVersions.legacy.packageVersion ? "legacy" : "released"),
+      packageVersions.standards === standardsVersions.legacy.packageVersion ? "legacy" : "released", "current"),
   );
 }

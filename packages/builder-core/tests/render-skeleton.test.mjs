@@ -9,7 +9,7 @@ import test from "node:test";
 import { parseDocument } from "yaml";
 import { assertInstalledConsent, consentWitnesses, readConsentView } from "./helpers/analytics-consent-view.mjs";
 
-import { packageVersionsFor, withStandardsView } from "../dist/catalog/verified-package-versions.js";
+import { packageVersionsFor, withCurrentDependencyPolicy, withStandardsView } from "../dist/catalog/verified-package-versions.js";
 import { createTemplateCatalog } from "../dist/generation/template-catalog.js";
 import {
   deriveTemplateDestination,
@@ -21,6 +21,36 @@ const tokens = {
   displayNameJson: JSON.stringify('Acme "Studio"\nMontréal'),
   workerName: "acme-studio-web",
 };
+
+test("fresh deployment rendering selects the renewed adapter while retained contexts keep their exact package", async () => {
+  const core = await import("../dist/index.js");
+  for (const [persistence, jobs, previousVersion, currentVersion] of [
+    [false, false, "0.13.0", "0.13.1"],
+    [true, false, "0.14.0", "0.14.1"],
+    [false, true, "0.17.0", "0.17.1"],
+    [true, true, "0.18.0", "0.18.1"],
+  ]) {
+    const request = {
+      profile: "app", projectName: "adapter-example", displayName: "Adapter example",
+      packageVersions: core.verifiedCapabilityPackageVersions,
+      ...(persistence ? { applicationPersistence: true } : {}),
+      ...(jobs ? { backgroundJobDelivery: true } : {}),
+    };
+    const fresh = assertSuccess(await core.renderSkeleton(request));
+    const retained = assertSuccess(await core.renderSkeleton(request, core.createGenerationRenderingContext(persistence, false, jobs)));
+    for (const [rendered, version, next, adapter] of [
+      [fresh, currentVersion, "16.5.2", "1.20.20"],
+      [retained, previousVersion, "16.4.5", "1.20.12"],
+    ]) {
+      const manifest = parseGeneratedJson(rendered.files, "apps/web/package.json");
+      assert.equal(manifest.dependencies.next, next);
+      assert.equal(manifest.dependencies["@opennextjs/cloudflare"], adapter);
+      assert.equal(rendered.resolved.capabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version, version);
+      const adapterSurface = rendered.surfaces.find(({ identifier }) => identifier === "deployment-cloudflare-package");
+      assert.deepEqual(adapterSurface.fingerprintTarget, { kind: "json-value", pointer: "/dependencies/@opennextjs~1cloudflare" });
+    }
+  }
+});
 
 test("current recipes own the lint patch and select exact optional dependency families", async () => {
   const core = await import("../dist/index.js");
@@ -76,8 +106,8 @@ test("current installed projects preserve their exact generated dependency bytes
   const { readVerifiedProjectSnapshot } = await import("../dist/catalog/verified-package-versions.js");
   const { createRecipeLockfileUrl, resolveRecipeLockfileVersion } = await import("../dist/generation/recipe-lockfiles.js");
   for (const [root, profile, projectName, displayName, persistent, lock] of [
-    ["portfolio-0.12.0-next-16.4.5", "portfolio", "acme-portfolio", "Acme Portfolio", false, "portfolio-0.12.0-next-16.4.5-standards-0.3.0"],
-    ["app-persistence-0.3.0-next-16.4.5", "app", "acme-app-persistence", "Acme App Persistence", true, "app-0.2.7-persistence-next-16.4.5-standards-0.3.0"],
+    ["portfolio-0.12.0-next-16.5.2", "portfolio", "acme-portfolio", "Acme Portfolio", false, "portfolio-0.12.0-next-16.5.2-standards-0.3.0"],
+    ["app-persistence-0.3.0-next-16.5.2", "app", "acme-app-persistence", "Acme App Persistence", true, "app-0.2.7-persistence-next-16.5.2-standards-0.3.0"],
   ]) {
     const fixture = new URL("../../../fixtures/generated/" + root + "/", import.meta.url);
     const reader = core.createFileSystemRepositoryReader(fileURLToPath(fixture));
@@ -111,7 +141,7 @@ function renderingState(core, rendered) {
 test("persistence target views preserve installed bytes independently of public routing", async () => {
   const core = await import("../dist/index.js");
   const { readArchivedGeneratedFixture } = await import("../../../tests/helpers/installed-fixture-ancestor.mjs");
-  const fixture = new URL("../../../fixtures/generated/app-persistence-0.3.0-next-16.4.5/", import.meta.url);
+  const fixture = new URL("../../../fixtures/generated/app-persistence-0.3.0-next-16.5.2/", import.meta.url);
   const [project, state, archivedFiles] = await Promise.all([
     readFile(new URL(".egeria/project.yaml", fixture), "utf8"),
     readFile(new URL("../../../tests/generated-fixtures/fixtures/installed-ancestor-controls/app-persistence-prior-target-state.json", import.meta.url), "utf8"),
@@ -322,6 +352,8 @@ test("installed rendering requires a supported Next fingerprint", async (t) => {
       surface === nextSurface ? { ...surface, fingerprintTarget: { kind: "json-value", pointer: "/dependencies/react" } } : surface)],
     ["unsupported Next version", state.managedSurfaces.map(surface =>
       surface === nextSurface ? { ...surface, fingerprint: core.fingerprintJsonValue("16.4.6") } : surface)],
+    ["retained Next fingerprint with the fresh workspace", state.managedSurfaces.map(surface =>
+      surface === nextSurface ? { ...surface, fingerprint: core.fingerprintJsonValue("16.4.5") } : surface)],
   ]) {
     await t.test(label, () => {
       const snapshot = createVerifiedProjectSnapshot(rendered.project, { ...state, managedSurfaces });
@@ -356,7 +388,10 @@ test("a multilingual-only portfolio preserves its installed catalog and boundary
   assert.deepEqual(anchor.owner, { kind: "capability", identifier: "multilingual" });
   assert.equal(anchor.fingerprint, "sha256:af156157ef4e6c8f7802b6625d2b49efdb8b0ffc862d5536b9994d7e7dbf3287");
   assert.ok(!retainedState.managedSurfaces.some(({ owner }) => ["booking-calendly", "site-routing"].includes(owner.identifier)));
-  assert.deepEqual(retainedState.installedCapabilities, currentState.installedCapabilities);
+  assert.equal(retainedState.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version, "0.13.0");
+  assert.equal(currentState.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version, "0.13.1");
+  assert.deepEqual(retainedState.installedCapabilities.filter(({ identifier }) => identifier !== "deployment-cloudflare"),
+    currentState.installedCapabilities.filter(({ identifier }) => identifier !== "deployment-cloudflare"));
   const installed = assertSuccess(createVerifiedProjectSnapshot(retained.project, retainedState));
   assert.equal(installed.renderingContext.retainPublicContentRouting, true);
   assert.equal(assertSuccess(createVerifiedProjectSnapshot(current.project, currentState)).renderingContext.retainPublicContentRouting, undefined);
@@ -2434,8 +2469,8 @@ test("rendered manifests and desired project match the approved resolved recipe"
     },
     dependencies: {
       "@egeria-systems/observability": "0.3.0",
-      "@opennextjs/cloudflare": "1.20.12",
-      next: "16.4.5",
+      "@opennextjs/cloudflare": "1.20.20",
+      next: "16.5.2",
       react: "19.2.8",
       "react-dom": "19.2.8",
       yaml: "2.9.0",
@@ -2543,7 +2578,7 @@ test("generated workspaces constrain vulnerable transitive dependency ranges", a
   assert.equal(workspace.minimumReleaseAge, 1440);
   assert.equal(workspace.resolutionMode, "time-based");
   assert.equal(workspace.overrides["vitest@4.1.10"], undefined);
-  assert.equal(workspace.overrides["next@>=16.2.0 <16.4.5"], "16.4.5");
+  assert.equal(workspace.overrides["next@>=16.2.0 <16.5.2"], "16.5.2");
   assert.equal(workspace.overrides["vite@>=8.2.0 <8.2.6"], "8.2.6");
   assert.equal(workspace.overrides["sharp@>=0.35.0 <0.35.5"], "0.35.5");
   assert.equal(workspace.minimumReleaseAgeExclude.includes("vite@8.2.4"), false);
@@ -6534,16 +6569,26 @@ test("application environment rendering refuses selection disagreement and mixed
 test("environment persistence rendering selects its target configuration while preserving the public package graph", async () => {
   const core = await import("../dist/index.js");
   const request = { profile: "app", projectName: "example", displayName: "Example", applicationPersistence: true, packageVersions: core.verifiedCapabilityPackageVersions };
-  const candidate = assertSuccess(await core.renderSkeleton(request, core.createApplicationEnvironmentRenderingContext(true)));
-  const historical = assertSuccess(await core.renderSkeleton(request));
+  const priorContext = core.createApplicationEnvironmentRenderingContext(true);
+  const candidate = assertSuccess(await core.renderSkeleton(request, withCurrentDependencyPolicy(priorContext)));
+  const defaultRendering = assertSuccess(await core.renderSkeleton(request));
+  const historical = assertSuccess(await core.renderSkeleton(request, priorContext));
   const files = new Map(candidate.files.map(({ path, content }) => [path, new TextDecoder().decode(content)]));
   assert.equal(candidate.project.schemaVersion, "2.0.0");
   assert.ok(candidate.project.selectedCapabilities.includes("application-persistence"));
-  const historicalPackage = historical.files.find(({ path }) => path === "apps/web/package.json");
-  const expected = JSON.parse(new TextDecoder().decode(historicalPackage.content));
+  const defaultPackage = defaultRendering.files.find(({ path }) => path === "apps/web/package.json");
+  const expected = JSON.parse(new TextDecoder().decode(defaultPackage.content));
   const actual = JSON.parse(files.get("apps/web/package.json"));
   assert.deepEqual(actual.dependencies, expected.dependencies);
   assert.deepEqual(actual.devDependencies, expected.devDependencies);
+  const historicalPackage = historical.files.find(({ path }) => path === "apps/web/package.json");
+  const prior = JSON.parse(new TextDecoder().decode(historicalPackage.content));
+  assert.equal(actual.dependencies.next, "16.5.2");
+  assert.equal(actual.dependencies["@opennextjs/cloudflare"], "1.20.20");
+  assert.equal(prior.dependencies.next, "16.4.5");
+  assert.equal(prior.dependencies["@opennextjs/cloudflare"], "1.20.12");
+  assert.deepEqual(actual.dependencies, { ...prior.dependencies, next: actual.dependencies.next, "@opennextjs/cloudflare": "1.20.20" });
+  assert.deepEqual(actual.devDependencies, prior.devDependencies);
   for (const path of ["apps/web/src/configuration/application-database.ts", "apps/web/tests/unit/application-database-environment.test.ts", "docs/application-persistence.md"]) assert.ok(files.has(path), path);
   const config = JSON.parse(files.get("apps/web/wrangler.jsonc"));
   assert.deepEqual([config.vars, config.env.staging.vars, config.env.production.vars], [
@@ -6699,7 +6744,7 @@ test("fresh security declarations match their locked Next across supported depen
     for (const options of [{}, { transactionalEmailResend: true }, { backgroundJobDelivery: true }, ...(profile === "app" ? [{ applicationPersistence: true }, { applicationPersistence: true, transactionalEmailResend: true }, { applicationPersistence: true, backgroundJobDelivery: true }] : [])]) {
       const rendered = assertSuccess(await core.renderSkeleton({ profile, projectName: "declared-next", displayName: "Declared Next", packageVersions: core.verifiedCapabilityPackageVersions, ...options }));
       const manifest = parseGeneratedJson(rendered.files, "apps/web/package.json");
-      assert.equal(manifest.dependencies.next, "16.4.5");
+      assert.equal(manifest.dependencies.next, "16.5.2");
       const lock = resolveRecipeLockfileVersion(rendered.project, manifest);
       assert.ok(lock);
       for (const version of ["16.3.1", "16.3.4", "^16.4.5", "99.0.0"]) {
@@ -6735,7 +6780,7 @@ test("security dependency policy shares exact reviewed patches with environment 
         miniflareUndici: policy.overrides["miniflare>undici"],
         jsdomUndici: policy.overrides["jsdom>undici"],
         qs: policy.overrides["qs@"],
-      }, { fastUri: "3.1.9", bodyParser: "2.4.0", undici: "6.29.1", miniflareUndici: "7.30.1", jsdomUndici: "8.12.2", qs: "6.16.1" });
+      }, { fastUri: "3.1.9", bodyParser: "2.4.0", undici: "6.29.2", miniflareUndici: "7.30.4", jsdomUndici: "8.14.1", qs: "6.16.1" });
       for (const obsolete of ["qs@6.16.0", "undici@7.29.1", "undici@8.10.2"]) {
         assert.equal(policy.minimumReleaseAgeExclude.includes(obsolete), false);
       }
@@ -6746,13 +6791,14 @@ test("security dependency policy shares exact reviewed patches with environment 
       assert.equal(rootManifest.engines.pnpm, "11.28.1");
     });
     assert.equal(policy.overrides["next@16.3.0"], undefined);
-    assert.equal(policy.overrides["next@>=16.2.0 <16.4.5"], "16.4.5");
+    assert.equal(policy.overrides["next@>=16.2.0 <16.5.2"], "16.5.2");
     assert.equal(policy.overrides["brace-expansion@>=1.0.0 <1.1.21"], "1.1.21");
     assert.equal(policy.overrides["brace-expansion@>=2.0.0 <2.1.7"], "2.1.7");
     assert.equal(policy.overrides["brace-expansion@>=5.0.0 <5.0.12"], "5.0.12");
     assert.equal(policy.overrides["eslint@9.39.5>cross-spawn"], "7.1.1");
-    assert.equal(policy.overrides["@node-minify/core@9.0.2>glob"], "14.0.6");
-    assert.equal(policy.overrides["@opennextjs/cloudflare@1.20.12>glob"], "14.0.6");
+    assert.equal(policy.overrides["@node-minify/core@9.0.2>glob"], undefined);
+    assert.equal(policy.overrides["@opennextjs/cloudflare@1.20.12>glob"], undefined);
+    assert.equal(policy.overrides["@opennextjs/cloudflare@1.20.20>glob"], "14.0.6");
     assert.equal(policy.overrides["minimatch@>=7.0.0 <11.0.8"], "11.0.8");
     assert.equal(policy.overrides["miniflare@5.20261006.0-alpha>ws"], "8.23.0");
     assert.equal(policy.overrides["terser@>=5.0.0 <5.51.3"], "5.51.3");
@@ -6762,6 +6808,8 @@ test("security dependency policy shares exact reviewed patches with environment 
     assert.deepEqual(parseGeneratedYaml(legacy.files, "pnpm-workspace.yaml"), policy);
     assert.equal(parseGeneratedJson(legacy.files, "apps/web/package.json").devDependencies["@egeria-systems/standards"], "0.1.0");
     const retainedPolicy = parseGeneratedYaml(candidate.files, "pnpm-workspace.yaml");
+    assert.equal(retainedPolicy.overrides["@node-minify/core@9.0.2>glob"], "14.0.6");
+    assert.equal(retainedPolicy.overrides["@opennextjs/cloudflare@1.20.12>glob"], "14.0.6");
     assert.equal(retainedPolicy.overrides["vite@>=8.2.0 <8.2.4"], "8.2.4");
     assert.ok(retainedPolicy.minimumReleaseAgeExclude.includes("vite@8.2.4"));
     assert.equal(policy.overrides["vite@>=8.2.0 <8.2.6"], "8.2.6");
@@ -7343,10 +7391,10 @@ test("current generation owns literal lint patches across foundation and persist
       assert.deepEqual(ownedPatch.owner, { kind: "builder-kernel" });
       const manifest = parseGeneratedJson(rendered.files, "apps/web/package.json");
       const foundation = manifest.dependencies.effect !== undefined;
-      const expectedLock = options.applicationPersistence ? "app-0.2.7-persistence-next-16.4.5"
-        : profile === "app" ? "app-0.3.0-next-16.4.5"
-        : foundation ? profile === "portfolio" ? "portfolio-0.11.7-foundation-next-16.4.5" : "app-0.2.7-next-16.4.5"
-        : profile === "portfolio" ? "portfolio-0.12.0-next-16.4.5" : "site-0.13.0-next-16.4.5";
+      const expectedLock = options.applicationPersistence ? "app-0.2.7-persistence-next-16.5.2"
+        : profile === "app" ? "app-0.3.0-next-16.5.2"
+        : foundation ? profile === "portfolio" ? "portfolio-0.11.7-foundation-next-16.5.2" : "app-0.2.7-next-16.5.2"
+        : profile === "portfolio" ? "portfolio-0.12.0-next-16.5.2" : "site-0.13.0-next-16.5.2";
       assert.equal(resolveRecipeLockfileVersion(rendered.project, manifest), `${expectedLock}-standards-0.3.0`);
       const lock = parseDocument(await readFile(new URL(`../lockfiles/web-recipe-${expectedLock}/pnpm-lock.standards-0.3.0.yaml`, import.meta.url), "utf8")).toJS();
       assert.equal(lock.patchedDependencies[plugin], createHash("sha256").update(patch).digest("hex"));

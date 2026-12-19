@@ -216,30 +216,49 @@ export const publicBuildManagedFiles = [
 ] as const;
 
 const deploymentVersionPairs = {
-  ordinary: { retained: "0.9.0", current: "0.13.0" },
-  persistence: { retained: "0.10.0", current: "0.14.0" },
-  jobs: { retained: "0.11.0", publicBuild: "0.15.0", current: "0.17.0" },
-  persistenceAndJobs: { retained: "0.12.0", publicBuild: "0.16.0", current: "0.18.0" },
+  ordinary: { retained: ["0.9.0", "0.9.1"], current: ["0.13.0", "0.13.1"] },
+  persistence: { retained: ["0.10.0", "0.10.1"], current: ["0.14.0", "0.14.1"] },
+  jobs: { retained: ["0.11.0", "0.11.1"], publicBuild: ["0.15.0", "0.15.1"], current: ["0.17.0", "0.17.1"] },
+  persistenceAndJobs: { retained: ["0.12.0", "0.12.1"], publicBuild: ["0.16.0", "0.16.1"], current: ["0.18.0", "0.18.1"] },
 } as const;
 
 type DeploymentVersionPair = typeof deploymentVersionPairs[keyof typeof deploymentVersionPairs];
-type PublicBuildJobsDeploymentVersion = typeof deploymentVersionPairs["jobs" | "persistenceAndJobs"]["publicBuild"];
-export type DeploymentCapabilityVersion = DeploymentVersionPair[keyof DeploymentVersionPair] | PublicBuildJobsDeploymentVersion;
+type PublicBuildJobsDeploymentVersion = typeof deploymentVersionPairs["jobs" | "persistenceAndJobs"]["publicBuild"][number];
+export type DeploymentCapabilityVersion = DeploymentVersionPair[keyof DeploymentVersionPair][number] | PublicBuildJobsDeploymentVersion;
 export type RetainedDeploymentView = boolean | "public-build";
+export const deploymentAdapterVersions = { retained: "1.20.12", current: "1.20.20" } as const;
+export type DeploymentAdapterView = keyof typeof deploymentAdapterVersions;
 export const backgroundJobDeliveryVersions = { retained: "0.3.0", current: "0.4.0" } as const;
 export type BackgroundJobDeliveryVersion = typeof backgroundJobDeliveryVersions[keyof typeof backgroundJobDeliveryVersions];
 
-export function deploymentVersionsFor(persistence: boolean, jobs: boolean): Readonly<{
+export function deploymentVersionsFor(persistence: boolean, jobs: boolean, adapterView: DeploymentAdapterView = "retained"): Readonly<{
   retained: DeploymentCapabilityVersion;
   current: DeploymentCapabilityVersion;
   publicBuild?: PublicBuildJobsDeploymentVersion;
 }> {
-  if (jobs) return persistence ? deploymentVersionPairs.persistenceAndJobs : deploymentVersionPairs.jobs;
-  return persistence ? deploymentVersionPairs.persistence : deploymentVersionPairs.ordinary;
+  const pair = jobs ? (persistence ? deploymentVersionPairs.persistenceAndJobs : deploymentVersionPairs.jobs)
+    : (persistence ? deploymentVersionPairs.persistence : deploymentVersionPairs.ordinary);
+  const index = adapterView === "current" ? 1 : 0;
+  return {
+    retained: pair.retained[index],
+    current: pair.current[index],
+    ...("publicBuild" in pair ? { publicBuild: pair.publicBuild[index] } : {}),
+  };
+}
+
+export function deploymentAdapterViewForVersion(persistence: boolean, jobs: boolean, version: unknown): DeploymentAdapterView | undefined {
+  for (const adapterView of ["retained", "current"] as const) {
+    if (Object.values(deploymentVersionsFor(persistence, jobs, adapterView)).some(candidate => candidate === version)) {
+      return adapterView;
+    }
+  }
+  return undefined;
 }
 
 export function deploymentViewForVersion(persistence: boolean, jobs: boolean, version: unknown): RetainedDeploymentView | undefined {
-  const versions = deploymentVersionsFor(persistence, jobs);
+  const adapterView = deploymentAdapterViewForVersion(persistence, jobs, version);
+  if (adapterView === undefined) return undefined;
+  const versions = deploymentVersionsFor(persistence, jobs, adapterView);
   if (version === versions.current) return false;
   if (version === versions.retained) return true;
   if (versions.publicBuild !== undefined && version === versions.publicBuild) return "public-build";

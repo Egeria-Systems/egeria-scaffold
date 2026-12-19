@@ -616,53 +616,53 @@ test("fixture inspection accepts only the exact portable generated trees", async
       {
         identifier: "portfolio",
         profile: "portfolio",
-        relativeRoot: "fixtures/generated/portfolio-0.12.0-next-16.4.5",
+        relativeRoot: "fixtures/generated/portfolio-0.12.0-next-16.5.2",
       },
       {
         identifier: "portfolio-calendly",
         profile: "portfolio",
-        relativeRoot: "fixtures/generated/portfolio-calendly-0.12.0-next-16.4.5",
+        relativeRoot: "fixtures/generated/portfolio-calendly-0.12.0-next-16.5.2",
       },
       {
         identifier: "site",
         profile: "site",
-        relativeRoot: "fixtures/generated/site-0.13.0-next-16.4.5",
+        relativeRoot: "fixtures/generated/site-0.13.0-next-16.5.2",
       },
       {
         identifier: "site-multilingual",
         profile: "site",
-        relativeRoot: "fixtures/generated/site-multilingual-0.13.0-next-16.4.5-multilingual-0.1.1",
+        relativeRoot: "fixtures/generated/site-multilingual-0.13.0-next-16.5.2-multilingual-0.1.1",
       },
       {
         identifier: "site-public-integrations",
         profile: "site",
-        relativeRoot: "fixtures/generated/site-public-integrations-0.13.0-next-16.4.5-multilingual-0.1.1-consent-session",
+        relativeRoot: "fixtures/generated/site-public-integrations-0.13.0-next-16.5.2-multilingual-0.1.1-consent-session",
       },
       {
         identifier: "app",
         profile: "app",
-        relativeRoot: "fixtures/generated/app-0.3.0-next-16.4.5",
+        relativeRoot: "fixtures/generated/app-0.3.0-next-16.5.2",
       },
       {
         identifier: "app-all-optional-integrations",
         profile: "app",
-        relativeRoot: "fixtures/generated/app-all-optional-integrations-0.3.0-next-16.4.5-multilingual-0.1.1-consent-session",
+        relativeRoot: "fixtures/generated/app-all-optional-integrations-0.3.0-next-16.5.2-multilingual-0.1.1-consent-session",
       },
       {
         identifier: "app-persistence", profile: "app",
-        relativeRoot: "fixtures/generated/app-persistence-0.3.0-next-16.4.5",
+        relativeRoot: "fixtures/generated/app-persistence-0.3.0-next-16.5.2",
       },
       {
         identifier: "portfolio-email", profile: "portfolio",
-        relativeRoot: "fixtures/generated/portfolio-email-explicit-target-0.12.0-next-16.4.5",
+        relativeRoot: "fixtures/generated/portfolio-email-explicit-target-0.12.0-next-16.5.2",
       },
       {
         identifier: "app-persistence-email", profile: "app",
-        relativeRoot: "fixtures/generated/app-persistence-email-explicit-target-0.3.0-next-16.4.5",
+        relativeRoot: "fixtures/generated/app-persistence-email-explicit-target-0.3.0-next-16.5.2",
       },
-      { identifier: "site-contact-form", profile: "site", relativeRoot: "fixtures/generated/site-contact-form-0.13.0-next-16.4.5" },
-      { identifier: "app-jobs", profile: "app", relativeRoot: "fixtures/generated/app-jobs-recovery-composition-0.3.0-next-16.4.5" },
-      { identifier: "app-persistence-jobs-email", profile: "app", relativeRoot: "fixtures/generated/app-persistence-jobs-email-recovery-composition-0.3.0-next-16.4.5" },
+      { identifier: "site-contact-form", profile: "site", relativeRoot: "fixtures/generated/site-contact-form-0.13.0-next-16.5.2" },
+      { identifier: "app-jobs", profile: "app", relativeRoot: "fixtures/generated/app-jobs-recovery-composition-0.3.0-next-16.5.2" },
+      { identifier: "app-persistence-jobs-email", profile: "app", relativeRoot: "fixtures/generated/app-persistence-jobs-email-recovery-composition-0.3.0-next-16.5.2" },
     ],
   );
 
@@ -675,12 +675,12 @@ test("fixture inspection accepts only the exact portable generated trees", async
     assert.equal(contract.expectedObservabilityVersion, "0.4.0");
     assert.equal(contract.expectedContentFilesVersion, "0.4.0");
     const deploymentVersions = {
-      "app-persistence-jobs-email": "0.18.0",
-      "app-jobs": "0.17.0",
-      "app-persistence": "0.14.0",
-      "app-persistence-email": "0.14.0",
+      "app-persistence-jobs-email": "0.18.1",
+      "app-jobs": "0.17.1",
+      "app-persistence": "0.14.1",
+      "app-persistence-email": "0.14.1",
     };
-    assert.equal(contract.expectedDeploymentCloudflareVersion, deploymentVersions[contract.identifier] ?? "0.13.0");
+    assert.equal(contract.expectedDeploymentCloudflareVersion, deploymentVersions[contract.identifier] ?? "0.13.1");
     assert.equal(
       contract.expectedSiteRoutingVersion,
       contract.profile === "portfolio" ? null : "0.5.0",
@@ -1027,8 +1027,8 @@ test("fixture inspection rejects unapproved dependency and execution policy", as
     const workspacePath = join(workspaceOverrideRoot, "pnpm-workspace.yaml");
     const workspace = await readFile(workspacePath, "utf8");
     const unapprovedWorkspace = workspace.replace(
-      '  "miniflare>undici": 7.30.1',
-      '  "miniflare>undici": 7.30.1\n  next: 16.3.1',
+      '  "miniflare>undici": 7.30.4',
+      '  "miniflare>undici": 7.30.4\n  next: 16.3.1',
     );
     assert.notEqual(unapprovedWorkspace, workspace);
     await writeFile(workspacePath, unapprovedWorkspace);
@@ -1040,12 +1040,13 @@ test("fixture inspection rejects unapproved dependency and execution policy", as
 
     for (const [name, replacement] of [
       ["missing-glob-override", ""],
-      ["stale-glob-override", '  "@node-minify/core@9.0.2>glob": "14.0.3"\n'],
+      ["stale-glob-override", '  "@opennextjs/cloudflare@1.20.20>glob": "14.0.3"\n'],
+      ["stale-minifier-override", '  "@node-minify/core@9.0.2>glob": "14.0.6"\n  "@opennextjs/cloudflare@1.20.20>glob": "14.0.6"\n'],
     ]) {
       const root = await copyFixture(owner, "portfolio", name);
       const policyPath = join(root, "pnpm-workspace.yaml");
       const policy = await readFile(policyPath, "utf8");
-      const changed = policy.replace('  "@node-minify/core@9.0.2>glob": "14.0.6"\n', replacement);
+      const changed = policy.replace('  "@opennextjs/cloudflare@1.20.20>glob": "14.0.6"\n', replacement);
       assert.notEqual(changed, policy);
       await writeFile(policyPath, changed);
       await expectFixtureError(() => inspectGeneratedFixture(root, "portfolio"), "FIXTURE_WORKSPACE_POLICY_INVALID");
@@ -1060,7 +1061,7 @@ test("fixture inspection rejects unapproved dependency and execution policy", as
     const lockfilePath = join(lockfileOverrideRoot, "pnpm-lock.yaml");
     const lockfile = await readFile(lockfilePath, "utf8");
     const unapprovedLockfile = lockfile.replace(
-      "  miniflare>undici: 7.30.1",
+      "  miniflare>undici: 7.30.4",
       "  miniflare>undici: 7.29.0",
     );
     assert.notEqual(unapprovedLockfile, lockfile);

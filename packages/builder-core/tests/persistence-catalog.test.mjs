@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createCapabilityCatalogSnapshot } from "../dist/catalog/capability-catalog.js";
-import { createApplicationEnvironmentRenderingContext, isApplicationEnvironmentRenderingContext, verifiedCapabilityPackageVersions } from "../dist/catalog/verified-package-versions.js";
+import { createApplicationEnvironmentRenderingContext, isApplicationEnvironmentRenderingContext, verifiedCapabilityPackageVersions, withCurrentDependencyPolicy } from "../dist/catalog/verified-package-versions.js";
 import { resolveCapabilities } from "../dist/resolution/resolve-capabilities.js";
 import { profileRecipes } from "../dist/profiles/profile-recipes.js";
 import { renderSkeleton } from "../dist/generation/render-skeleton.js";
@@ -39,7 +39,7 @@ test("default generation retains exact default shared subjects while persistence
   assert.equal(result.ok, true, JSON.stringify(result));
   const versions = Object.fromEntries(result.value.resolved.capabilities.map(({ identifier, version }) => [identifier, version]));
   assert.equal(versions.standards, "0.11.0");
-  assert.equal(versions["deployment-cloudflare"], "0.13.0");
+  assert.equal(versions["deployment-cloudflare"], "0.13.1");
   assert.equal(versions["application-persistence"], undefined);
   assert.equal(result.value.files.some(({ path }) => path.includes("persistence") || path.endsWith("vitest.bindings.config.ts")), false);
 });
@@ -63,7 +63,7 @@ test("installed persistence selection requires complete current controls and exa
   };
   const selected = createVerifiedProjectSnapshot(project, state);
   assert.equal(selected.ok, true);
-  assert.deepEqual(selected.value.renderingContext.catalogSnapshot, persistenceSnapshot);
+  assert.deepEqual(selected.value.renderingContext.catalogSnapshot, withCurrentDependencyPolicy(createApplicationEnvironmentRenderingContext(true)).catalogSnapshot);
 
   const reordered = { ...state, installedCapabilities: [...state.installedCapabilities].reverse() };
   assert.equal(createVerifiedProjectSnapshot(project, reordered).ok, true);
@@ -76,6 +76,7 @@ test("installed persistence selection requires complete current controls and exa
   for (const changed of [
     { ...state, installedCapabilities: state.installedCapabilities.slice(0, 2) },
     { ...state, installedCapabilities: state.installedCapabilities.map(capability => capability.identifier === "deployment-cloudflare" ? { ...capability, version: "0.9.0" } : capability) },
+    { ...state, installedCapabilities: state.installedCapabilities.map(capability => capability.identifier === "deployment-cloudflare" ? { ...capability, version: "0.14.0" } : capability) },
     { ...state, origin: { profile: "app", recipeVersion: "0.2.2" } },
     { ...state, schemaVersion: "1.0.0" },
     { ...state, origin: { profile: "app", recipeVersion: "0.1.0" } },

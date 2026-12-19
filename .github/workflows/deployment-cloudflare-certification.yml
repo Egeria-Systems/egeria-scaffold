@@ -184,7 +184,7 @@ jobs:
         if: steps.plan-restore-inert.outputs.needed == 'true'
         run: |
           project="$RUNNER_TEMP/deployment-cloudflare-certification/project"
-          cp -R fixtures/generated/app-persistence-jobs-email-recovery-composition-0.3.0-next-16.4.5 "$project"
+          cp -R fixtures/generated/app-persistence-jobs-email-recovery-composition-0.3.0-next-16.5.2 "$project"
           pnpm --dir "$project" install --frozen-lockfile --ignore-scripts
       - name: Publish the immutable inert restoration intent
         id: restore-inert-attempt
@@ -287,7 +287,7 @@ jobs:
           node apps/cli/dist/index.js create --profile app --name acme-app-persistence-jobs-email \
             --display-name "Acme App Persistence Jobs Email" --directory "$project" \
             --application-persistence --background-job-delivery --transactional-email-resend
-          fixture=fixtures/generated/app-persistence-jobs-email-recovery-composition-0.3.0-next-16.4.5
+          fixture=fixtures/generated/app-persistence-jobs-email-recovery-composition-0.3.0-next-16.5.2
           fixture_tree=$(git rev-parse "$GITHUB_SHA:$fixture")
           git -C "$project" init -b main
           git -C "$project" add --all

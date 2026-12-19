@@ -2788,6 +2788,12 @@ test("current recipes have one default tuple and refuse retired catalog views", 
     { identifier: "app", recipeVersion: "0.3.0" },
   ]);
   assert.deepEqual(core.createApplicationEnvironmentProfileRecipes(), core.profileRecipes);
+  const latest = assertOk(core.createCapabilityCatalog(packageVersions)).find(({ identifier }) => identifier === "deployment-cloudflare");
+  const retained = createCatalog().find(({ identifier }) => identifier === "deployment-cloudflare");
+  assert.equal(latest.version, "0.18.1");
+  assert.equal(latest.inferenceProbes.find(probe => probe.packageName === "@opennextjs/cloudflare").version, "1.20.20");
+  assert.equal(retained.version, "0.13.0");
+  assert.equal(retained.inferenceProbes.find(probe => probe.packageName === "@opennextjs/cloudflare").version, "1.20.12");
   assert.equal(core.createCapabilityCatalogSnapshot(packageVersions, { standards: "0.4.0", siteRouting: "0.3.0" }).ok, false);
   assert.equal(core.createCapabilityCatalogSnapshot(packageVersions, { standards: "0.5.1", siteRouting: "0.4.0", appFoundation: "0.1.0" }).ok, false);
 });

@@ -1099,7 +1099,7 @@ test("filesystem addition writer preserves live files across commit races and st
 for (const [standards, deployment, packageVersion, lockfile, entries] of [
   ["0.10.0", "0.10.0", "0.1.0", "pnpm-lock.glob-14.0.3-cross-spawn-7.0.6.yaml", async () =>
     new Map([...await readArchivedGeneratedFixture("app")].map(([path, data]) => [path, Buffer.from(data).toString("utf8")]))],
-  ["0.12.0", "0.14.0", "0.3.0", "pnpm-lock.standards-0.3.0-vite-8.2.6.yaml", () => fixtureEntries("app")],
+  ["0.12.0", "0.14.1", "0.3.0", "pnpm-lock.standards-0.3.0.yaml", () => fixtureEntries("app")],
 ]) test(`application persistence addition preserves the installed Standards family at ${packageVersion}`, async () => {
   const repository = createRepository(await entries());
   const manifest = JSON.parse(repository.files.get("apps/web/package.json"));
@@ -1130,7 +1130,7 @@ for (const [standards, deployment, packageVersion, lockfile, entries] of [
   assert.equal(installedManifest.scripts.typecheck, manifest.scripts.typecheck);
   assert.equal(installedManifest.scripts.custom, manifest.scripts.custom);
   assert.equal(installedManifest.description, manifest.description);
-  assert.equal(repository.files.get("pnpm-lock.yaml"), await readFile(resolve(packageRoot, "lockfiles/web-recipe-app-0.2.7-persistence-next-16.4.5", lockfile), "utf8"));
+  assert.equal(repository.files.get("pnpm-lock.yaml"), await readFile(resolve(packageRoot, `lockfiles/web-recipe-app-0.2.7-persistence-next-${packageVersion === "0.3.0" ? "16.5.2" : "16.4.5"}`, lockfile), "utf8"));
   assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "application-persistence").version, "0.2.0");
   assert.equal(result.value.migration, "add-application-persistence-0-2-0");
   assert.deepEqual(repository.writes.slice(-2), [[".egeria/migrations.jsonl"], [".egeria/state.json"]]);
@@ -1188,7 +1188,7 @@ test("persistence addition refuses a mixed Next.js patch before writing or verif
       repository.files.set("apps/web/package.json", `${JSON.stringify(manifest)}\n`);
     } else {
       const currentLock = repository.files.get("pnpm-lock.yaml");
-      const mixedLock = currentLock.replaceAll("16.4.5", "16.4.1");
+      const mixedLock = currentLock.replaceAll("16.5.2", "16.4.1");
       assert.notEqual(mixedLock, currentLock);
       repository.files.set("pnpm-lock.yaml", mixedLock);
     }
@@ -1277,7 +1277,7 @@ async function environmentContactEntries(profile = "portfolio", options = {}) {
       verifier: {
         async prepareLockfile(root) {
           const version = profile === "portfolio" ? "portfolio-0.12.0" : profile === "site" ? "site-0.13.0" : "app-0.3.0";
-          await writeFile(join(root, "pnpm-lock.yaml"), await readFile(resolve(packageRoot, `lockfiles/web-recipe-${version}-next-16.4.5/${options.retainDeployment ? "pnpm-lock.standards-0.1.0-vite-8.2.6.yaml" : "pnpm-lock.standards-0.3.0-vite-8.2.6.yaml"}`)));
+          await writeFile(join(root, "pnpm-lock.yaml"), await readFile(resolve(packageRoot, `lockfiles/web-recipe-${version}-next-16.5.2/${options.retainDeployment ? "pnpm-lock.standards-0.1.0.yaml" : "pnpm-lock.standards-0.3.0.yaml"}`)));
           return { ok: true, value: undefined };
         },
         async verifyInIsolatedCopy() { return { ok: true, value: { checks } }; },
@@ -1504,7 +1504,7 @@ test("environment analytics addition retains selection through late replan and s
 test("a first analytics installation requires approval of the corrected desired source", async t => {
   const directory = await mkdtemp(join(tmpdir(), "egeria-fresh-analytics-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  await cp(resolve(packageRoot, "../../fixtures/generated/site-0.13.0-next-16.4.5"), directory, { recursive: true });
+  await cp(resolve(packageRoot, "../../fixtures/generated/site-0.13.0-next-16.5.2"), directory, { recursive: true });
   const reader = core.createFileSystemRepositoryReader(directory);
   const common = { reader, git, capability: "analytics", settings: environmentAnalyticsSelection };
   const previousApproval = "sha256:d258fc19df6064ac7e7113fdca2d25959d458b3eea5aa3d3c642f29b3e02a30c";
@@ -1529,7 +1529,7 @@ test("a first analytics installation requires approval of the corrected desired 
 test("retired and mixed Next declarations refuse analytics neighbors before inventory, verification or writes", async () => {
   const fresh = await environmentContactEntries("site", { analytics: environmentAnalyticsSelection, booking: "link" });
   for (const source of [fresh, await withPriorConsentSession(fresh)]) {
-    for (const [declared, installed] of [["16.4.1", "16.4.1"], ["16.4.1", "16.4.5"], ["16.4.5", "16.4.1"]]) {
+    for (const [declared, installed] of [["16.4.1", "16.4.1"], ["16.4.1", "16.5.2"], ["16.5.2", "16.4.1"], ["16.5.2", "16.4.5"], ["16.4.5", "16.5.2"]]) {
       const repository = createRepository(source);
       const packagePath = "apps/web/package.json";
       const manifest = JSON.parse(source.get(packagePath));
@@ -1590,7 +1590,7 @@ test("first multilingual addition keeps retained routing approvals and requires 
   const repositoryRoot = resolve(packageRoot, "../..");
   const templateRoot = join(packageRoot, "templates/multilingual/application-environments");
   const archived = await readArchivedGeneratedFixture("site");
-  const current = resolve(repositoryRoot, "fixtures/generated/site-0.13.0-next-16.4.5");
+  const current = resolve(repositoryRoot, "fixtures/generated/site-0.13.0-next-16.5.2");
   for (const [source, template, approval] of [
     [archived, templateRoot, "sha256:81692d68025a489f9ee99b60deebde42e90b3b65f3a015823bce4e0929e8e5a0"],
     [current, join(templateRoot, "localized-navigation"), "sha256:a2caabfdf775f5ef8e62e50838fc22d3c9c354fdce33c77eaeee7c10a597d823"],
@@ -1750,7 +1750,7 @@ test("adding a neighbor preserves installed consent and adding consent selects c
       if (!addingAnalytics) assert.equal(text, entries.get(consentRuntimePath));
       assert.equal(repository.files.get("pnpm-lock.yaml"), entries.get("pnpm-lock.yaml"));
       const state = JSON.parse(repository.files.get(".egeria/state.json"));
-      assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version, retainDeployment ? "0.9.0" : "0.13.0");
+      assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version, retainDeployment ? "0.9.1" : "0.13.1");
       assert.equal(repository.files.has("apps/web/src/configuration/public-build.ts"), !retainDeployment);
       assert.equal(state.managedSurfaces.find(({ path }) => path === consentRuntimePath).fingerprint,
         core.fingerprintFileContent(new TextEncoder().encode(text)));
