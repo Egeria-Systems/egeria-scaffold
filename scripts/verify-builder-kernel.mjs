@@ -531,11 +531,18 @@ if (import.meta.main) {
     console.error("Usage: pnpm run verify:builder-kernel [-- --include-fixed-visuals]");
     process.exitCode = 1;
   } else {
-    try {
-      process.exitCode = await main(includeFixedVisuals);
-    } catch {
-      console.error("Builder kernel reporting could not finish. See any completed report rows.");
+    const inheritedSelectors = ["EGERIA_CLI_TEST_SCOPE", "EGERIA_GENERATED_FIXTURE_SHARD"]
+      .filter(name => Object.hasOwn(process.env, name));
+    if (inheritedSelectors.length) {
+      console.error("Unset " + inheritedSelectors.join(" and ") + " before running the full builder kernel.");
       process.exitCode = 1;
+    } else {
+      try {
+        process.exitCode = await main(includeFixedVisuals);
+      } catch {
+        console.error("Builder kernel reporting could not finish. See any completed report rows.");
+        process.exitCode = 1;
+      }
     }
   }
 }

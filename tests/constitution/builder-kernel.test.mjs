@@ -77,16 +77,22 @@ if (fixture.killChild === command) {
     pid = Number(parent);
   }
 
+  const suffix = fixture.arguments?.length ? " " + fixture.arguments.join(" ") : "";
   const outer = chain.at(-1);
   if (outer?.pid !== outerIdentity.pid || outer.ppid !== outerIdentity.ppid || outer.pgid !== outer.pid ||
-      !ps("args=", outer.pid).endsWith(" run verify:builder-kernel")) {
+      !ps("args=", outer.pid).endsWith(" run verify:builder-kernel" + suffix)) {
     throw new Error("Public fixture ancestry could not be proven");
   }
 
   // Only inspect arguments within the now-proven fixture ancestry. The stage
   // target is the reporter's direct child even when pnpm inserts a wrapper.
-  const reporterIndex = chain.findIndex(member => member.executable === "node" &&
-    ps("args=", member.pid).endsWith(" scripts/verify-builder-kernel.mjs"));
+  const forwardedSuffix = suffix.replace(/^ -- /u, " ");
+  const reporterIndex = chain.findIndex(member => {
+    if (member.executable !== "node") return false;
+    const arguments_ = ps("args=", member.pid);
+    return arguments_.endsWith(" scripts/verify-builder-kernel.mjs" + suffix) ||
+      arguments_.endsWith(" scripts/verify-builder-kernel.mjs" + forwardedSuffix);
+  });
   const reporter = chain[reporterIndex];
   const stage = chain[reporterIndex - 1];
   if (!stage || reporter.pid === outer.pid || stage.ppid !== reporter.pid || stage.pgid !== stage.pid ||
@@ -321,6 +327,9 @@ async function fixtureInvocation(context, options = {}, sharedReports) {
   await writeFile(join(directory, "listener.mjs"), listener);
   const environment = { ...process.env };
   delete environment.NODE_TEST_CONTEXT;
+  delete environment.EGERIA_CLI_TEST_SCOPE;
+  delete environment.EGERIA_GENERATED_FIXTURE_SHARD;
+  Object.assign(environment, options.scopeSelectors);
   if (options.drainToken) {
     const selectedPnpm = spawnSync("/bin/sh", ["-c", "command -v pnpm"], { encoding: "utf8" });
     assert.equal(selectedPnpm.status, 0);
@@ -607,16 +616,45 @@ test("the public kernel replaces only fixed-root verification when fixed visuals
 });
 
 test("the public kernel rejects invalid fixed-visual arguments before spawning checks", { timeout: 60000 }, async context => {
-  for (const arguments_ of [
-    ["--", "--unknown-option"],
-    ["--", "--include-fixed-visuals", "--include-fixed-visuals"],
+  for (const options of [
+    { arguments: ["--", "--unknown-option"] },
+    { arguments: ["--", "--include-fixed-visuals", "--include-fixed-visuals"] },
+    { arguments: ["--", "--unknown-option"], scopeSelectors: { EGERIA_CLI_TEST_SCOPE: "contracts" } },
   ]) {
-    const invocation = await fixtureInvocation(context, { arguments: arguments_ });
+    const invocation = await fixtureInvocation(context, options);
     const result = await invocation.finish();
     assert.deepEqual([result.code, result.signal], [1, null]);
     assert.deepEqual(result.trace, [""]);
     assert.deepEqual((await readdir(invocation.reports)).filter(name => name.startsWith("builder-kernel-")), []);
     assert.match(result.stderr, /--include-fixed-visuals/u);
+  }
+});
+
+test("the public kernel rejects inherited partial selections before allocating a report", { timeout: 120000 }, async context => {
+  const visualArguments = ["--", "--include-fixed-visuals"];
+  const privateValue = "fixtureSecretValueNeverRetain";
+  for (const [name, scopeSelectors, arguments_] of [
+    ["ordinary CLI scope", { EGERIA_CLI_TEST_SCOPE: "contracts" }, []],
+    ["ordinary fixture shard", { EGERIA_GENERATED_FIXTURE_SHARD: "1/4" }, []],
+    ["visual CLI scope", { EGERIA_CLI_TEST_SCOPE: "contracts" }, visualArguments],
+    ["visual fixture shard", { EGERIA_GENERATED_FIXTURE_SHARD: "1/4" }, visualArguments],
+    ["empty CLI scope", { EGERIA_CLI_TEST_SCOPE: "" }, []],
+    ["empty fixture shard", { EGERIA_GENERATED_FIXTURE_SHARD: "" }, visualArguments],
+    ["both selectors", { EGERIA_CLI_TEST_SCOPE: privateValue, EGERIA_GENERATED_FIXTURE_SHARD: "" }, []],
+  ]) {
+    await context.test(name, async childContext => {
+      // Any unexpected dispatch terminates the first controlled stage.
+      const invocation = await fixtureInvocation(childContext, {
+        arguments: arguments_, scopeSelectors, killChild: "run test:constitution",
+      });
+      const result = await invocation.finish();
+      const reports = (await readdir(invocation.reports)).filter(name => name.startsWith("builder-kernel-"));
+      assert.deepEqual({ trace: result.trace, reportCount: reports.length }, { trace: [""], reportCount: 0 });
+      assert.deepEqual([result.code, result.signal], [1, null]);
+      assert.ok(result.stderr.includes("Unset " + Object.keys(scopeSelectors).join(" and ") +
+        " before running the full builder kernel."));
+      assert.doesNotMatch(result.stdout + result.stderr, /Builder kernel report:|contracts|1\/4|fixtureSecretValueNeverRetain/u);
+    });
   }
 });
 
