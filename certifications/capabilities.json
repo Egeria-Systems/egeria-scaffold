@@ -191,48 +191,17 @@
     },
     "deployment-cloudflare": {
       "subject": {
-        "descriptorVersion": "0.18.0",
-        "behaviorContractDigest": "sha256:2a1928592d7db02e10d8a75750f92f822fea4838d3b87837fe43d99f20a30ab9"
+        "descriptorVersion": "0.18.1",
+        "behaviorContractDigest": "sha256:b480278a72ea222c55aca83402b54c6443a6cd7366185a4bfc87b52ee7eca22b"
       },
       "requiredEvidence": [
         "cleanup-recovery",
         "deployed-application",
         "fresh-scaffold"
       ],
-      "status": "certified",
-      "taskPlan": "docs/superpowers/plans/2026-11-20-deployment-job-build-identity-certification-handoff.md",
-      "evidence": [
-        {
-          "kind": "cleanup-recovery",
-          "path": "docs/implementation-evidence/2026-12-12-deployment-cloudflare-cleanup-recovery-receipt.md",
-          "outcome": "passed",
-          "revision": "dcdc5ace2c6c08af11beeffaf05efd9483ce722c",
-          "subject": {
-            "descriptorVersion": "0.18.0",
-            "behaviorContractDigest": "sha256:2a1928592d7db02e10d8a75750f92f822fea4838d3b87837fe43d99f20a30ab9"
-          }
-        },
-        {
-          "kind": "deployed-application",
-          "path": "docs/implementation-evidence/2026-12-12-deployment-cloudflare-deployed-application-receipt.md",
-          "outcome": "passed",
-          "revision": "0e545d54bb7f5a279e07c9649204f57d0c3a9cfd",
-          "subject": {
-            "descriptorVersion": "0.18.0",
-            "behaviorContractDigest": "sha256:2a1928592d7db02e10d8a75750f92f822fea4838d3b87837fe43d99f20a30ab9"
-          }
-        },
-        {
-          "kind": "fresh-scaffold",
-          "path": "docs/implementation-evidence/2026-12-12-deployment-cloudflare-fresh-scaffold-receipt.md",
-          "outcome": "passed",
-          "revision": "0db17914a50cde2e00e53156f37095a91ff879d9",
-          "subject": {
-            "descriptorVersion": "0.18.0",
-            "behaviorContractDigest": "sha256:2a1928592d7db02e10d8a75750f92f822fea4838d3b87837fe43d99f20a30ab9"
-          }
-        }
-      ]
+      "status": "pending",
+      "taskPlan": "docs/superpowers/plans/2026-12-18-deployment-cloudflare-adapter-successor-certification.md",
+      "evidence": []
     },
     "multilingual": {
       "subject": {

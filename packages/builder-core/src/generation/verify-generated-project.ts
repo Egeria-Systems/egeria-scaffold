@@ -28,14 +28,14 @@ import {
 import type { ValidationResult } from "../contracts/result.js";
 import {
   createRecipeLockfileUrl,
-  declaresCurrentNext,
-  hasCurrentNextFingerprint,
+  declaredNextVersion,
+  declaredOpenNextVersion,
   installedRecipeLockfileVersion,
   parsePackageManifest,
   resolveRecipeLockfileVersion,
   type RecipeLockfileIdentity,
 } from "./recipe-lockfiles.js";
-import type { RecipeLockfileVersion } from "./recipe-lockfile-versions.js";
+import { currentNextDependencyPolicy, currentNextVersion, nextVersionForDependencyPolicy, openNextVersionForDependencyPolicy, retainedDependencyPolicy, standardsViewForRecipeLockfileVersion, type RecipeLockfileVersion } from "./recipe-lockfile-versions.js";
 import {
   classifyLockfileOnlyTransition,
   cleanupOwnedDirectory,
@@ -410,12 +410,11 @@ async function requirePnpmVersion(input: Readonly<{
 
 // Generation verifies before state is persisted. Installed lifecycle verifies while
 // the previous state is still present, before recording the new capability tuple.
-async function supportsNextState(root: string, source: ReadonlyMap<string, unknown>, seed?: RecipeLockfileVersion): Promise<boolean> {
+async function readInstalledLockfileVersion(root: string, source: ReadonlyMap<string, unknown>): Promise<RecipeLockfileVersion | null | undefined> {
   const path = ".egeria/state.json";
-  if (!source.has(path)) return true;
+  if (!source.has(path)) return undefined;
   const state = parseStateJson(await readFile(join(root, path), "utf8"));
-  return state.ok && hasCurrentNextFingerprint(state.value) &&
-    (seed === undefined || (source.has("pnpm-workspace.yaml") && installedRecipeLockfileVersion(state.value) === seed));
+  return state.ok ? installedRecipeLockfileVersion(state.value) ?? null : null;
 }
 
 export async function prepareLockfile(
@@ -448,7 +447,9 @@ export async function prepareLockfile(
       parsePackageManifest(manifestSource),
       before.has("pnpm-workspace.yaml") ? await readFile(join(fixedRoot, "pnpm-workspace.yaml")) : undefined,
     );
-    if (lockfileVersion === undefined || !(await supportsNextState(fixedRoot, before, lockfileVersion))) {
+    const installed = await readInstalledLockfileVersion(fixedRoot, before);
+    if (lockfileVersion === undefined || installed === null ||
+        (installed !== undefined && (!before.has("pnpm-workspace.yaml") || installed !== lockfileVersion))) {
       return issue(
         "LOCKFILE_PREPARATION_FAILED",
         "recipe-lockfile-unavailable",
@@ -498,13 +499,30 @@ async function verifyInIsolatedCopy(
   let backgroundJobs: boolean;
   try {
     const packageManifest = parsePackageManifest(await readFile(join(fixedRoot, "apps/web/package.json"), "utf8"));
-    if (!declaresCurrentNext(packageManifest) || !(await supportsNextState(fixedRoot, sourceBefore))) {
+    const nextVersion = declaredNextVersion(packageManifest);
+    const adapterVersion = declaredOpenNextVersion(packageManifest);
+    const installed = await readInstalledLockfileVersion(fixedRoot, sourceBefore);
+    if (nextVersion === undefined ||
+        adapterVersion !== openNextVersionForDependencyPolicy(nextVersion === currentNextVersion ? currentNextDependencyPolicy : undefined) ||
+        installed === null || (installed !== undefined &&
+          (nextVersionForDependencyPolicy(retainedDependencyPolicy(installed)) !== nextVersion ||
+            openNextVersionForDependencyPolicy(retainedDependencyPolicy(installed)) !== adapterVersion))) {
       return issue("LOCKFILE_PREPARATION_FAILED", "recipe-lockfile-unavailable");
     }
     const manifest = packageManifest as { scripts?: Record<string, unknown>; dependencies?: Record<string, unknown>; devDependencies?: Record<string, unknown> };
     const project = parseProjectYaml(await readFile(join(fixedRoot, ".egeria/project.yaml"), "utf8"));
     if (!project.ok || !Object.entries(applicationEnvironmentVerificationScripts).every(([name, value]) => manifest.scripts?.[name] === value)) {
       return issue("WORKER_INTEGRATION_INVALID", "environment-contract-mismatch");
+    }
+    if (sourceBefore.has("pnpm-workspace.yaml")) {
+      const target = resolveRecipeLockfileVersion(project.value, packageManifest, await readFile(join(fixedRoot, "pnpm-workspace.yaml")));
+      if (target === undefined || (installed !== undefined &&
+          (retainedDependencyPolicy(installed) !== retainedDependencyPolicy(target) ||
+            standardsViewForRecipeLockfileVersion(installed) !== standardsViewForRecipeLockfileVersion(target)))) {
+        return issue("LOCKFILE_PREPARATION_FAILED", "recipe-lockfile-unavailable");
+      }
+    } else if (installed !== undefined) {
+      return issue("LOCKFILE_PREPARATION_FAILED", "recipe-lockfile-unavailable");
     }
     backgroundJobs = project.value.selectedCapabilities.includes("background-job-delivery");
     const script = manifest.scripts?.["test:integration:cloudflare"];

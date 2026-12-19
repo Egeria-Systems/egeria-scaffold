@@ -18,13 +18,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import test from "node:test";
 import { assertInstalledConsent, consentWitnesses, readConsentView, withPriorConsentSession } from "./helpers/analytics-consent-view.mjs";
-import { createGenerationRenderingContext, packageVersionsFor } from "../dist/catalog/verified-package-versions.js";
-import { currentLegacyDependencyPolicy, currentViteDependencyPolicy, retainedReleasedDependencyPolicy } from "../dist/generation/recipe-lockfile-versions.js";
+import { createGenerationRenderingContext, packageVersionsFor, withCurrentDependencyPolicy } from "../dist/catalog/verified-package-versions.js";
+import { currentLegacyDependencyPolicy, currentNextDependencyPolicy, retainedReleasedDependencyPolicy } from "../dist/generation/recipe-lockfile-versions.js";
 import { createRecipeLockfileUrl, resolveRenderedRecipeLockfileVersion } from "../dist/generation/recipe-lockfiles.js";
 const currentTransitionCohorts = [
   { label: "Current", generation: "current", portfolio: "0.12.0", site: "0.13.0", app: "0.3.0" },
 ];
-const currentTransitionContexts = { current: { ...createGenerationRenderingContext(), retainDependencyPolicy: currentViteDependencyPolicy } };
+const currentTransitionContexts = { current: withCurrentDependencyPolicy(createGenerationRenderingContext()) };
 const currentSiteAppMigration = `transition-site-${currentTransitionCohorts[0].site.replaceAll(".", "-")}-to-app-${currentTransitionCohorts[0].app.replaceAll(".", "-")}`;
 
 import { parseDocument } from "yaml";
@@ -637,7 +637,7 @@ test("an archived site needs a new approval for fresh health and retains the ins
     assert.deepEqual(repository.writes.slice(-2).map(batch => batch.map(({ path }) => path)), [
       [".egeria/migrations.jsonl"], [".egeria/state.json"],
     ]);
-    const fresh = new URL("../../../fixtures/generated/app-0.3.0-next-16.4.5/", import.meta.url);
+    const fresh = new URL("../../../fixtures/generated/app-0.3.0-next-16.5.2/", import.meta.url);
     const historicalHealth = await readArchivedGeneratedFixture("app");
     for (const path of [
       "apps/web/app/api/health/route.ts",
@@ -662,7 +662,7 @@ test("archived site approval refuses changed state bytes and a fresh dependency 
   const approval = (await approvedAppPlan(createRepository(original).reader)).planFingerprint;
   const changed = new Map(original);
   changed.set(".egeria/state.json", bytes(decode(original.get(".egeria/state.json")) + "\n"));
-  const fresh = await loadEntries(resolve(packageRoot, "../../fixtures/generated/site-0.13.0-next-16.4.5"));
+  const fresh = await loadEntries(resolve(packageRoot, "../../fixtures/generated/site-0.13.0-next-16.5.2"));
   for (const source of [changed, fresh]) {
     const repository = createRepository(source);
     const replanned = await approvedAppPlan(repository.reader);
@@ -673,16 +673,16 @@ test("archived site approval refuses changed state bytes and a fresh dependency 
     assert.deepEqual(repository.writes, []);
     assertUnchanged(repository, snapshotFiles(source));
     if (source === fresh) {
-      assert.equal(core.fingerprintFileContent(source.get("pnpm-lock.yaml")), "sha256:bc8944ad4add6ec74f6f555b07ad3851bd992f83d003957421a5864584ac3300");
+      assert.equal(core.fingerprintFileContent(source.get("pnpm-lock.yaml")), "sha256:0e1dd754eedc8e8dc9a64bfbf706397e3d8192a6a648f1c071595d88b1f661f1");
       const applied = await invokeApply(repository, { toProfile: "app", approvedPlanFingerprint: replanned.planFingerprint });
       assert.equal(applied.result.ok, true, JSON.stringify(applied.result));
-      assert.equal(core.fingerprintFileContent(repository.files.get("pnpm-lock.yaml")), "sha256:73b4b9501397f120a1b8f74797e5f17f467578e80c2642109ff32f3bb44fb13d");
+      assert.equal(core.fingerprintFileContent(repository.files.get("pnpm-lock.yaml")), "sha256:d05f6aea1f05dd740374f82ef5e0445e1c39345f2f3aef56f1cae2254eddca29");
     }
   }
 });
 
 test("site-to-app preserves the preceding released semver policy and refuses a fresh approval", async () => {
-  const source = await loadEntries(resolve(packageRoot, "../../fixtures/generated/site-0.13.0-next-16.4.5"));
+  const source = await loadEntries(resolve(packageRoot, "../../fixtures/generated/site-0.13.0-next-16.5.2"));
   const freshApproval = (await approvedAppPlan(createRepository(source).reader)).planFingerprint;
   const prior = await core.renderSkeleton({
     profile: "site", ...appTransitionVisualProject, packageVersions: core.verifiedCapabilityPackageVersions,
@@ -699,11 +699,18 @@ test("site-to-app preserves the preceding released semver policy and refuses a f
   const parsed = core.parseStateJson(decode(source.get(".egeria/state.json")));
   assert.equal(parsed.ok, true, JSON.stringify(parsed));
   const state = parsed.value;
+  const manifest = JSON.parse(decode(source.get("apps/web/package.json")));
+  manifest.dependencies.next = "16.4.5";
+  manifest.dependencies["@opennextjs/cloudflare"] = "1.20.12";
+  source.set("apps/web/package.json", bytes(`${JSON.stringify(manifest, null, 2)}\n`));
   source.set("pnpm-workspace.yaml", workspace);
   source.set("pnpm-lock.yaml", lock);
   source.set(".egeria/state.json", bytes(core.serializeStateJson({
     ...state,
+    installedCapabilities: state.installedCapabilities.map(capability => capability.identifier === "deployment-cloudflare" ? { ...capability, version: "0.13.0" } : capability),
     managedSurfaces: state.managedSurfaces.map(surface => {
+      if (surface.identifier === "builder-web-package-next") return { ...surface, fingerprint: fingerprintJsonValue("16.4.5") };
+      if (surface.identifier === "deployment-cloudflare-package") return { ...surface, fingerprint: fingerprintJsonValue("1.20.12") };
       if (surface.path === "pnpm-workspace.yaml") return { ...surface, fingerprint: workspaceFingerprint };
       if (surface.path === "pnpm-lock.yaml") return { ...surface, fingerprint: lockFingerprint };
       return surface;
@@ -727,7 +734,7 @@ test("site-to-app preserves the preceding released semver policy and refuses a f
 });
 
 test("site transition projects the owned typecheck and preserves application-owned manifest members", async () => {
-  const fresh = await loadEntries(resolve(packageRoot, "../../fixtures/generated/site-0.13.0-next-16.4.5"));
+  const fresh = await loadEntries(resolve(packageRoot, "../../fixtures/generated/site-0.13.0-next-16.5.2"));
   const legacy = await readArchivedGeneratedFixture("site");
   for (const [source, packageVersion, expectedTypecheck] of [
     [legacy, "0.1.0", "next typegen && tsc --noEmit"],
@@ -759,7 +766,7 @@ test("site transition projects the owned typecheck and preserves application-own
 
 test("site transition replays both installed localized approvals and the current view requires its own approval", async () => {
   const current = await loadEntries(resolve(packageRoot,
-    "../../fixtures/generated/site-multilingual-0.13.0-next-16.4.5-multilingual-0.1.1"));
+    "../../fixtures/generated/site-multilingual-0.13.0-next-16.5.2-multilingual-0.1.1"));
   const previousDependencies = await withPriorSiteDependencyPolicy(current);
   const sources = [
     [await readArchivedGeneratedFixture("site-multilingual"), "sha256:633e79e0c7b47fafefcc94110b3344b7a0aa15ba1fe12aba50d0abe15c12b5ac"],
@@ -941,9 +948,9 @@ for (const profile of ["portfolio", "site"]) {
       assert.deepEqual(project.value.capabilitySettings, previousProject.value.capabilitySettings);
       const manifest = JSON.parse(decode(repository.files.get("apps/web/package.json")));
       assert.equal(manifest.dependencies.effect, "4.0.0-rc.112");
-      assert.equal(manifest.dependencies.next, "16.4.5");
+      assert.equal(manifest.dependencies.next, "16.5.2");
       assert.equal(manifest.scripts["test:integration:cloudflare"], "vitest run --config vitest.cloudflare.config.ts");
-      assert.deepEqual(repository.files.get("pnpm-lock.yaml"), bytes(await readFile(resolve(packageRoot, "lockfiles/web-recipe-app-0.3.0-next-16.4.5/pnpm-lock.standards-0.3.0-vite-8.2.6.yaml"))));
+      assert.deepEqual(repository.files.get("pnpm-lock.yaml"), bytes(await readFile(resolve(packageRoot, "lockfiles/web-recipe-app-0.3.0-next-16.5.2/pnpm-lock.standards-0.3.0.yaml"))));
       const state = core.parseStateJson(decode(repository.files.get(".egeria/state.json")));
       const migrations = core.parseMigrationLog(decode(repository.files.get(".egeria/migrations.jsonl")));
       assert.equal(state.ok, true, JSON.stringify(state));
@@ -953,7 +960,7 @@ for (const profile of ["portfolio", "site"]) {
       assert.deepEqual(state.value.appliedMigrations, [execution.result.value.migration]);
       assert.deepEqual(state.value.ejections, []);
       assert.deepEqual(state.value.lastSuccessfulVerification.checks, core.appProfileTransitionPersistedVerificationChecks);
-      const catalog = core.createCapabilityCatalogSnapshot(core.verifiedCapabilityPackageVersions, createGenerationRenderingContext().catalogSnapshot);
+      const catalog = core.createCapabilityCatalogSnapshot(core.verifiedCapabilityPackageVersions, currentTransitionContexts.current.catalogSnapshot);
       assert.equal(catalog.ok, true);
       const inferred = await core.inferRepository({ reader: repository.reader, catalog: catalog.value });
       assert.ok(inferred.capabilities.every(({ category }) => category === "confirmed"));
@@ -997,8 +1004,8 @@ for (const cohort of currentTransitionCohorts) test(`${cohort.label} incoming ap
       assert.equal(state.value.installedCapabilities.find(({ identifier }) => identifier === "standards").version, "0.11.0");
       assert.deepEqual(state.value.lastSuccessfulVerification.checks, core.appProfileTransitionPersistedVerificationChecks);
       assert.equal(JSON.parse(decode(repository.files.get("apps/web/package.json"))).devDependencies.vitest, "5.0.3");
-      assert.equal(JSON.parse(decode(repository.files.get("apps/web/package.json"))).dependencies.next, "16.4.5");
-      assert.deepEqual(repository.files.get("pnpm-lock.yaml"), bytes(await readFile(resolve(packageRoot, `lockfiles/web-recipe-app-${cohort.app}-next-16.4.5/pnpm-lock.standards-0.3.0-vite-8.2.6.yaml`))));
+      assert.equal(JSON.parse(decode(repository.files.get("apps/web/package.json"))).dependencies.next, "16.5.2");
+      assert.deepEqual(repository.files.get("pnpm-lock.yaml"), bytes(await readFile(resolve(packageRoot, `lockfiles/web-recipe-app-${cohort.app}-next-16.5.2/pnpm-lock.standards-0.3.0.yaml`))));
       for (const { path, kind } of plan.dispositions) if (kind === "preserve-file") assert.deepEqual(repository.files.get(path), source.get(path), path);
       assertExactChangedPaths(repository.files, snapshotFiles(source), execution.result.value.changedPaths);
     }
@@ -1010,6 +1017,8 @@ const consentRuntimePath = "apps/web/src/integrations/analytics/analytics-runtim
 
 test("site-to-app preserves its installed deployment, consent bytes and Next graph", async () => {
   for (const [retainDeployment, dependencyPolicy, expectedLockfile] of [
+    [false, currentNextDependencyPolicy, "pnpm-lock.standards-0.3.0.yaml"],
+    [true, currentNextDependencyPolicy, "pnpm-lock.standards-0.1.0.yaml"],
     [false, "vite-8.2.6", "pnpm-lock.standards-0.3.0-vite-8.2.6.yaml"],
     [true, "vite-8.2.6", "pnpm-lock.standards-0.1.0-vite-8.2.6.yaml"],
     [false, undefined, "pnpm-lock.standards-0.3.0.yaml"],
@@ -1017,10 +1026,9 @@ test("site-to-app preserves its installed deployment, consent bytes and Next gra
     [true, currentLegacyDependencyPolicy, "pnpm-lock.standards-0.1.0-semver-6.3.2-7.8.6.yaml"],
   ]) {
     for (const view of ["preSession", "session", "corrected"]) {
-      const context = {
-        ...createGenerationRenderingContext(false, false, false, view === "preSession" ? true : undefined, retainDeployment),
-        ...(dependencyPolicy === undefined ? {} : { retainDependencyPolicy: dependencyPolicy }),
-      };
+      const retainedContext = createGenerationRenderingContext(false, false, false, view === "preSession" ? true : undefined, retainDeployment);
+      const context = dependencyPolicy === currentNextDependencyPolicy ? withCurrentDependencyPolicy(retainedContext)
+        : { ...retainedContext, ...(dependencyPolicy === undefined ? {} : { retainDependencyPolicy: dependencyPolicy }) };
       const generated = await appTransitionSource("site", 4, "current", context);
       const source = view === "session" ? await withPriorConsentSession(generated) : generated;
       const uiPath = "apps/web/src/presentation/content-page.tsx";
@@ -1033,15 +1041,19 @@ test("site-to-app preserves its installed deployment, consent bytes and Next gra
       assert.equal(execution.result.ok, true, JSON.stringify(execution.result));
       assertInstalledConsent(repository.files, await readConsentView(view));
       assert.deepEqual(repository.files.get(uiPath), source.get(uiPath));
-      const next = JSON.parse(decode(repository.files.get("apps/web/package.json"))).dependencies.next;
-      assert.equal(next, "16.4.5");
+      const dependencies = JSON.parse(decode(repository.files.get("apps/web/package.json"))).dependencies;
+      const next = dependencies.next;
+      const fresh = dependencyPolicy === currentNextDependencyPolicy;
+      assert.equal(next, fresh ? "16.5.2" : "16.4.5");
+      assert.equal(dependencies["@opennextjs/cloudflare"], fresh ? "1.20.20" : "1.20.12");
       assert.deepEqual(repository.files.get("pnpm-lock.yaml"), bytes(await readFile(resolve(packageRoot,
-        `lockfiles/web-recipe-app-0.3.0-next-16.4.5/${expectedLockfile}`))));
+        `lockfiles/web-recipe-app-0.3.0-next-${next}/${expectedLockfile}`))));
       const state = JSON.parse(decode(repository.files.get(".egeria/state.json")));
       for (const surfacePath of ["apps/web/next.config.ts", "apps/web/scripts/check-application-environment.mjs", "apps/web/src/configuration/public-build.ts", "apps/web/src/configuration/document-metadata.ts"]) {
         assert.deepEqual(repository.files.get(surfacePath), source.get(surfacePath), surfacePath);
       }
-      assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version, retainDeployment ? "0.9.0" : "0.13.0");
+      assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version,
+        retainDeployment ? (fresh ? "0.9.1" : "0.9.0") : (fresh ? "0.13.1" : "0.13.0"));
       assert.deepEqual(state.managedSurfaces.find(({ path }) => path === consentRuntimePath),
         oldState.managedSurfaces.find(({ path }) => path === consentRuntimePath));
     }

@@ -93,7 +93,7 @@ jobs:
           const state = parseStateJson(read(".egeria/state.json"));
           const expectedCapabilities = {
             standards: "0.11.0",
-            "deployment-cloudflare": "0.17.0",
+            "deployment-cloudflare": "0.17.1",
             "content-files": "0.4.0",
             "section-composition": "0.3.0",
             observability: "0.4.0",

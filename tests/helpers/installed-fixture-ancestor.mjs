@@ -86,8 +86,14 @@ export async function withPriorSiteDependencyPolicy(files) {
   const state = JSON.parse(Buffer.from(withFiles.get(statePath)).toString("utf8"));
   state.installedCapabilities.find(({ identifier }) => identifier === "standards").version =
     legacyState.installedCapabilities.find(({ identifier }) => identifier === "standards").version;
+  state.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version =
+    context.catalogSnapshot.deploymentCloudflare;
   state.managedSurfaces.find(({ identifier }) => identifier === "standards-package").fingerprint =
     legacyState.managedSurfaces.find(({ identifier }) => identifier === "standards-package").fingerprint;
+  state.managedSurfaces.find(({ identifier }) => identifier === "builder-web-package-next").fingerprint =
+    legacyState.managedSurfaces.find(({ identifier }) => identifier === "builder-web-package-next").fingerprint;
+  state.managedSurfaces.find(({ identifier }) => identifier === "deployment-cloudflare-package").fingerprint =
+    legacyState.managedSurfaces.find(({ identifier }) => identifier === "deployment-cloudflare-package").fingerprint;
   const stateSource = JSON.stringify(state, null, 2) + "\n";
   withFiles.set(statePath, typeof files.get(statePath) === "string" ? stateSource : new TextEncoder().encode(stateSource));
   return withFiles;

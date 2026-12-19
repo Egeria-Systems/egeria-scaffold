@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import * as core from "../dist/index.js";
+import { packageVersionsFor, withCurrentDependencyPolicy, withStandardsView } from "../dist/catalog/verified-package-versions.js";
 import { requiredEvidence } from "./certification-contracts.mjs";
 
 const evidencePath =
@@ -16,7 +17,7 @@ const descriptorDigests = Object.freeze({
   "booking-calendly": "sha256:fd15608c0b956074a64aec1f48782851dfd0297421abb7e250b30612e644ac08",
   "contact-form-web3forms": "sha256:004b30987fb775d1942ed7facf0460c259518a6df4b004438716c4c815245e07",
   "content-files": "sha256:0e6519573a119a1e09b90421189c55ec81422382c8bd10429f977e1e129029c4",
-  "deployment-cloudflare": "sha256:2a1928592d7db02e10d8a75750f92f822fea4838d3b87837fe43d99f20a30ab9",
+  "deployment-cloudflare": "sha256:b480278a72ea222c55aca83402b54c6443a6cd7366185a4bfc87b52ee7eca22b",
   "multilingual": "sha256:76f26b43ab7b952f23e472abde9958efe844b2f5730c4a7edb3d0a9acde27615",
   "observability": "sha256:1da86ce88e9257fc0d33dfb0a9f379919c32b58f1337c4b4ae9699ded0770a16",
   "section-composition": "sha256:9f9830fd6fc0674d3851e42ca6b7f3a14b2182b60a994bc470399043b98b771e",
@@ -32,7 +33,7 @@ const descriptorVersions = Object.freeze({
   "booking-calendly": "0.2.0",
   "contact-form-web3forms": "0.2.0",
   "content-files": "0.4.0",
-  "deployment-cloudflare": "0.18.0",
+  "deployment-cloudflare": "0.18.1",
   "multilingual": "0.1.1",
   "observability": "0.4.0",
   "section-composition": "0.3.0",
@@ -86,7 +87,7 @@ function createRecord(identifier) {
       : identifier === "multilingual"
         ? ["docs/superpowers/plans/capability-repairs/2026-11-18-multilingual-section-links", "gate", "2.md"].join("-")
         : identifier === "deployment-cloudflare"
-          ? "docs/superpowers/plans/2026-11-20-deployment-job-build-identity-certification-handoff.md"
+          ? "docs/superpowers/plans/2026-12-18-deployment-cloudflare-adapter-successor-certification.md"
           : identifier === "standards"
             ? "docs/superpowers/plans/2026-12-12-released-standards-certification.md"
             : "docs/superpowers/plans/2026-11-04-environment-generation-certification-handoff.md",
@@ -217,6 +218,7 @@ test("certification subjects bind the descriptor and required evidence", () => {
 
 test("current certification binds every generation subject to its renewal contract", () => {
   assert.deepEqual(Object.keys(committedRegistry.records), expectedIdentifiers);
+  assert.deepEqual(committedRegistry.records["deployment-cloudflare"], createRecord("deployment-cloudflare"));
   assert.deepEqual(Object.keys(requiredEvidence), expectedIdentifiers);
   for (const [identifier, record] of Object.entries(committedRegistry.records)) {
     const expected = createRecord(identifier);
@@ -454,24 +456,36 @@ test("hosted contact cannot borrow email evidence or omit provider and cleanup o
 });
 
 test("deployment subjects bind exact retained and fresh descriptor families", () => {
-  for (const [persistence, jobs, retained, descriptorVersion, behaviorContractDigest] of [
-    [false, false, true, "0.9.0", "sha256:8868b0a7241f9891d2e03ec676fbfc31c80d1bbddfc0b9c0ee16b642104afd5f"],
-    [false, false, false, "0.13.0", "sha256:d04ee42864a5e16471c5ee4276fffc181b407470205e05349de586b37eb3aa41"],
-    [true, false, true, "0.10.0", "sha256:0ed9172c7461266a86a34c32ebed9242ab926b4575f19f435580f1a75ddcd9fe"],
-    [true, false, false, "0.14.0", "sha256:2d2dc3788da925581c0b1e33e8b4f948ea855621814fa88099dcb2883be50e71"],
-    [false, true, true, "0.11.0", "sha256:135f6f93738601fa0fa8e6a1be4f82e3f531d89eb317e65ffd903db2afdc04b1"],
-    [true, true, true, "0.12.0", "sha256:a415ac2d81272c6fe57dde554465c9120282df75e209de8796725f2f52844fe6"],
-    [false, true, "public-build", "0.15.0", "sha256:3bbc8f133913211fb984206bbd329ba3e0edebaf86b087faf217f9e569c04004"],
-    [true, true, "public-build", "0.16.0", "sha256:30432169a7786d0efa4e64d8e3871e19a25b81fdeb8b940ff47a5ce42ea97478"],
-    [false, true, false, "0.17.0", "sha256:f40fda98d448395ba53f2fcbd4111998bdcbf7f70c7004f43ff2358d06b50296"],
-    [true, true, false, "0.18.0", "sha256:2a1928592d7db02e10d8a75750f92f822fea4838d3b87837fe43d99f20a30ab9"],
+  for (const [persistence, jobs, retained, descriptorVersion, behaviorContractDigest, successorVersion, successorDigest] of [
+    [false, false, true, "0.9.0", "sha256:8868b0a7241f9891d2e03ec676fbfc31c80d1bbddfc0b9c0ee16b642104afd5f", "0.9.1", "sha256:91462e6dfd24b8343ba62c1b01e4a4037730b8bd3052bc946166dfa6fb0ee3cb"],
+    [false, false, false, "0.13.0", "sha256:d04ee42864a5e16471c5ee4276fffc181b407470205e05349de586b37eb3aa41", "0.13.1", "sha256:85bb8aabea95a2e1bb4517c87e48daa50a25be735f0f3ddfe68d949b2934a260"],
+    [true, false, true, "0.10.0", "sha256:0ed9172c7461266a86a34c32ebed9242ab926b4575f19f435580f1a75ddcd9fe", "0.10.1", "sha256:a08b1f1cfeb6299b9f86440bbfdc856e73af8b46a6081df2c00d50360544c0fe"],
+    [true, false, false, "0.14.0", "sha256:2d2dc3788da925581c0b1e33e8b4f948ea855621814fa88099dcb2883be50e71", "0.14.1", "sha256:a7c657963136b72deee0e790e64728e9dbdc685e6f8bff4dc8e8cd4bb5068284"],
+    [false, true, true, "0.11.0", "sha256:135f6f93738601fa0fa8e6a1be4f82e3f531d89eb317e65ffd903db2afdc04b1", "0.11.1", "sha256:66e01697886ba8a9d6c702ec883a228790baf41821b3f1c1963e4573912c6313"],
+    [true, true, true, "0.12.0", "sha256:a415ac2d81272c6fe57dde554465c9120282df75e209de8796725f2f52844fe6", "0.12.1", "sha256:7c3ae6a47a700c7a8a7482be8bca10942a1427477048acf2a200c2ecd585b225"],
+    [false, true, "public-build", "0.15.0", "sha256:3bbc8f133913211fb984206bbd329ba3e0edebaf86b087faf217f9e569c04004", "0.15.1", "sha256:54f8325c86ff55651ee4ca13323b102d802e43b83e0a7ea170e13fed4e25f4d3"],
+    [true, true, "public-build", "0.16.0", "sha256:30432169a7786d0efa4e64d8e3871e19a25b81fdeb8b940ff47a5ce42ea97478", "0.16.1", "sha256:9d872215c98d5aadde855e4532d713fe0dd31c243a683b3d2849baa8f78cf3fe"],
+    [false, true, false, "0.17.0", "sha256:f40fda98d448395ba53f2fcbd4111998bdcbf7f70c7004f43ff2358d06b50296", "0.17.1", "sha256:e1770367311435c2ee86c26a301dca145f183015190693682de1ed5b4807f5e6"],
+    [true, true, false, "0.18.0", "sha256:2a1928592d7db02e10d8a75750f92f822fea4838d3b87837fe43d99f20a30ab9", "0.18.1", "sha256:b480278a72ea222c55aca83402b54c6443a6cd7366185a4bfc87b52ee7eca22b"],
   ]) {
-    const { catalogSnapshot } = core.createGenerationRenderingContext(persistence, false, jobs, undefined, retained);
-    const packages = retained === false ? core.verifiedCapabilityPackageVersions
-      : { ...core.verifiedCapabilityPackageVersions, standards: "0.1.0" };
-    const descriptors = assertSuccess(core.createCapabilityCatalogSnapshot(packages, catalogSnapshot));
+    const context = core.createGenerationRenderingContext(persistence, false, jobs, undefined, retained);
+    const descriptors = assertSuccess(core.createCapabilityCatalogSnapshot(packageVersionsFor(context.catalogSnapshot), context.catalogSnapshot));
     const deployment = descriptors.find(({ identifier }) => identifier === "deployment-cloudflare");
     assert.deepEqual(core.createCertificationSubject(deployment, requiredEvidence["deployment-cloudflare"]), { descriptorVersion, behaviorContractDigest });
+    for (const priorContext of retained === false ? [context, withStandardsView(context, "legacy")] : [context]) {
+      const prior = assertSuccess(core.createCapabilityCatalogSnapshot(packageVersionsFor(priorContext.catalogSnapshot), priorContext.catalogSnapshot));
+      const fresh = withCurrentDependencyPolicy(priorContext);
+      const renewed = assertSuccess(core.createCapabilityCatalogSnapshot(packageVersionsFor(fresh.catalogSnapshot), fresh.catalogSnapshot));
+      const priorDeployment = prior.find(({ identifier }) => identifier === "deployment-cloudflare");
+      const renewedDeployment = renewed.find(({ identifier }) => identifier === "deployment-cloudflare");
+      assert.deepEqual(core.createCertificationSubject(priorDeployment, requiredEvidence["deployment-cloudflare"]), { descriptorVersion, behaviorContractDigest });
+      assert.deepEqual(core.createCertificationSubject(renewedDeployment, requiredEvidence["deployment-cloudflare"]), {
+        descriptorVersion: successorVersion, behaviorContractDigest: successorDigest,
+      });
+      for (const descriptor of prior) {
+        if (descriptor.identifier !== "deployment-cloudflare") assert.deepEqual(renewed.find(({ identifier }) => identifier === descriptor.identifier), descriptor);
+      }
+    }
     if (jobs && retained !== false) {
       const installed = descriptors.find(({ identifier }) => identifier === "background-job-delivery");
       assert.deepEqual(core.createCertificationSubject(installed, requiredEvidence["background-job-delivery"]), {
@@ -490,10 +504,10 @@ test("renewed deployment admission requires a new plan and its private artifact"
   acceptedRegistry.records["deployment-cloudflare"] = {
     ...acceptedRegistry.records["deployment-cloudflare"],
     subject: {
-      descriptorVersion: "0.6.0",
-      behaviorContractDigest: "sha256:55c727c3636b4405e489d6e65d5b435228f50b1ef6ede51293d44556137576fd",
+      descriptorVersion: "0.18.0",
+      behaviorContractDigest: "sha256:2a1928592d7db02e10d8a75750f92f822fea4838d3b87837fe43d99f20a30ab9",
     },
-    taskPlan: "docs/superpowers/plans/2026-09-24-job-lifecycle-operator-certification.md",
+    taskPlan: "docs/superpowers/plans/2026-11-20-deployment-job-build-identity-certification-handoff.md",
   };
   assert.deepEqual(core.validateCertificationAdmission({ catalog, registry: renewedRegistry, acceptedRegistry }), {
     ok: true,

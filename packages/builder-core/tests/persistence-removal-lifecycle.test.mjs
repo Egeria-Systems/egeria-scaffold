@@ -576,7 +576,7 @@ test(`${applicationEnvironments ? "environment " : ""}changed user migration byt
 test("eligible archived app operations retain their health source and invalidate stale approvals on a coherent source change", async (context) => {
   const { readArchivedGeneratedFixture } = await import("../../../tests/helpers/installed-fixture-ancestor.mjs");
   const archive = await readArchivedGeneratedFixture("app-all-optional-integrations");
-  const fixture = new URL("../../../fixtures/generated/app-all-optional-integrations-0.3.0-next-16.4.5-multilingual-0.1.1-consent-session/", import.meta.url);
+  const fixture = new URL("../../../fixtures/generated/app-all-optional-integrations-0.3.0-next-16.5.2-multilingual-0.1.1-consent-session/", import.meta.url);
   const healthPaths = [
     "apps/web/app/api/health/route.ts",
     "apps/web/src/application/health.ts",

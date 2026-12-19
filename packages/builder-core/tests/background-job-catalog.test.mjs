@@ -14,7 +14,7 @@ import { createGenerationRenderingContext, packageVersionsFor, verifiedCapabilit
 
 
 import { createCapabilityCatalogSnapshot } from "../dist/catalog/capability-catalog.js";
-import { createApplicationEnvironmentRenderingContext, isApplicationEnvironmentRenderingContext } from "../dist/catalog/verified-package-versions.js";
+import { createApplicationEnvironmentRenderingContext, isApplicationEnvironmentRenderingContext, withCurrentDependencyPolicy } from "../dist/catalog/verified-package-versions.js";
 
 const request = (profile, extra = {}) => ({ profile, projectName: "jobs-example", displayName: "Jobs example", packageVersions: verifiedCapabilityPackageVersions, ...extra });
 
@@ -67,6 +67,16 @@ test("application environment catalog admits exactly the retained, public-build,
     assert.equal(context.catalogSnapshot.deploymentCloudflare, deployment);
     assert.equal(context.catalogSnapshot.siteRouting, "0.5.0");
     assert.equal(context.catalogSnapshot.backgroundJobDelivery, jobsVersion);
+    const fresh = withCurrentDependencyPolicy(context);
+    assert.equal(isApplicationEnvironmentRenderingContext(fresh), true);
+    assert.equal(fresh.catalogSnapshot.deploymentCloudflare, deployment.replace(/\.0$/u, ".1"));
+    assert.equal(fresh.catalogSnapshot.backgroundJobDelivery, jobsVersion);
+    assert.equal(isApplicationEnvironmentRenderingContext({ ...context, retainDependencyPolicy: fresh.retainDependencyPolicy }), false);
+    assert.equal(isApplicationEnvironmentRenderingContext({ ...context, catalogSnapshot: fresh.catalogSnapshot }), false);
+    const freshCatalog = createCapabilityCatalogSnapshot(packageVersionsFor(fresh.catalogSnapshot), fresh.catalogSnapshot);
+    assert.equal(freshCatalog.ok, true, JSON.stringify(freshCatalog));
+    assert.equal(freshCatalog.value.find(({ identifier }) => identifier === "deployment-cloudflare")
+      .inferenceProbes.find(probe => probe.packageName === "@opennextjs/cloudflare").version, "1.20.20");
     const result = createCapabilityCatalogSnapshot(packageVersionsFor(context.catalogSnapshot), context.catalogSnapshot);
     assert.equal(result.ok, true, JSON.stringify(result));
     const descriptor = result.value.find(({ identifier }) => identifier === "background-job-delivery");

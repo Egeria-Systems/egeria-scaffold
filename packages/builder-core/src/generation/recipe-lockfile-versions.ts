@@ -1,6 +1,9 @@
-import { standardsVersions, type StandardsView } from "../contracts/capability.js";
+import { deploymentAdapterVersions, standardsVersions, type StandardsView } from "../contracts/capability.js";
 
-export const currentNextVersion = "16.4.5";
+export const retainedNextVersion = "16.4.5";
+export const currentNextVersion = "16.5.2";
+export type SupportedNextVersion = typeof retainedNextVersion | typeof currentNextVersion;
+export type SupportedOpenNextVersion = typeof deploymentAdapterVersions[keyof typeof deploymentAdapterVersions];
 
 const environmentLockfileKeys = [
   "portfolio-0.11.7-foundation", "app-0.2.7", "app-0.2.7-persistence",
@@ -12,14 +15,16 @@ export const previousDependencyPolicy = "glob-14.0.6-cross-spawn-7.1.0";
 export const retainedReleasedDependencyPolicy = "semver-6.3.1-7.8.5";
 export const currentLegacyDependencyPolicy = "semver-6.3.2-7.8.6";
 export const currentViteDependencyPolicy = "vite-8.2.6";
+export const currentNextDependencyPolicy = `next-${currentNextVersion}` as const;
 export type RetainedDependencyPolicy =
   | true
   | typeof previousDependencyPolicy
   | typeof retainedReleasedDependencyPolicy
   | typeof currentLegacyDependencyPolicy
-  | typeof currentViteDependencyPolicy;
+  | typeof currentViteDependencyPolicy
+  | typeof currentNextDependencyPolicy;
 type ArchivedDependencyPolicy = typeof earliestDependencyPolicy | typeof previousDependencyPolicy;
-type CurrentRecipeLockfileVersion = `${EnvironmentLockfileKey}-next-${typeof currentNextVersion}`;
+type RetainedRecipeLockfileVersion = `${EnvironmentLockfileKey}-next-${typeof retainedNextVersion}`;
 const releasedStandardsSuffix = `standards-${standardsVersions.released.packageVersion}` as const;
 const retainedReleasedStandardsSuffix = `${releasedStandardsSuffix}-${retainedReleasedDependencyPolicy}` as const;
 const legacyStandardsSuffix = `standards-${standardsVersions.legacy.packageVersion}` as const;
@@ -34,7 +39,16 @@ type RecipeLockfileSuffix =
   | typeof retainedReleasedStandardsSuffix
   | typeof currentLegacyStandardsSuffix
   | typeof viteStandardsSuffixes[StandardsView];
-export type RecipeLockfileVersion = CurrentRecipeLockfileVersion | `${CurrentRecipeLockfileVersion}-${RecipeLockfileSuffix}`;
+type FreshRecipeLockfileVersion = `${EnvironmentLockfileKey}-next-${typeof currentNextVersion}-${typeof legacyStandardsSuffix | typeof releasedStandardsSuffix}`;
+export type RecipeLockfileVersion = RetainedRecipeLockfileVersion | `${RetainedRecipeLockfileVersion}-${RecipeLockfileSuffix}` | FreshRecipeLockfileVersion;
+
+export function nextVersionForDependencyPolicy(policy?: RetainedDependencyPolicy): SupportedNextVersion {
+  return policy === currentNextDependencyPolicy ? currentNextVersion : retainedNextVersion;
+}
+
+export function openNextVersionForDependencyPolicy(policy?: RetainedDependencyPolicy): SupportedOpenNextVersion {
+  return deploymentAdapterVersions[policy === currentNextDependencyPolicy ? "current" : "retained"];
+}
 
 function archiveSuffix(policy?: RetainedDependencyPolicy): ArchivedDependencyPolicy | undefined {
   if (policy === true) return earliestDependencyPolicy;
@@ -42,7 +56,10 @@ function archiveSuffix(policy?: RetainedDependencyPolicy): ArchivedDependencyPol
 }
 
 export function recipeLockfileVersion(key: EnvironmentLockfileKey, policy?: RetainedDependencyPolicy, standardsView: StandardsView = "legacy"): RecipeLockfileVersion {
-  const base = `${key}-next-${currentNextVersion}` as const;
+  if (policy === currentNextDependencyPolicy) {
+    return `${key}-next-${currentNextVersion}-${standardsView === "released" ? releasedStandardsSuffix : legacyStandardsSuffix}`;
+  }
+  const base = `${key}-next-${retainedNextVersion}` as const;
   let suffix: RecipeLockfileSuffix | undefined = archiveSuffix(policy);
   if (policy === currentViteDependencyPolicy) {
     suffix = viteStandardsSuffixes[standardsView];
@@ -55,12 +72,18 @@ export function recipeLockfileVersion(key: EnvironmentLockfileKey, policy?: Reta
 }
 
 export function retainedDependencyPolicy(version: RecipeLockfileVersion): RetainedDependencyPolicy | undefined {
+  if (version.includes(`-next-${currentNextVersion}-`)) return currentNextDependencyPolicy;
   if (version.endsWith(`-${earliestDependencyPolicy}`)) return true;
   if (version.endsWith(`-${previousDependencyPolicy}`)) return previousDependencyPolicy;
   if (version.endsWith(`-${retainedReleasedStandardsSuffix}`)) return retainedReleasedDependencyPolicy;
   if (version.endsWith(`-${currentLegacyStandardsSuffix}`)) return currentLegacyDependencyPolicy;
   if (version.endsWith(`-${currentViteDependencyPolicy}`)) return currentViteDependencyPolicy;
   return undefined;
+}
+
+export function standardsViewForRecipeLockfileVersion(version: RecipeLockfileVersion): StandardsView {
+  return [releasedStandardsSuffix, retainedReleasedStandardsSuffix, viteStandardsSuffixes.released]
+    .some(suffix => version.endsWith(`-${suffix}`)) ? "released" : "legacy";
 }
 
 export const supportedRecipeLockfileVersions: readonly RecipeLockfileVersion[] = Object.freeze(
@@ -70,6 +93,8 @@ export const supportedRecipeLockfileVersions: readonly RecipeLockfileVersion[] =
     recipeLockfileVersion(key, currentLegacyDependencyPolicy),
     recipeLockfileVersion(key, currentViteDependencyPolicy),
     recipeLockfileVersion(key, currentViteDependencyPolicy, "released"),
+    recipeLockfileVersion(key, currentNextDependencyPolicy),
+    recipeLockfileVersion(key, currentNextDependencyPolicy, "released"),
   ]),
 );
 
@@ -79,7 +104,7 @@ export function createRecipeLockfileUrl(version: string): URL {
     throw new TypeError("recipe-lockfile-version-unsupported");
   }
   const suffix = [
-    releasedStandardsSuffix, retainedReleasedStandardsSuffix, currentLegacyStandardsSuffix,
+    releasedStandardsSuffix, legacyStandardsSuffix, retainedReleasedStandardsSuffix, currentLegacyStandardsSuffix,
     viteStandardsSuffixes.legacy, viteStandardsSuffixes.released,
   ]
     .find(value => supported.endsWith(`-${value}`))

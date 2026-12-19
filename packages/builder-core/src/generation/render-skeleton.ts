@@ -11,9 +11,9 @@ import {
   type CapabilityCatalogSnapshot,
   type CapabilityPackageVersions,
 } from "../catalog/capability-catalog.js";
-import { createGenerationRenderingContext, isApplicationEnvironmentRenderingContext, withStandardsView } from "../catalog/verified-package-versions.js";
-import { currentNextVersion, globModuleEntriesPatch } from "./recipe-lockfiles.js";
-import { currentViteDependencyPolicy, type RetainedDependencyPolicy } from "./recipe-lockfile-versions.js";
+import { createGenerationRenderingContext, isApplicationEnvironmentRenderingContext, withCurrentDependencyPolicy, withStandardsView } from "../catalog/verified-package-versions.js";
+import { globModuleEntriesPatch } from "./recipe-lockfiles.js";
+import { currentNextDependencyPolicy, currentViteDependencyPolicy, nextVersionForDependencyPolicy, openNextVersionForDependencyPolicy, type RetainedDependencyPolicy } from "./recipe-lockfile-versions.js";
 import { applicationBoundaryLauncher, backgroundJobDeliveryVersions, standardsTypecheck, standardsVersions, standardsViewForVersion, type ManagedSurfaceDescriptor, type StandardsView } from "../contracts/capability.js";
 import {
   type ProjectConfiguration,
@@ -286,7 +286,8 @@ function enrichApplicationManifest(
     dependencies: {
       ...manifest.dependencies,
       "@egeria-systems/observability": packageVersions.observability,
-      next: currentNextVersion,
+      "@opennextjs/cloudflare": openNextVersionForDependencyPolicy(dependencyPolicy),
+      next: nextVersionForDependencyPolicy(dependencyPolicy),
       ...(foundation ? { effect: "4.0.0-rc.112" } : {}),
       ...(persistence ? { "drizzle-orm": "0.45.2" } : {}),
     },
@@ -330,7 +331,7 @@ function enrichApplicationManifest(
         workspaceSource += `\npatchedDependencies:\n  "${plugin}": "patches/next-eslint-plugin-next.patch"\n`;
         if (includeGlobPatch) workspaceSource += `  "glob@14.0.6": "${globModuleEntriesPatch.path}"\n`;
       }
-      const patchedVite = dependencyPolicy === currentViteDependencyPolicy;
+      const patchedVite = dependencyPolicy === currentViteDependencyPolicy || dependencyPolicy === currentNextDependencyPolicy;
       const viteVersion = patchedVite ? "8.2.6" : "8.2.4";
       const rolldownVersion = patchedVite ? "1.2.19" : "1.2.5";
       if (!patchedVite) {
@@ -338,6 +339,15 @@ function enrichApplicationManifest(
       }
       workspaceSource = workspaceSource.replace("overrides:\n",
         `overrides:\n  "vite@>=8.2.0 <${viteVersion}": "${viteVersion}"\n  "vite@${viteVersion}>rolldown": "${rolldownVersion}"\n  "vite@${viteVersion}>postcss": "8.5.26"\n`);
+      if (dependencyPolicy === currentNextDependencyPolicy) {
+        workspaceSource = workspaceSource
+          .replace('"next@>=16.2.0 <16.4.5": 16.4.5', '"next@>=16.2.0 <16.5.2": 16.5.2')
+          .replace('"undici@": 6.29.1', '"undici@": 6.29.2')
+          .replace('"miniflare>undici": 7.30.1', '"miniflare>undici": 7.30.4')
+          .replace('"jsdom>undici": 8.12.2', '"jsdom>undici": 8.14.1')
+          .replace('  "@node-minify/core@9.0.2>glob": "14.0.6"\n', "")
+          .replace('"@opennextjs/cloudflare@1.20.12>glob"', '"@opennextjs/cloudflare@1.20.20>glob"');
+      }
       return { path: file.path, content: encoder.encode(workspaceSource) };
     }
     return file;
@@ -698,7 +708,7 @@ export async function renderSkeleton(
     if (request.packageVersions.standards === standardsVersions.legacy.packageVersion) {
       context = withStandardsView(context, "legacy");
     }
-    context = { ...context, retainDependencyPolicy: currentViteDependencyPolicy };
+    context = withCurrentDependencyPolicy(context);
   }
   if (!isApplicationEnvironmentRenderingContext(context)) return generatedIssue("APPLICATION_ENVIRONMENT_CONTEXT_INVALID", ["context"], "unsupported-context");
   if (Object.hasOwn(request, "contactFormWeb3Forms") && request.contactFormWeb3Forms !== true) {

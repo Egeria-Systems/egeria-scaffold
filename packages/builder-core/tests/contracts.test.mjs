@@ -1391,6 +1391,9 @@ test("environment persistence state requires the complete optional tuple and bin
   const parsed = contracts.parseStateJson(JSON.stringify(state), "2.0.0");
   assert.equal(parsed.ok, true, JSON.stringify(parsed));
   assert.equal(contracts.parseStateJson(JSON.stringify(state)).ok, true);
+  const renewed = structuredClone(state);
+  renewed.installedCapabilities[3].version = "0.10.1";
+  assert.equal(contracts.parseStateJson(JSON.stringify(renewed), "2.0.0").ok, true);
   for (const mutate of [
     (value) => { value.installedCapabilities[0].version = "0.7.1"; },
     (value) => { value.installedCapabilities[3].version = "0.7.1"; },
@@ -1449,6 +1452,9 @@ test("application environment catalog admits only the complete common tuple with
   }
   const publicCatalog = contracts.createCapabilityCatalog(contracts.verifiedCapabilityPackageVersions);
   assert.equal(publicCatalog.ok, true, JSON.stringify(publicCatalog));
+  const publicDeployment = publicCatalog.value.find(({ identifier }) => identifier === "deployment-cloudflare");
+  assert.equal(publicDeployment.version, "0.18.1");
+  assert.equal(publicDeployment.inferenceProbes.find(probe => probe.packageName === "@opennextjs/cloudflare").version, "1.20.20");
   const publicStandards = publicCatalog.value.find(({ identifier }) => identifier === "standards");
   assert.deepEqual(publicStandards.environmentVariables, ["DEPLOY_URL", "EXPECTED_REVISION"]);
   assert.deepEqual(publicStandards.secrets, ["CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET", "GITHUB_TOKEN"]);

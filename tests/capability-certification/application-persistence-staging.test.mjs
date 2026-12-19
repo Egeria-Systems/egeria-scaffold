@@ -81,7 +81,7 @@ test("refuses a legacy approval that bound only one recovery bookmark fingerprin
 
 test("derives only the exact closed staging binding at the native prepared paths", async () => {
   const { bindD1Authority, deriveD1StagingConfig } = await import(owner);
-  const template = JSON.parse(await readFile(new URL("../../fixtures/generated/app-persistence-0.3.0-next-16.4.5/apps/web/wrangler.jsonc", import.meta.url)));
+  const template = JSON.parse(await readFile(new URL("../../fixtures/generated/app-persistence-0.3.0-next-16.5.2/apps/web/wrangler.jsonc", import.meta.url)));
   const authority = bindD1Authority(approvedInput);
   const config = deriveD1StagingConfig(template, "/tmp/qualified/apps/web", authority);
   assert.deepEqual(Object.keys(config.env), ["staging"]);
@@ -420,7 +420,7 @@ test("verifies independent observation from the approved fingerprints and hosted
 });
 
 test("keeps the ordinary generated two-target migration and deployment outside this certification module", () => {
-  const script = fileURLToPath(new URL("../../fixtures/generated/app-persistence-0.3.0-next-16.4.5/apps/web/scripts/check-application-database.mjs", import.meta.url));
+  const script = fileURLToPath(new URL("../../fixtures/generated/app-persistence-0.3.0-next-16.5.2/apps/web/scripts/check-application-database.mjs", import.meta.url));
   assert.throws(() => execFileSync(process.execPath, ["--experimental-strip-types", script, "remote-migrate"], {
     env: { PATH: process.env.PATH, APPLICATION_ENVIRONMENT: "staging", APPLICATION_DATABASE_ENVIRONMENT: "staging",
       STAGING_APPLICATION_DATABASE_ID: databaseId },

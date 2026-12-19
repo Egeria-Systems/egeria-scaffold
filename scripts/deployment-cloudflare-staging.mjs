@@ -42,7 +42,7 @@ const nativeDeployment = Object.freeze({ wranglerVersion: "4.148.0", invocations
 const stagingObservability = { enabled: true, head_sampling_rate: 1, logs: { invocation_logs: false } };
 const nativeServiceTags = ["cf:environment=staging", `cf:service=${workerName}`];
 const repository = fileURLToPath(new URL("../", import.meta.url));
-const fixtureLock = resolve(repository, "fixtures/generated/app-persistence-jobs-email-recovery-composition-0.3.0-next-16.4.5/pnpm-lock.yaml");
+const fixtureLock = resolve(repository, "fixtures/generated/app-persistence-jobs-email-recovery-composition-0.3.0-next-16.5.2/pnpm-lock.yaml");
 const disabledUrls = { enabled: false, previews_enabled: false };
 const providerResponseUnconfirmed = "DEPLOYMENT_STAGING_PROVIDER_RESPONSE_UNCONFIRMED";
 const inertModule = {

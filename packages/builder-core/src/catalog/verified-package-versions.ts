@@ -4,8 +4,8 @@ import { projectConfigurationSchema, type ProjectConfiguration } from "../contra
 import type { ValidationResult } from "../contracts/result.js";
 import { installedStateSchema, type InstalledState } from "../contracts/state.js";
 import type { ApplicationEnvironmentRenderingContext } from "../generation/render-skeleton.js";
-import { declaresCurrentNext, globModuleEntriesPatch, hasCompetingStandardsDeclaration, hasCurrentNextFingerprint, installedRecipeLockfileVersion, parsePackageManifest, recordedBuilderFileFingerprint } from "../generation/recipe-lockfiles.js";
-import { currentLegacyDependencyPolicy, currentViteDependencyPolicy, previousDependencyPolicy, retainedDependencyPolicy, retainedReleasedDependencyPolicy, type RetainedDependencyPolicy } from "../generation/recipe-lockfile-versions.js";
+import { declaredNextVersion, declaredOpenNextVersion, globModuleEntriesPatch, hasCompetingStandardsDeclaration, installedRecipeLockfileVersion, parsePackageManifest, recordedBuilderFileFingerprint } from "../generation/recipe-lockfiles.js";
+import { currentLegacyDependencyPolicy, currentNextDependencyPolicy, currentViteDependencyPolicy, nextVersionForDependencyPolicy, openNextVersionForDependencyPolicy, previousDependencyPolicy, retainedDependencyPolicy, retainedReleasedDependencyPolicy, type RetainedDependencyPolicy } from "../generation/recipe-lockfile-versions.js";
 import { analyticsConsentTemplates, healthDeliveryTemplates, observabilityTransportTemplates, resendTransportTemplates, retainedSectionTemplates, type AnalyticsConsentView } from "../generation/template-catalog.js";
 import { createApplicationEnvironmentProfileRecipes } from "../profiles/profile-recipes.js";
 import { createCachingRepositoryReader } from "../repository/cache-reader.js";
@@ -45,6 +45,22 @@ export function withStandardsView(
   } };
 }
 
+export function withCurrentDependencyPolicy(context: ApplicationEnvironmentRenderingContext): ApplicationEnvironmentRenderingContext {
+  const snapshot = context.catalogSnapshot;
+  const persistence = snapshot.applicationPersistence !== undefined;
+  const jobs = snapshot.backgroundJobDelivery !== undefined;
+  const deploymentView = deploymentViewForVersion(persistence, jobs, snapshot.deploymentCloudflare);
+  const standardsView = standardsViewForVersion(persistence, snapshot.standards);
+  if (deploymentView === undefined || standardsView === undefined) {
+    throw new TypeError("APPLICATION_ENVIRONMENT_CONTEXT_INVALID");
+  }
+  return {
+    ...context,
+    catalogSnapshot: applicationEnvironmentSnapshotFor(persistence, jobs, deploymentView, standardsView, "current"),
+    retainDependencyPolicy: currentNextDependencyPolicy,
+  };
+}
+
 export function createVerifiedCapabilityCatalog(): ValidationResult<readonly CapabilityDescriptor[]> {
   return createCapabilityCatalog(verifiedCapabilityPackageVersions);
 }
@@ -72,7 +88,7 @@ function withInstalledChoices(
   retainResendTransport: boolean,
 ): ApplicationEnvironmentRenderingContext {
   return {
-    ...context,
+    ...(retainDependencyPolicy === currentNextDependencyPolicy ? withCurrentDependencyPolicy(context) : context),
     ...(priorConsentSession ? { retainAnalyticsConsentSession: true } : {}),
     ...(retainDependencyPolicy === undefined ? {} : { retainDependencyPolicy }),
     ...(retainHealthDelivery ? { retainHealthDelivery: true } : {}),
@@ -339,7 +355,6 @@ export function createVerifiedProjectSnapshot(
   const projectValue = projectResult.data;
   const stateValue = stateResult.data;
   if (projectValue.originProfile !== stateValue.origin.profile || projectValue.recipeVersion !== stateValue.origin.recipeVersion) return invalidProjectSnapshot();
-  if (!hasCurrentNextFingerprint(stateValue)) return invalidProjectSnapshot();
   const lockfileVersion = installedRecipeLockfileVersion(stateValue);
   if (lockfileVersion === undefined || projectValue.ejectedAreas.includes("pnpm-workspace.yaml") ||
       projectValue.ejectedAreas.includes("pnpm-lock.yaml") ||
@@ -377,7 +392,8 @@ export function createVerifiedProjectSnapshot(
   if (publicContentRouting === undefined) return invalidProjectSnapshot();
   const persistenceTarget = persistence ? installedPersistenceTarget(projectValue, stateValue) : "current";
   if (persistenceTarget === undefined) return invalidProjectSnapshot();
-  const context = withStandardsView(createGenerationRenderingContext(
+  const installedPolicy = retainedDependencyPolicy(lockfileVersion);
+  const retainedContext = withStandardsView(createGenerationRenderingContext(
     persistence,
     projectValue.selectedCapabilities.includes("app-foundation"),
     jobs,
@@ -387,6 +403,8 @@ export function createVerifiedProjectSnapshot(
     publicContentRouting.routing === "retained" ? true : undefined,
     persistenceTarget === "retained" ? true : undefined,
   ), standardsView);
+  const context = installedPolicy === currentNextDependencyPolicy ? withCurrentDependencyPolicy(retainedContext) : retainedContext;
+  if (context.catalogSnapshot.deploymentCloudflare !== deploymentVersion) return invalidProjectSnapshot();
   const catalog = createCapabilityCatalogSnapshot(packageVersionsFor(context.catalogSnapshot), context.catalogSnapshot);
   if (!catalog.ok) return catalog;
   const resolved = resolveCapabilities({ profile: projectValue.originProfile, requestedCapabilities: projectValue.selectedCapabilities }, catalog.value, context.profiles);
@@ -402,7 +420,7 @@ export function createVerifiedProjectSnapshot(
   const resendTransport = installedResendTransportView(projectValue, stateValue);
   if (resendTransport === undefined) return invalidProjectSnapshot();
   const renderingContext = withInstalledChoices(
-    context, consentView === "session", retainedDependencyPolicy(lockfileVersion), healthDelivery === "retained",
+    context, consentView === "session", installedPolicy, healthDelivery === "retained",
     publicContentRouting.retainDuplicateLocalizedNavigation, observabilityTransport === "retained", resendTransport === "retained",
   );
   return { ok: true, value: { catalog: catalog.value, profiles: renderingContext.profiles, renderingContext } };
@@ -427,7 +445,10 @@ export async function readVerifiedProjectSnapshot(
   if (manifest.kind !== "file") return invalidProjectSnapshot();
   try {
     const parsedManifest = parsePackageManifest(manifest.content);
-    if (!declaresCurrentNext(parsedManifest) || hasCompetingStandardsDeclaration(parsedManifest)) return invalidProjectSnapshot();
+    const policy = snapshot.value.renderingContext.retainDependencyPolicy;
+    if (declaredNextVersion(parsedManifest) !== nextVersionForDependencyPolicy(policy) ||
+        declaredOpenNextVersion(parsedManifest) !== openNextVersionForDependencyPolicy(policy) ||
+        hasCompetingStandardsDeclaration(parsedManifest)) return invalidProjectSnapshot();
   } catch {
     return invalidProjectSnapshot();
   }
@@ -479,7 +500,7 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
       ? value.retainDependencyPolicy : undefined;
     const retainDependencyPolicy = installedPolicy === true || installedPolicy === previousDependencyPolicy ||
       installedPolicy === retainedReleasedDependencyPolicy || installedPolicy === currentLegacyDependencyPolicy ||
-      installedPolicy === currentViteDependencyPolicy
+      installedPolicy === currentViteDependencyPolicy || installedPolicy === currentNextDependencyPolicy
       ? installedPolicy : undefined;
     const retainHealthDelivery = typeof value === "object" && value !== null &&
       "retainHealthDelivery" in value && value.retainHealthDelivery === true;
@@ -498,7 +519,7 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
           if (standardsView === "released") {
             if (retainDeployment !== false ||
                 (retainDependencyPolicy !== undefined && retainDependencyPolicy !== retainedReleasedDependencyPolicy &&
-                  retainDependencyPolicy !== currentViteDependencyPolicy)) return false;
+                  retainDependencyPolicy !== currentViteDependencyPolicy && retainDependencyPolicy !== currentNextDependencyPolicy)) return false;
           } else if (retainDependencyPolicy === retainedReleasedDependencyPolicy) {
             return false;
           }
