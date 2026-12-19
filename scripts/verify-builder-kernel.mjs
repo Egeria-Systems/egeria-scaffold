@@ -133,9 +133,28 @@ function sourceLocation(file, line, column, packageRoot = "") {
   }
 }
 
-export function outputObservation(line, skeletonOutput, skeletonError, visualOutput) {
+const waitOperations = new Map([
+  ["test:cli", new Set(["create", "addition", "removal", "transition"])],
+  ["test:generated-fixtures", new Set(["fixture-create", "provider-create"])],
+]);
+
+function observedSubprocessWait(text, group) {
+  if (!waitOperations.has(group)) return undefined;
+  const message = group === "test:cli" ? text.replace(/^apps\/cli test: +/u, "") : text;
+  const match = /^# EGERIA_KERNEL_WAIT (create|addition|removal|transition|fixture-create|provider-create) (ordinary|controlled) (success|refused-or-failed) (0|[1-9][0-9]{0,15})$/u.exec(message);
+  if (!match) return undefined;
+  const [, operation, launcher, disposition, milliseconds] = match;
+  const durationMs = Number(milliseconds);
+  if (!waitOperations.get(group).has(operation) || (group === "test:generated-fixtures" && launcher !== "ordinary") ||
+    !Number.isSafeInteger(durationMs)) return undefined;
+  return "EGERIA_KERNEL_WAIT " + operation + " " + launcher + " " + disposition + " " + durationMs;
+}
+
+export function outputObservation(line, skeletonOutput, skeletonError, visualOutput, waitGroup) {
   if (skeletonOutput && line.length > fixedReceiptLineLimit) return undefined;
   const text = stripVTControlCharacters(line).trim();
+  const wait = observedSubprocessWait(text, waitGroup);
+  if (wait) return { text: wait };
   const prefix = /^((?:apps|packages|proofs)\/[\w.-]+) [\w:-]+: (.+)$/u.exec(text);
   const message = prefix?.[2] ?? text;
   const count = /^(?:# (?:tests|suites|pass|fail|cancelled|skipped|todo) \d{1,9}|1\.\.\d{1,9})$/u.exec(message);
@@ -321,8 +340,13 @@ async function runChild(step, log, setActive) {
   }
 
   logLine("Filtered child output. Unrecognized and overlong lines are omitted.");
+  const waitGroup = waitOperations.has(step.name) ? step.name : undefined;
+  const environment = { ...process.env };
+  delete environment.EGERIA_KERNEL_WAIT_TIMINGS;
+  if (waitGroup) environment.EGERIA_KERNEL_WAIT_TIMINGS = "1";
   const child = spawn(step.executable, step.args, {
     detached: true,
+    env: environment,
     stdio: ["ignore", "pipe", "pipe"],
   });
   function abandonStreams() {
@@ -382,7 +406,9 @@ async function runChild(step, log, setActive) {
   function record(source, line, skeletonOutput) {
     let observation;
     const skeletonError = source === "stderr" && fixedRootOutput;
-    try { observation = outputObservation(line, skeletonOutput, skeletonError, visualOutput); } catch { capture = "failed"; }
+    try {
+      observation = outputObservation(line, skeletonOutput, skeletonError, visualOutput, source === "stdout" ? waitGroup : undefined);
+    } catch { capture = "failed"; }
     if (!observation) return;
     if (observation.deferUntilSuccess) {
       // A malformed, omitted or second success envelope prevents timing claims.

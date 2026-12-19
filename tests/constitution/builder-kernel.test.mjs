@@ -51,6 +51,22 @@ if (command === "run test:constitution" &&
 process.chdir(process.env.KERNEL_FIXTURE_ROOT);
 appendFileSync("trace", command + "\n");
 const fixture = JSON.parse(process.env.KERNEL_FIXTURE);
+if (fixture.reportWaits) {
+  const expected = command === "run test:cli" || command === "run test:generated-fixtures" ? "1" : undefined;
+  if (process.env.EGERIA_KERNEL_WAIT_TIMINGS !== expected) throw new Error("Unexpected wait timing enablement");
+  if (command === "run test:cli") {
+    console.log("# EGERIA_KERNEL_WAIT create ordinary refused-or-failed 15");
+    console.log("apps/cli test:     # EGERIA_KERNEL_WAIT addition controlled success 20");
+    console.error("# EGERIA_KERNEL_WAIT removal ordinary success 99");
+    console.log("# EGERIA_KERNEL_WAIT provider-create ordinary success 99");
+  } else if (command === "run test:generated-fixtures") {
+    console.log("# EGERIA_KERNEL_WAIT fixture-create ordinary success 12");
+    console.log("# EGERIA_KERNEL_WAIT provider-create ordinary success 21");
+    console.log("# EGERIA_KERNEL_WAIT create ordinary success 99");
+  } else {
+    console.log("# EGERIA_KERNEL_WAIT create ordinary success 99");
+  }
+}
 if (fixture.failCapture && command === "run test:constitution") {
   const report = readdirSync(process.env.TMPDIR).find(name => name.startsWith("builder-kernel-"));
   mkdirSync(join(process.env.TMPDIR, report, "test:package-boundaries.log"));
@@ -333,6 +349,8 @@ async function fixtureInvocation(context, options = {}, sharedReports) {
   delete environment.EGERIA_CLI_TEST_SCOPE;
   delete environment.EGERIA_GENERATED_FIXTURE_SHARD;
   Object.assign(environment, options.scopeSelectors);
+  if (options.reportWaits) environment.EGERIA_KERNEL_WAIT_TIMINGS = "fixtureSecretValueNeverRetain";
+  else delete environment.EGERIA_KERNEL_WAIT_TIMINGS;
   if (options.drainToken) {
     const selectedPnpm = spawnSync("/bin/sh", ["-c", "command -v pnpm"], { encoding: "utf8" });
     assert.equal(selectedPnpm.status, 0);
@@ -625,7 +643,7 @@ test("the public kernel command runs each required group in reader-before-writer
   assert.doesNotMatch(skeletonLog, /fixtureSecretValueNeverRetain/u);
   const firstReport = await snapshotReport(directory);
   const receipt = completeFixedReceipt();
-  const second = await fixtureInvocation(context, { fixedReceipts: [receipt] }, first.reports);
+  const second = await fixtureInvocation(context, { fixedReceipts: [receipt], reportWaits: true }, first.reports);
   assert.equal((await second.finish()).code, 0);
   const secondReport = await readReport(second, directory);
   assert.notEqual(secondReport.directory, directory);
@@ -634,6 +652,26 @@ test("the public kernel command runs each required group in reader-before-writer
   assert.ok(Array.isArray(timedEvidence.timings), "complete fixed timing evidence is required");
   assert.deepEqual(timedEvidence.timings, receipt.timings);
   assert.doesNotMatch(timedLog, /fixtureSecretValueNeverRetain/u);
+  const waitLines = {};
+  for (const [group, row] of Object.entries(secondReport.rows)) {
+    const lines = [];
+    for (const step of row.steps) {
+      const log = await readFile(step.log, "utf8");
+      lines.push(...log.split("\n").filter(line => line.includes("EGERIA_KERNEL_WAIT")));
+      assert.doesNotMatch(log, /fixtureSecretValueNeverRetain/u);
+    }
+    if (lines.length) waitLines[group] = lines;
+  }
+  assert.deepEqual(waitLines, {
+    "test:generated-fixtures": [
+      "stdout EGERIA_KERNEL_WAIT fixture-create ordinary success 12",
+      "stdout EGERIA_KERNEL_WAIT provider-create ordinary success 21",
+    ],
+    "test:cli": [
+      "stdout EGERIA_KERNEL_WAIT create ordinary refused-or-failed 15",
+      "stdout EGERIA_KERNEL_WAIT addition controlled success 20",
+    ],
+  });
   assert.deepEqual(await snapshotReport(directory), firstReport);
 });
 
@@ -654,6 +692,39 @@ test("fixed verifier receipts recognize canonical IDs without historical fixture
   assert.deepEqual(evidence.bindingIntegration, { executed: [], skipped: ["portfolio"] });
   assert.deepEqual(evidence.auditDispositions, [{ fixture: "portfolio", status: "passed", artifactDirectory: "audit-abc123" }]);
   assert.doesNotMatch(observation.text, /app-calendly|former-fixture|fixtureSecretValueNeverRetain/u);
+});
+
+test("kernel subprocess wait filtering accepts only bounded exact markers for the corresponding group", async () => {
+  const { outputObservation } = await import("../../scripts/verify-builder-kernel.mjs");
+  const observe = (line, group) => outputObservation(line, false, false, false, group);
+  for (const [line, group, expected] of [
+    ["# EGERIA_KERNEL_WAIT create ordinary success 5", "test:cli", "EGERIA_KERNEL_WAIT create ordinary success 5"],
+    ["apps/cli test:     # EGERIA_KERNEL_WAIT addition controlled refused-or-failed 12", "test:cli", "EGERIA_KERNEL_WAIT addition controlled refused-or-failed 12"],
+    ["# EGERIA_KERNEL_WAIT removal controlled success 0", "test:cli", "EGERIA_KERNEL_WAIT removal controlled success 0"],
+    ["# EGERIA_KERNEL_WAIT transition ordinary refused-or-failed 80", "test:cli", "EGERIA_KERNEL_WAIT transition ordinary refused-or-failed 80"],
+    ["# EGERIA_KERNEL_WAIT fixture-create ordinary success 150", "test:generated-fixtures", "EGERIA_KERNEL_WAIT fixture-create ordinary success 150"],
+    ["# EGERIA_KERNEL_WAIT provider-create ordinary refused-or-failed 10", "test:generated-fixtures", "EGERIA_KERNEL_WAIT provider-create ordinary refused-or-failed 10"],
+  ]) assert.deepEqual(observe(line, group), { text: expected });
+
+  const marker = "# EGERIA_KERNEL_WAIT create ordinary success ";
+  for (const [line, group] of [
+    [marker + "5", "test:builder-core"],
+    [marker + "5", "test:generated-fixtures"],
+    [marker + "5", undefined],
+    [marker.slice(2) + "5", "test:cli"],
+    ["apps/cli lint: " + marker + "5", "test:cli"],
+    ["apps/other test: " + marker + "5", "test:cli"],
+    ["packages/builder-core test: " + marker + "5", "test:cli"],
+    ["# text " + marker + "5", "test:cli"],
+    ["# EGERIA_KERNEL_WAIT plan-add ordinary success 5", "test:cli"],
+    ["# EGERIA_KERNEL_WAIT fixtureSecretValueNeverRetain ordinary success 5", "test:cli"],
+    ["# EGERIA_KERNEL_WAIT create fixtureSecretValueNeverRetain success 5", "test:cli"],
+    ["# EGERIA_KERNEL_WAIT create ordinary fixtureSecretValueNeverRetain 5", "test:cli"],
+    ["# EGERIA_KERNEL_WAIT provider-create controlled success 5", "test:generated-fixtures"],
+    ["apps/cli test: # EGERIA_KERNEL_WAIT provider-create ordinary success 5", "test:generated-fixtures"],
+    ...["-1", "+1", "1.5", "01", "9007199254740992", "99999999999999999999999", "5 /private/fixtureSecretValueNeverRetain",
+      "5 field=value", "5 fixtureSecretValueNeverRetain"].map(value => [marker + value, "test:cli"]),
+  ]) assert.equal(observe(line, group), undefined, line);
 });
 
 test("fixed timing filter accepts the exact ordered observation with known integrations", async () => {
