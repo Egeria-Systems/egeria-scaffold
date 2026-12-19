@@ -90,6 +90,8 @@ Keep profile names, capability identifiers, state terminology, ADR numbers, inva
 
 The [review and contribution protocol](docs/governance/review-and-contribution.md) owns the implementation lifecycle. The [enforcement map](docs/architecture/enforcement-map.md) owns the mapping from invariants to actual or planned automated gates. [Package ownership](docs/architecture/package-ownership.md) owns package visibility, APIs, responsibility, consumers, and publication boundaries. Root and nested instructions should link to those owners instead of duplicating their full procedures.
 
+Before requesting approval for a live test, follow the [shared staging readiness procedure](docs/governance/shared-test-deployment.md#prepare-a-live-run) and check the recorded [run approval](docs/governance/review-and-contribution.md#live-run-approval-and-recovery) or [pull request decision](docs/governance/review-and-contribution.md#git-and-github-delivery-for-live-tests-and-certifications). Reuse the decision across handoffs while its scope still applies.
+
 The current P0.2 infrastructure proof lives under [`proofs/nextjs-cloudflare`](proofs/nextjs-cloudflare/AGENTS.md); read its nested instructions and the [compatibility record](docs/compatibility/nextjs-cloudflare.md) before changing that surface.
 
 The current P0.3 builder boundaries have more-specific instructions for [`apps/cli`](apps/cli/AGENTS.md), [`packages/builder-core`](packages/builder-core/AGENTS.md), [`packages/standards`](packages/standards/AGENTS.md), and [`packages/observability`](packages/observability/AGENTS.md). Read the applicable boundary before changing it.
