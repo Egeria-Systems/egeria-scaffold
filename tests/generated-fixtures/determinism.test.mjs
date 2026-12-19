@@ -167,7 +167,7 @@ test("current security fixtures declare corrected Next with matching installed f
     const root = resolve(repositoryRoot, fixture.relativeRoot);
     const manifest = JSON.parse(await readFile(join(root, "apps/web/package.json"), "utf8"));
     const state = core.installedStateSchema.parse(JSON.parse(await readFile(join(root, ".egeria/state.json"), "utf8")));
-    assert.equal(manifest.dependencies.next, "16.4.5", fixture.identifier);
+    assert.equal(manifest.dependencies.next, "16.5.2", fixture.identifier);
     assert.equal(state.managedSurfaces.find(surface => surface.identifier === "builder-web-package-next").fingerprint, core.fingerprintJsonValue(manifest.dependencies.next), fixture.identifier);
     await inspectGeneratedFixture(root, fixture.identifier);
   }
@@ -221,7 +221,7 @@ test("representative current app fixtures retain exact descriptor ownership, pro
       assert.deepEqual(foundation.managedSurfaces.filter(({ fingerprintTarget }) => fingerprintTarget.kind === "json-value")
         .map(({ fingerprintTarget }) => fingerprintTarget.pointer).sort(), ["/dependencies/effect", "/scripts/test:integration:cloudflare"]);
       const recipe = fixture.expectedApplicationPersistenceVersion ? "app-0.2.7-persistence" : "app-0.3.0";
-      const seed = `packages/builder-core/lockfiles/web-recipe-${recipe}-next-16.4.5/pnpm-lock.standards-0.3.0-vite-8.2.6.yaml`;
+      const seed = `packages/builder-core/lockfiles/web-recipe-${recipe}-next-16.5.2/pnpm-lock.standards-0.3.0.yaml`;
       assert.deepEqual(await readFile(join(root, "pnpm-lock.yaml")), await readFile(resolve(repositoryRoot, seed)));
       const wrangler = JSON.parse(await readFile(join(root, "apps/web/wrangler.jsonc"), "utf8"));
       assert.ok(wrangler.compatibility_flags.includes("enable_request_signal"));
@@ -458,7 +458,7 @@ test("generated app enforces the installed released provider boundaries", async 
   const expectedLockFingerprint = createHash("sha256").update(expectedLockfile).digest("hex");
   const capabilities = [
     ["standards", "0.12.0"],
-    ["deployment-cloudflare", "0.14.0"],
+    ["deployment-cloudflare", "0.14.1"],
     ["content-files", "0.4.0"],
     ["section-composition", "0.3.0"],
     ["observability", "0.4.0"],

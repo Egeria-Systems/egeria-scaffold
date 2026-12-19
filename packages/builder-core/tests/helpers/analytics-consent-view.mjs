@@ -102,6 +102,10 @@ async function priorConsentFixture(testContext, identifier) {
   const archivedState = JSON.parse(Buffer.from(archived.get(statePath)).toString());
   const standards = state.installedCapabilities.find(({ identifier }) => identifier === "standards");
   standards.version = archivedState.installedCapabilities.find(({ identifier }) => identifier === "standards").version;
+  // These historical approvals retained the public-build deployment descriptor.
+  const deployment = state.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare");
+  assert.ok(deployment && ["0.13.0", "0.13.1"].includes(deployment.version), "deployment-cloudflare");
+  deployment.version = "0.13.0";
   state.managedSurfaces = state.managedSurfaces.filter(surface => surface.path !== currentPatch && surface.path !== boundaryRunner);
   const dependencyPaths = ["pnpm-workspace.yaml", "pnpm-lock.yaml"];
   for (const path of dependencyPaths) {
@@ -119,7 +123,8 @@ async function priorConsentFixture(testContext, identifier) {
   ] : [];
   const standardsPaths = ["apps/web/package.json", "apps/web/eslint.config.mjs"];
   for (const path of standardsPaths) restored.set(path, archived.get(path));
-  for (const identifier of ["standards-package", "standards-eslint-configuration", "builder-web-typecheck-script"]) {
+  for (const identifier of ["standards-package", "standards-eslint-configuration", "builder-web-typecheck-script",
+    "builder-web-package-next", "deployment-cloudflare-package"]) {
     const current = state.managedSurfaces.findIndex(surface => surface.identifier === identifier);
     assert.ok(current >= 0);
     const previous = archivedState.managedSurfaces.find(surface => surface.identifier === identifier);

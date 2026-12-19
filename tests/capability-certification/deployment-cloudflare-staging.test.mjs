@@ -10,7 +10,7 @@ import { resolve } from "node:path";
 import test from "node:test";
 
 const entry = new URL("../../scripts/deployment-cloudflare-staging.mjs", import.meta.url);
-const fixture = new URL("../../fixtures/generated/app-persistence-jobs-email-recovery-composition-0.3.0-next-16.4.5/apps/web/wrangler.jsonc", import.meta.url);
+const fixture = new URL("../../fixtures/generated/app-persistence-jobs-email-recovery-composition-0.3.0-next-16.5.2/apps/web/wrangler.jsonc", import.meta.url);
 const stagingDatabaseId = "6aa21000-0000-4000-8000-000000000001";
 const stagingRoot = resolve("/temporary/deployment/apps/web");
 const baselineVersion = "6aa21000-0000-4000-8000-000000000002";
@@ -1064,7 +1064,7 @@ test("closure reconciliation binds the original run and restores only a verified
       await deploymentStagingCommand(["prepare-inert"], env);
       await deploymentStagingCommand(["attest", "restore-inert"], env);
       assert.equal(nativeVersionReads, 0);
-      const lock = new URL("../../fixtures/generated/app-persistence-jobs-email-recovery-composition-0.3.0-next-16.4.5/pnpm-lock.yaml", import.meta.url);
+      const lock = new URL("../../fixtures/generated/app-persistence-jobs-email-recovery-composition-0.3.0-next-16.5.2/pnpm-lock.yaml", import.meta.url);
       await mkdir(resolve(evidence, "project/apps/web"), { recursive: true });
       await writeFile(resolve(evidence, "project/pnpm-lock.yaml"), await readFile(lock));
       const apply = { ...env, ATTEMPT_ARTIFACT_ID: "12367", ATTEMPT_ARCHIVE_DIGEST: archive,

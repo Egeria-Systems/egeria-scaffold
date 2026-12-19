@@ -173,7 +173,7 @@ jobs:
           printf 'CERTIFICATION_ROOT=%s\n' "$CERTIFICATION_ROOT" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/observability-error-diagnostics-certification"
           if test "$OBSERVABILITY_MODE" = "cleanup"; then
-            cp -R fixtures/generated/app-0.3.0-next-16.4.5 "$CERTIFICATION_ROOT"
+            cp -R fixtures/generated/app-0.3.0-next-16.5.2 "$CERTIFICATION_ROOT"
           else
             node apps/cli/dist/index.js create --profile app --name acme-app --display-name "Acme App" --directory "$CERTIFICATION_ROOT"
           fi

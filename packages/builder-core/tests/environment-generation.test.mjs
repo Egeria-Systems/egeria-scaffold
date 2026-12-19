@@ -3,7 +3,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { readFile } from "node:fs/promises";
 import * as core from "../dist/index.js";
-import { createGenerationRenderingContext, createVerifiedProjectSnapshot } from "../dist/catalog/verified-package-versions.js";
+import { createGenerationRenderingContext, createVerifiedProjectSnapshot, withCurrentDependencyPolicy } from "../dist/catalog/verified-package-versions.js";
 import { ordinaryGenerationVerificationChecks } from "../dist/contracts/generation-verification.js";
 
 const request = {
@@ -40,10 +40,10 @@ test("fresh recipes select the released Standards package and complete foundatio
 
 test("fresh generation and installed inspection select exact deployment versions independently", async () => {
   for (const [identifier, fixture, persistence, jobs, retained, fresh, intermediate] of [
-    ["portfolio", "portfolio-0.12.0-next-16.4.5", false, false, "0.9.0", "0.13.0"],
-    ["app-persistence", "app-persistence-0.3.0-next-16.4.5", true, false, "0.10.0", "0.14.0"],
-    ["app-jobs", "app-jobs-recovery-composition-0.3.0-next-16.4.5", false, true, "0.11.0", "0.17.0", "0.15.0"],
-    ["app-persistence-jobs-email", "app-persistence-jobs-email-recovery-composition-0.3.0-next-16.4.5", true, true, "0.12.0", "0.18.0", "0.16.0"],
+    ["portfolio", "portfolio-0.12.0-next-16.5.2", false, false, "0.9.0", "0.13.1"],
+    ["app-persistence", "app-persistence-0.3.0-next-16.5.2", true, false, "0.10.0", "0.14.1"],
+    ["app-jobs", "app-jobs-recovery-composition-0.3.0-next-16.5.2", false, true, "0.11.0", "0.17.1", "0.15.0"],
+    ["app-persistence-jobs-email", "app-persistence-jobs-email-recovery-composition-0.3.0-next-16.5.2", true, true, "0.12.0", "0.18.1", "0.16.0"],
   ]) {
     const root = new URL(`../../../fixtures/generated/${fixture}/`, import.meta.url);
     const project = await readFile(new URL(".egeria/project.yaml", root), "utf8");
@@ -69,9 +69,12 @@ test("fresh generation and installed inspection select exact deployment versions
       assert.equal(archived.find(entry => entry.identifier === "background-job-delivery").version, "0.3.0");
       assert.equal(installed.catalog.find(entry => entry.identifier === "background-job-delivery").version, "0.4.0");
     }
-    const context = createGenerationRenderingContext(persistence, false, jobs);
+    const retainedContext = createGenerationRenderingContext(persistence, false, jobs);
+    const context = withCurrentDependencyPolicy(retainedContext);
     const catalog = success(core.createCapabilityCatalogSnapshot(core.verifiedCapabilityPackageVersions, context.catalogSnapshot));
     assert.equal(catalog.find(({ identifier }) => identifier === "deployment-cloudflare").version, fresh);
+    const priorCatalog = success(core.createCapabilityCatalogSnapshot(core.verifiedCapabilityPackageVersions, retainedContext.catalogSnapshot));
+    assert.equal(priorCatalog.find(({ identifier }) => identifier === "deployment-cloudflare").version, fresh.replace(/\.1$/u, ".0"));
     if (jobs) assert.equal(catalog.find(entry => entry.identifier === "background-job-delivery").version, "0.4.0");
     for (const version of ["0.8.0", persistence ? "0.17.0" : "0.18.0", persistence ? "0.13.0" : "0.14.0"]) {
       assert.equal(core.createCapabilityCatalogSnapshot(core.verifiedCapabilityPackageVersions, {
@@ -88,7 +91,7 @@ for (const [profile, recipeVersion] of [["portfolio", "0.12.0"], ["site", "0.13.
     assert.equal(rendered.project.recipeVersion, recipeVersion);
     assert.ok(rendered.files.some(({ path }) => path === "docs/environments.md"));
     assert.equal(rendered.resolved.capabilities.find(({ identifier }) => identifier === "standards").version, "0.11.0");
-    assert.equal(rendered.resolved.capabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version, "0.13.0");
+    assert.equal(rendered.resolved.capabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version, "0.13.1");
   });
 }
 
@@ -154,7 +157,7 @@ test("default codecs and installed inspection accept only the exact current tupl
 
 
 test("installed inspection refuses retired and mixed Next declarations and fingerprints", async (context) => {
-  const root = new URL("../../../fixtures/generated/portfolio-0.12.0-next-16.4.5/", import.meta.url);
+  const root = new URL("../../../fixtures/generated/portfolio-0.12.0-next-16.5.2/", import.meta.url);
   const [project, stateSource, manifestSource] = await Promise.all(
     [".egeria/project.yaml", ".egeria/state.json", "apps/web/package.json"]
       .map(path => readFile(new URL(path, root), "utf8")),
@@ -165,6 +168,11 @@ test("installed inspection refuses retired and mixed Next declarations and finge
   const retiredState = structuredClone(current);
   retiredState.managedSurfaces.find(({ identifier }) => identifier === "builder-web-package-next").fingerprint = core.fingerprintJsonValue("16.4.1");
   const retiredManifest = { ...manifest, dependencies: { ...manifest.dependencies, next: "16.4.1" } };
+  const priorAdapter = structuredClone(current);
+  priorAdapter.managedSurfaces.find(({ identifier }) => identifier === "deployment-cloudflare-package").fingerprint = core.fingerprintJsonValue("1.20.12");
+  const priorAdapterManifest = { ...manifest, dependencies: { ...manifest.dependencies, "@opennextjs/cloudflare": "1.20.12" } };
+  const priorDeployment = structuredClone(current);
+  priorDeployment.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version = "0.13.0";
   const inspect = (state, webManifest) => core.readVerifiedProjectSnapshot(core.createInMemoryRepositoryReader({
     ".egeria/project.yaml": project, ".egeria/state.json": JSON.stringify(state),
     ...(webManifest === undefined ? {} : { "apps/web/package.json": JSON.stringify(webManifest) }),
@@ -176,6 +184,12 @@ test("installed inspection refuses retired and mixed Next declarations and finge
     ["retired manifest with current fingerprint", current, retiredManifest],
     ["current manifest with retired fingerprint", retiredState, manifest],
     ["missing manifest", current, undefined],
+    ["prior adapter manifest with current fingerprint", current, priorAdapterManifest],
+    ["current adapter manifest with prior fingerprint", priorAdapter, manifest],
+    ["prior adapter pair with current workspace", priorAdapter, priorAdapterManifest],
+    ["prior descriptor with current adapter", priorDeployment, manifest],
+    ...["devDependencies", "optionalDependencies", "peerDependencies"].map(section =>
+      ["adapter " + section, current, { ...manifest, [section]: { ...manifest[section], "@opennextjs/cloudflare": "1.20.12" } }]),
     ...["devDependencies", "optionalDependencies", "peerDependencies"].map(section =>
       [section, current, { ...manifest, [section]: { ...manifest[section], next: "16.4.1" } }]),
   ]) {

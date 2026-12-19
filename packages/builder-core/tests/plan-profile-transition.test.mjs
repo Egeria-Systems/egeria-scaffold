@@ -172,7 +172,7 @@ test("only the current incoming app edges are supported", () => {
 });
 
 test("site planning binds the current target without mutation or control-file actions", async () => {
-  const entries = await loadEntries(resolve(repositoryRoot, "fixtures/generated/site-0.13.0-next-16.4.5"));
+  const entries = await loadEntries(resolve(repositoryRoot, "fixtures/generated/site-0.13.0-next-16.5.2"));
   const result = await planFromEntries(entries);
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.deepEqual(result.value.target.profile, "app");
@@ -204,7 +204,7 @@ test("site transition validates French booking copy in a retained bilingual sele
     renderingContext: { ...core.createApplicationEnvironmentRenderingContext(), retainPublicContentRouting: true },
     verifier: {
       async prepareLockfile(root) {
-        await writeFile(join(root, "pnpm-lock.yaml"), await readFile(resolve(packageRoot, "lockfiles/web-recipe-site-0.13.0-next-16.4.5/pnpm-lock.standards-0.3.0-vite-8.2.6.yaml")));
+        await writeFile(join(root, "pnpm-lock.yaml"), await readFile(resolve(packageRoot, "lockfiles/web-recipe-site-0.13.0-next-16.5.2/pnpm-lock.standards-0.3.0.yaml")));
         return { ok: true, value: undefined };
       },
       async verifyInIsolatedCopy() {
@@ -249,7 +249,7 @@ function withRepeatedLocalizedDestinations(entries) {
 
 test("current localized site planning refuses repeated destinations even when both menus agree", async () => {
   const entries = await loadEntries(resolve(repositoryRoot,
-    "fixtures/generated/site-multilingual-0.13.0-next-16.4.5-multilingual-0.1.1"));
+    "fixtures/generated/site-multilingual-0.13.0-next-16.5.2-multilingual-0.1.1"));
   const base = await planFromEntries(entries);
   assert.equal(base.ok, true, JSON.stringify(base));
   const current = withRepeatedLocalizedDestinations(entries);
@@ -277,7 +277,7 @@ test("current localized site planning refuses repeated destinations even when bo
 
 test("site transition refuses complete localized catalogs from the other routing family", async () => {
   const current = await loadEntries(resolve(repositoryRoot,
-    "fixtures/generated/site-multilingual-0.13.0-next-16.4.5-multilingual-0.1.1"));
+    "fixtures/generated/site-multilingual-0.13.0-next-16.5.2-multilingual-0.1.1"));
   const retained = await readArchivedGeneratedFixture("site-multilingual");
   for (const [source, alternate] of [[current, retained], [retained, current]]) {
     const matched = await planFromEntries(source, { git: localizedFixtureGit });
@@ -293,7 +293,7 @@ test("site transition refuses complete localized catalogs from the other routing
 });
 
 test("current planning refuses collisions, managed drift, ejections and invalid controls without mutation", async () => {
-  const base = await loadEntries(resolve(repositoryRoot, "fixtures/generated/site-0.13.0-next-16.4.5"));
+  const base = await loadEntries(resolve(repositoryRoot, "fixtures/generated/site-0.13.0-next-16.5.2"));
   for (const mutate of [
     entries => entries.set("apps/web/app/api/health/route.ts", encoder.encode("collision")),
     entries => entries.set("pnpm-lock.yaml", encoder.encode("changed lock")),
@@ -311,7 +311,7 @@ test("current planning refuses collisions, managed drift, ejections and invalid 
 });
 
 test("current planning contains reader errors and refuses a reader without bytes", async () => {
-  const entries = await loadEntries(resolve(repositoryRoot, "fixtures/generated/site-0.13.0-next-16.4.5"));
+  const entries = await loadEntries(resolve(repositoryRoot, "fixtures/generated/site-0.13.0-next-16.5.2"));
   for (const path of controlPaths) {
     const result = await planFromEntries(entries, { overrides: new Map([[path, "throw"]]) });
     assertFailure(result, "PROJECT_INSPECTION_INVALID");
@@ -339,7 +339,7 @@ test("app transition planning reaches content and visual eligibility after exact
 
 test("successor portfolio transition refuses missing exact visual admission without mutation", async () => {
   for (const recipeVersion of ["0.12.0"]) {
-    const entries = await loadEntries(resolve(repositoryRoot, `fixtures/generated/portfolio-${recipeVersion}-next-16.4.5`));
+    const entries = await loadEntries(resolve(repositoryRoot, `fixtures/generated/portfolio-${recipeVersion}-next-16.5.2`));
     const project = core.parseProjectYaml(text(entries, ".egeria/project.yaml"));
     assert.equal(project.ok, true);
     assert.equal(project.value.recipeVersion, recipeVersion);

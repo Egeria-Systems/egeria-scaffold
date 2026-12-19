@@ -17,6 +17,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import test from "node:test";
 
+import { withCurrentDependencyPolicy } from "../dist/catalog/verified-package-versions.js";
+
 const execFileAsync = promisify(execFile);
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const builtEntry = resolve(packageRoot, "dist/index.js");
@@ -509,7 +511,10 @@ test("doctor and diff report a healthy minimal repository", async () => {
 });
 
 test("doctor and diff agree across the rendered portfolio composition", async () => {
-  const catalogResult = core.createCapabilityCatalogSnapshot(core.verifiedCapabilityPackageVersions, core.createGenerationRenderingContext().catalogSnapshot);
+  const catalogResult = core.createCapabilityCatalogSnapshot(
+    core.verifiedCapabilityPackageVersions,
+    withCurrentDependencyPolicy(core.createGenerationRenderingContext()).catalogSnapshot,
+  );
   assert.equal(catalogResult.ok, true);
   const renderedResult = await core.renderSkeleton({
     profile: "portfolio",

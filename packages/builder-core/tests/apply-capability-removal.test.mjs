@@ -2409,7 +2409,7 @@ async function environmentContactEntries(profile = "portfolio", options = {}) {
       verifier: {
         async prepareLockfile(root) {
           const version = profile === "portfolio" ? "portfolio-0.12.0" : profile === "site" ? "site-0.13.0" : "app-0.3.0";
-          await writeFile(join(root, "pnpm-lock.yaml"), await readFile(resolve(packageRoot, `lockfiles/web-recipe-${version}-next-16.4.5/${options.retainDeployment ? "pnpm-lock.standards-0.1.0-vite-8.2.6.yaml" : "pnpm-lock.standards-0.3.0-vite-8.2.6.yaml"}`)));
+          await writeFile(join(root, "pnpm-lock.yaml"), await readFile(resolve(packageRoot, `lockfiles/web-recipe-${version}-next-16.5.2/${options.retainDeployment ? "pnpm-lock.standards-0.1.0.yaml" : "pnpm-lock.standards-0.3.0.yaml"}`)));
           return { ok: true, value: undefined };
         },
         async verifyInIsolatedCopy() { return { ok: true, value: { checks } }; },
@@ -2723,7 +2723,7 @@ test("removing a neighbor preserves installed consent and re-add chooses the suc
         assert.equal(result.ok, true, JSON.stringify(result));
         assert.equal(repository.files.get("pnpm-lock.yaml"), entries.get("pnpm-lock.yaml"));
         const state = JSON.parse(repository.files.get(".egeria/state.json"));
-        assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version, retainDeployment ? "0.9.0" : "0.13.0");
+        assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version, retainDeployment ? "0.9.1" : "0.13.1");
         assert.equal(repository.files.has("apps/web/src/configuration/public-build.ts"), !retainDeployment);
         const runtime = repository.files.get(consentRuntimePath);
         const expected = capability === "booking-calendly" ? await readConsentView(view) : add ? await readConsentView("corrected") : undefined;

@@ -10,7 +10,7 @@ import { generatedFixtureContracts } from "../../scripts/verify-generated-skelet
 import { createApplicationEnvironmentRenderingContext, renderSkeleton } from "../../packages/builder-core/dist/index.js";
 import { createRecipeLockfileUrl, resolveRenderedRecipeLockfileVersion } from "../../packages/builder-core/dist/generation/recipe-lockfiles.js";
 import { currentLegacyDependencyPolicy, currentViteDependencyPolicy, previousDependencyPolicy, retainedReleasedDependencyPolicy } from "../../packages/builder-core/dist/generation/recipe-lockfile-versions.js";
-import { packageVersionsFor, withStandardsView } from "../../packages/builder-core/dist/catalog/verified-package-versions.js";
+import { packageVersionsFor, withCurrentDependencyPolicy, withStandardsView } from "../../packages/builder-core/dist/catalog/verified-package-versions.js";
 import { readArchivedGeneratedFixture, requestForFixture } from "../helpers/installed-fixture-ancestor.mjs";
 
 const instant = Date.parse("2026-11-18T16:00:00Z");
@@ -163,6 +163,8 @@ test("current and retained generated graphs bind their counts and reject blockin
   const currentLegacySuffix = "-standards-0.1.0-semver-6.3.2-7.8.6";
   const viteReleasedSuffix = "-standards-0.3.0-vite-8.2.6";
   const viteLegacySuffix = "-standards-0.1.0-vite-8.2.6";
+  const nextReleasedSuffix = "-standards-0.3.0-next-16.5.2";
+  const nextLegacySuffix = "-standards-0.1.0-next-16.5.2";
   const ids = new Set();
   for (const [family, dependencies, historicalDev, optionalDependencies, historicalTotal] of [
     ["portfolio", 321, 453, 180, 876], ["site", 321, 453, 180, 876], ["app", 325, 453, 188, 888],
@@ -204,33 +206,42 @@ test("current and retained generated graphs bind their counts and reject blockin
     assert.equal(viteLegacy.ok, true, JSON.stringify(viteLegacy.issues));
     const viteLegacyVersion = resolveRenderedRecipeLockfileVersion(viteLegacy.value);
     assert.equal(viteLegacyVersion, legacyVersion + viteLegacySuffix);
-    const [previousLock, legacyLock, retainedReleasedLock, releasedLock, currentLegacyLock, newReleasedLock, newLegacyLock, newWorkspace] = await Promise.all([
+    const nextLegacy = await renderSkeleton(legacyRequest, withCurrentDependencyPolicy(legacyContext));
+    assert.equal(nextLegacy.ok, true, JSON.stringify(nextLegacy.issues));
+    const nextLegacyVersion = resolveRenderedRecipeLockfileVersion(nextLegacy.value);
+    assert.equal(nextLegacyVersion, legacyVersion.replace("-next-16.4.5", "-next-16.5.2") + "-standards-0.1.0");
+    const [previousLock, legacyLock, retainedReleasedLock, releasedLock, currentLegacyLock, viteReleasedLock, viteLegacyLock, nextReleasedLock, nextLegacyLock, newWorkspace] = await Promise.all([
       readFile(createRecipeLockfileUrl(previousLockfile)),
       readFile(createRecipeLockfileUrl(legacyVersion)),
       readFile(createRecipeLockfileUrl(legacyVersion + releasedSuffix + "-" + retainedReleasedDependencyPolicy)),
       readFile(createRecipeLockfileUrl(legacyVersion + releasedSuffix)),
       readFile(createRecipeLockfileUrl(currentLegacyVersion)),
-      readFile(new URL("pnpm-lock.yaml", committed)),
+      readFile(createRecipeLockfileUrl(legacyVersion + viteReleasedSuffix)),
       readFile(createRecipeLockfileUrl(viteLegacyVersion)),
+      readFile(new URL("pnpm-lock.yaml", committed)),
+      readFile(createRecipeLockfileUrl(nextLegacyVersion)),
       readFile(new URL("pnpm-workspace.yaml", committed)),
     ]);
     const semverWorkspace = currentLegacy.value.files.find(({ path }) => path === "pnpm-workspace.yaml").content;
-    assert.deepEqual(Buffer.from(viteLegacy.value.files.find(({ path }) => path === "pnpm-workspace.yaml").content), newWorkspace);
+    const viteWorkspace = viteLegacy.value.files.find(({ path }) => path === "pnpm-workspace.yaml").content;
+    assert.deepEqual(Buffer.from(nextLegacy.value.files.find(({ path }) => path === "pnpm-workspace.yaml").content), newWorkspace);
     const crossed = await fixture(t);
-    for (const [lock, workspace] of [[currentLegacyLock, retainedWorkspace], [newLegacyLock, semverWorkspace], [releasedLock, newWorkspace]]) {
+    for (const [lock, workspace] of [[currentLegacyLock, retainedWorkspace], [viteLegacyLock, semverWorkspace], [releasedLock, newWorkspace], [viteReleasedLock, newWorkspace], [nextLegacyLock, viteWorkspace], [nextReleasedLock, viteWorkspace]]) {
       await writeFile(join(crossed.directory, "pnpm-lock.yaml"), lock);
       await writeFile(join(crossed.directory, "pnpm-workspace.yaml"), workspace);
       assert.equal((await inspectDependencyAuditInputs(crossed.directory)).graph, null);
     }
-    for (const [suffix, lock, workspace, countDelta, additionalOptionalDevDependencies = 0] of [
+    for (const [suffix, lock, workspace, countDelta, additionalOptionalDevDependencies = 0, nextGraph = false] of [
       ["", archived.get("pnpm-lock.yaml"), archived.get("pnpm-workspace.yaml"), 0],
       [previousSuffix, previousLock, previousWorkspace, 1],
       [currentSuffix, legacyLock, retainedWorkspace, 1],
       [releasedSuffix, retainedReleasedLock, retainedWorkspace, -10],
       [renewedSuffix, releasedLock, semverWorkspace, -10],
       [currentLegacySuffix, currentLegacyLock, semverWorkspace, 1],
-      [viteReleasedSuffix, newReleasedLock, newWorkspace, -10, 5],
-      [viteLegacySuffix, newLegacyLock, newWorkspace, 1, 5],
+      [viteReleasedSuffix, viteReleasedLock, viteWorkspace, -10, 5],
+      [viteLegacySuffix, viteLegacyLock, viteWorkspace, 1, 5],
+      [nextReleasedSuffix, nextReleasedLock, newWorkspace, -10, 5, true],
+      [nextLegacySuffix, nextLegacyLock, newWorkspace, 1, 5, true],
     ]) {
       const id = family + suffix;
       const { directory, input, adapters } = await fixture(t);
@@ -240,10 +251,10 @@ test("current and retained generated graphs bind their counts and reject blockin
       assert.equal(recognized.graph?.id, id, "the exact " + id + " lock and workspace identify a known graph");
       ids.add(id);
       const counts = {
-        dependencies,
-        devDependencies: historicalDev - countDelta + additionalOptionalDevDependencies,
-        optionalDependencies: optionalDependencies + additionalOptionalDevDependencies,
-        totalDependencies: historicalTotal - countDelta + additionalOptionalDevDependencies,
+        dependencies: dependencies + (nextGraph ? 19 : 0),
+        devDependencies: historicalDev - countDelta + additionalOptionalDevDependencies - (nextGraph ? 2 : 0),
+        optionalDependencies: optionalDependencies + (nextGraph ? 43 : additionalOptionalDevDependencies),
+        totalDependencies: historicalTotal - countDelta + (nextGraph ? 60 : additionalOptionalDevDependencies),
       };
       assert.deepEqual(recognized.graph.dependencyCounts, counts);
       for (const [severity, delta] of [[undefined, 0], [undefined, 1], ["moderate", 0], ["high", 0], ["critical", 0]]) {
@@ -261,17 +272,17 @@ test("current and retained generated graphs bind their counts and reject blockin
       }
     }
   }
-  assert.equal(ids.size, 40);
+  assert.equal(ids.size, 50);
 });
 
 test("real generated inputs identify a known graph and bind both audit files", async t => {
-  const committed = new URL("../../fixtures/generated/portfolio-0.12.0-next-16.4.5/", import.meta.url);
+  const committed = new URL("../../fixtures/generated/portfolio-0.12.0-next-16.5.2/", import.meta.url);
   const directory = await mkdtemp(join(tmpdir(), "egeria-audit-inputs-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const names = ["pnpm-lock.yaml", "pnpm-workspace.yaml"];
   for (const name of names) await writeFile(join(directory, name), await readFile(new URL(name, committed)));
   const recognized = await inspectDependencyAuditInputs(directory);
-  assert.equal(recognized.graph?.id, "portfolio-standards-0.3.0-vite-8.2.6");
+  assert.equal(recognized.graph?.id, "portfolio-standards-0.3.0-next-16.5.2");
   for (const name of names) {
     const path = join(directory, name);
     const original = await readFile(path);
