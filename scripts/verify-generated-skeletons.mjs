@@ -2142,12 +2142,261 @@ function observedVisualComparisons(stdout) {
     /^2 passed \((?:\d{1,4}ms|\d{1,2}\.\d[sm])\)$/u.test(lines[start + 3]);
 }
 
+function fixedVerificationCommands({ hasBindingIntegration, hasJobs, includeVisual, admittedAudit, store, revision }) {
+  return [
+    {
+      arguments: [
+        "install",
+        "--frozen-lockfile",
+        "--store-dir",
+        store,
+      ],
+      failureCode: "FROZEN_INSTALL_FAILED",
+    },
+    {
+      arguments: ["peers", "check"],
+      failureCode: "PEER_DEPENDENCY_CHECK_FAILED",
+    },
+    {
+      arguments: admittedAudit ? ["audit", "--audit-level", "info", "--json"] : ["audit", "--audit-level", "moderate"],
+      failureCode: "DEPENDENCY_AUDIT_FAILED",
+    },
+    {
+      arguments: ["audit", "signatures"],
+      failureCode: "REGISTRY_SIGNATURE_CHECK_FAILED",
+    },
+    { arguments: ["run", "lint"], failureCode: "LINT_FAILED" },
+    ...(hasBindingIntegration ? [{
+      arguments: ["run", "typecheck"],
+      failureCode: "CLEAN_TYPECHECK_FAILED",
+    }] : []),
+    {
+      arguments: ["--dir", "apps/web", "run", "cf-typegen"],
+      failureCode: "CLOUDFLARE_TYPE_GENERATION_FAILED",
+    },
+    {
+      arguments: ["run", "typecheck"],
+      failureCode: "TYPECHECK_FAILED",
+    },
+    { arguments: ["run", "test:unit"], failureCode: "UNIT_TESTS_FAILED" },
+    {
+      arguments: ["run", "test:component"],
+      failureCode: "COMPONENT_TESTS_FAILED",
+    },
+    { arguments: ["--dir", "apps/web", "run", "test:deployment-contracts"], failureCode: "DEPLOYMENT_CONTRACTS_FAILED" },
+    { arguments: ["--dir", "apps/web", "run", "check:environment"], failureCode: "APPLICATION_ENVIRONMENT_INVALID" },
+    ...(hasJobs ? [{ arguments: ["--dir", "apps/web", "exec", "node", "scripts/check-job-delivery.mjs", "local"], failureCode: "JOB_CONFIGURATION_FAILED" }] : []),
+    { arguments: ["run", "build"], failureCode: "NEXT_BUILD_FAILED" },
+    {
+      arguments: [
+        "--dir",
+        "apps/web",
+        "exec",
+        "opennextjs-cloudflare",
+        "build",
+        "--skipNextBuild",
+      ],
+      failureCode: "OPENNEXT_BUILD_FAILED",
+    },
+    ...(hasJobs ? [{ arguments: ["--dir", "apps/web", "exec", "wrangler", "deploy", "--dry-run", "--outdir", ".open-next/jobs-bundle", "--metafile", ".open-next/jobs-inputs.json", "--x-provision=false", "--x-auto-create=false"], failureCode: "JOB_BUNDLE_FAILED" }] : []),
+    { arguments: ["--dir", "apps/web", "run", "check:prepared-artifact", "record", "development", revision, "--local"], failureCode: "PREPARED_ARTIFACT_FAILED" },
+    {
+      arguments: ["--dir", "apps/web", "run", "--if-present", "test:integration:cloudflare"],
+      failureCode: "WORKER_INTEGRATION_FAILED",
+    },
+    ...(hasBindingIntegration ? [{
+      arguments: ["--dir", "apps/web", "run", "test:integration:bindings"],
+      failureCode: "BINDING_INTEGRATION_FAILED",
+    }] : []),
+    { arguments: ["--dir", "apps/web", "run", "check:prepared-artifact", "verify", "development", revision, "--local"], failureCode: "PREPARED_ARTIFACT_FAILED" },
+    { arguments: ["--dir", "apps/web", "run", "browser:install"], failureCode: "BROWSER_INSTALL_FAILED" },
+    { arguments: ["--dir", "apps/web", "run", "test:transport"], failureCode: "TRANSPORT_CONTRACTS_FAILED" },
+    { arguments: ["--dir", "apps/web", "run", "test:e2e:dev"], failureCode: "BROWSER_DEVELOPMENT_FAILED" },
+    {
+      arguments: ["--dir", "apps/web", "run", "test:e2e:preview"],
+      failureCode: "BROWSER_PREVIEW_FAILED",
+    },
+    ...(includeVisual
+      ? [
+          {
+            arguments: ["--dir", "apps/web", "run", "test:visual"],
+            failureCode: "VISUAL_REGRESSION_FAILED",
+          },
+        ]
+      : []),
+    { arguments: ["--dir", "apps/web", "run", "check:prepared-artifact", "verify", "development", revision, "--local"], failureCode: "PREPARED_ARTIFACT_FAILED" },
+  ];
+}
+
+const verificationOperations = Object.freeze({
+  PNPM_VERSION_INVALID: "pnpm-version",
+  FROZEN_INSTALL_FAILED: "frozen-install",
+  PEER_DEPENDENCY_CHECK_FAILED: "peer-dependencies",
+  DEPENDENCY_AUDIT_FAILED: "dependency-audit",
+  REGISTRY_SIGNATURE_CHECK_FAILED: "registry-signatures",
+  LINT_FAILED: "lint",
+  CLEAN_TYPECHECK_FAILED: "clean-typecheck",
+  CLOUDFLARE_TYPE_GENERATION_FAILED: "cloudflare-types",
+  TYPECHECK_FAILED: "typecheck",
+  UNIT_TESTS_FAILED: "unit-tests",
+  COMPONENT_TESTS_FAILED: "component-tests",
+  DEPLOYMENT_CONTRACTS_FAILED: "deployment-contracts",
+  APPLICATION_ENVIRONMENT_INVALID: "application-environment",
+  JOB_CONFIGURATION_FAILED: "job-configuration",
+  NEXT_BUILD_FAILED: "next-build",
+  OPENNEXT_BUILD_FAILED: "opennext-build",
+  JOB_BUNDLE_FAILED: "job-bundle",
+  WORKER_INTEGRATION_FAILED: "worker-integration",
+  BINDING_INTEGRATION_FAILED: "binding-integration",
+  BROWSER_INSTALL_FAILED: "browser-install",
+  TRANSPORT_CONTRACTS_FAILED: "transport-contracts",
+  BROWSER_DEVELOPMENT_FAILED: "browser-development",
+  BROWSER_PREVIEW_FAILED: "browser-preview",
+  VISUAL_REGRESSION_FAILED: "visual-regression",
+});
+
+function verificationOperation(failureCode, arguments_) {
+  if (failureCode === "PREPARED_ARTIFACT_FAILED") {
+    return arguments_[4] === "record" ? "prepared-artifact-record" : "prepared-artifact-verify";
+  }
+  return verificationOperations[failureCode];
+}
+
+async function measureElapsed(action, record) {
+  const started = performance.now();
+  let disposition = "failed";
+  try {
+    const value = await action();
+    disposition = "passed";
+    return value;
+  } finally {
+    record(disposition, Math.round(performance.now() - started));
+  }
+}
+
+function observeFixedOperation(timings, fixture, operation, action, successDisposition = "passed") {
+  if (timings === undefined) return action();
+  return measureElapsed(action, (disposition, durationMs) => {
+    timings.push({ fixture, operation, disposition: disposition === "passed" ? successDisposition : disposition, durationMs });
+  });
+}
+
+function hasExactFields(value, fields) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) &&
+    Object.keys(value).length === fields.length && fields.every(field => Object.hasOwn(value, field));
+}
+
+function sameIdentities(actual, expected) {
+  return Array.isArray(actual) && actual.length === expected.length &&
+    expected.every((identity, index) => actual[index] === identity);
+}
+
+function integrationIdentities(applies) {
+  return {
+    executed: generatedFixtureContracts.filter(applies).map(({ identifier }) => identifier),
+    skipped: generatedFixtureContracts.filter(contract => !applies(contract)).map(({ identifier }) => identifier),
+  };
+}
+
+function matchesIntegration(actual, expected) {
+  return hasExactFields(actual, ["executed", "skipped"]) &&
+    sameIdentities(actual.executed, expected.executed) && sameIdentities(actual.skipped, expected.skipped);
+}
+
+function expectedFixedOperations(includeVisual) {
+  const expected = [];
+  const add = (fixture, operation, disposition = "passed") => expected.push({ fixture, operation, disposition });
+  add("batch", "source-inspection");
+  add("batch", "owner-creation");
+  for (const contract of generatedFixtureContracts) {
+    const fixture = contract.identifier;
+    const hasWorker = contract.expectedCapabilities.includes("app-foundation");
+    const hasBindingIntegration = contract.expectedApplicationPersistenceVersion === "0.2.0";
+    for (const operation of ["fixture-copy", "support-creation", "browser-proof-prepare", "pnpm-version"]) {
+      add(fixture, operation);
+    }
+    // Derive the trace from the owned command descriptions; no paths or revision values enter it.
+    const commands = fixedVerificationCommands({
+      hasBindingIntegration, hasJobs: contract.expectedBackgroundJobVersion !== undefined,
+      includeVisual: includeVisual && contract.visualRegression, admittedAudit: true,
+      store: "", revision: "",
+    });
+    for (const command of commands) {
+      const operation = verificationOperation(command.failureCode, command.arguments);
+      add(fixture, operation, operation === "worker-integration" && !hasWorker ? "inapplicable" : "passed");
+      if (operation === "worker-integration") {
+        if (hasWorker) add(fixture, "app-build-inspection");
+        if (!hasBindingIntegration) add(fixture, "binding-integration", "inapplicable");
+      }
+    }
+  }
+  add("batch", "source-recheck");
+  add("batch", "cleanup");
+  return expected;
+}
+
+// Validate the complete, bounded fixed-root observation. This is a projection of
+// a child receipt, not proof of case outcomes or independently admitted provenance.
+export function projectFixedVerificationEvidence(evidence, includeVisual = false) {
+  const fields = ["fixtures", "workerIntegration", "bindingIntegration", "auditDispositions", "appBuildEvidence", "timings"];
+  if (includeVisual) fields.push("visualComparisons");
+  if (!hasExactFields(evidence, fields)) return undefined;
+  const fixtures = generatedFixtureContracts.map(({ identifier }) => identifier);
+  const workerIntegration = integrationIdentities(contract => contract.expectedCapabilities.includes("app-foundation"));
+  const bindingIntegration = integrationIdentities(contract => contract.expectedApplicationPersistenceVersion === "0.2.0");
+  if (!sameIdentities(evidence.fixtures, fixtures) || !matchesIntegration(evidence.workerIntegration, workerIntegration) ||
+    !matchesIntegration(evidence.bindingIntegration, bindingIntegration)) return undefined;
+
+  const { auditDispositions, appBuildEvidence, visualComparisons, timings } = evidence;
+  if (!Array.isArray(auditDispositions) || auditDispositions.length !== fixtures.length ||
+    !fixtures.every((fixture, index) => {
+      const audit = auditDispositions[index];
+      return hasExactFields(audit, ["fixture", "status", "rawExitCode", "thresholdExitCode", "artifactDirectory"]) &&
+        audit.fixture === fixture && isPassingDependencyAudit(audit) &&
+        typeof audit.artifactDirectory === "string" && /^audit-[a-z0-9]{6}$/iu.test(audit.artifactDirectory);
+    }) || new Set(auditDispositions.map(audit => audit.artifactDirectory.toLowerCase())).size !== fixtures.length) return undefined;
+  if (!Array.isArray(appBuildEvidence) || appBuildEvidence.length !== workerIntegration.executed.length ||
+    !workerIntegration.executed.every((fixture, index) => {
+      const build = appBuildEvidence[index];
+      return hasExactFields(build, ["fixture", "workerSha256"]) && build.fixture === fixture &&
+        typeof build.workerSha256 === "string" && /^[a-f0-9]{64}$/u.test(build.workerSha256);
+    })) return undefined;
+  if (includeVisual) {
+    const expectedVisuals = generatedFixtureContracts.filter(contract => contract.visualRegression).map(({ identifier }) => identifier);
+    if (!Array.isArray(visualComparisons) || visualComparisons.length !== expectedVisuals.length ||
+      !expectedVisuals.every(fixture => visualComparisons.filter(entry =>
+        hasExactFields(entry, ["fixture", "passedCases"]) && entry.fixture === fixture && entry.passedCases === 2).length === 1)) return undefined;
+  }
+
+  const expected = expectedFixedOperations(includeVisual);
+  if (!Array.isArray(timings) || timings.length !== expected.length) return undefined;
+  let total = 0;
+  for (const [index, operation] of expected.entries()) {
+    const timing = timings[index];
+    if (!hasExactFields(timing, ["fixture", "operation", "disposition", "durationMs"]) ||
+      timing.fixture !== operation.fixture || timing.operation !== operation.operation || timing.disposition !== operation.disposition ||
+      !Number.isSafeInteger(timing.durationMs) || timing.durationMs < 0 ||
+      (timing.operation === "binding-integration" && timing.disposition === "inapplicable" && timing.durationMs !== 0)) return undefined;
+    total += timing.durationMs;
+    if (!Number.isSafeInteger(total)) return undefined;
+  }
+  return {
+    fixtures, workerIntegration, bindingIntegration,
+    auditDispositions: auditDispositions.map(({ fixture, status, rawExitCode, thresholdExitCode, artifactDirectory }) =>
+      ({ fixture, status, rawExitCode, thresholdExitCode, artifactDirectory })),
+    appBuildEvidence: appBuildEvidence.map(({ fixture, workerSha256 }) => ({ fixture, workerSha256 })),
+    ...(includeVisual ? { visualComparisons: visualComparisons.map(({ fixture, passedCases }) => ({ fixture, passedCases })) } : {}),
+    timings: expected.map((operation, index) => ({ ...operation, durationMs: timings[index].durationMs })),
+  };
+}
+
 async function verifySourcesWithAdapters(
   adapters,
   sourcesBefore,
   options = defaultVerificationOptions,
   admittedAudit,
   fixtureIdentifiers,
+  timings,
 ) {
   const selectedSources = fixtureIdentifiers === undefined
     ? sourcesBefore
@@ -2160,17 +2409,19 @@ async function verifySourcesWithAdapters(
   const auditDispositions = [];
   const visualComparisons = [];
   try {
-    owner = await requireVerificationOwner(() => adapters.createOwner());
+    owner = await observeFixedOperation(timings, "batch", "owner-creation", () => requireVerificationOwner(() => adapters.createOwner()));
     for (const source of selectedSources) {
-      const { root: validationRoot } = await copyCheckedFixture(source, owner, `${source.contract.identifier}-project`);
-      const supportRoot = join(
-        dirname(validationRoot),
-        `${source.contract.identifier}-support`,
-      );
-      await mkdir(supportRoot, { mode: 0o700 });
-      const support = await createSupportPaths(supportRoot);
+      const fixture = source.contract.identifier;
+      const { root: validationRoot } = await observeFixedOperation(timings, fixture, "fixture-copy",
+        () => copyCheckedFixture(source, owner, `${fixture}-project`));
+      const supportRoot = join(dirname(validationRoot), `${fixture}-support`);
+      const support = await observeFixedOperation(timings, fixture, "support-creation", async () => {
+        await mkdir(supportRoot, { mode: 0o700 });
+        return createSupportPaths(supportRoot);
+      });
       try {
-        await prepareVerifierOnlyBrowserProof(validationRoot, source.contract);
+        await observeFixedOperation(timings, fixture, "browser-proof-prepare",
+          () => prepareVerifierOnlyBrowserProof(validationRoot, source.contract));
       } catch {
         fail("VERIFICATION_SETUP_FAILED");
       }
@@ -2199,127 +2450,53 @@ async function verifySourcesWithAdapters(
         timeout,
       });
 
-      const version = await runExpectedCommand(
-        adapters.runCommand,
-        commandInput(["--version"], versionTimeoutMilliseconds),
-        "PNPM_VERSION_INVALID",
-      );
-      if (
-        typeof version !== "string" ||
-        version.trim() !== requiredPnpmVersion
-      ) {
-        fail("PNPM_VERSION_INVALID");
-      }
+      await observeFixedOperation(timings, fixture, "pnpm-version", async () => {
+        const version = await runExpectedCommand(
+          adapters.runCommand,
+          commandInput(["--version"], versionTimeoutMilliseconds),
+          "PNPM_VERSION_INVALID",
+        );
+        if (typeof version !== "string" || version.trim() !== requiredPnpmVersion) {
+          fail("PNPM_VERSION_INVALID");
+        }
+      });
 
-      const commands = [
-        {
-          arguments: [
-            "install",
-            "--frozen-lockfile",
-            "--store-dir",
-            support.store,
-          ],
-          failureCode: "FROZEN_INSTALL_FAILED",
-        },
-        {
-          arguments: ["peers", "check"],
-          failureCode: "PEER_DEPENDENCY_CHECK_FAILED",
-        },
-        {
-          arguments: admittedAudit ? ["audit", "--audit-level", "info", "--json"] : ["audit", "--audit-level", "moderate"],
-          failureCode: "DEPENDENCY_AUDIT_FAILED",
-        },
-        {
-          arguments: ["audit", "signatures"],
-          failureCode: "REGISTRY_SIGNATURE_CHECK_FAILED",
-        },
-        { arguments: ["run", "lint"], failureCode: "LINT_FAILED" },
-        ...(hasBindingIntegration ? [{
-          arguments: ["run", "typecheck"],
-          failureCode: "CLEAN_TYPECHECK_FAILED",
-        }] : []),
-        {
-          arguments: ["--dir", "apps/web", "run", "cf-typegen"],
-          failureCode: "CLOUDFLARE_TYPE_GENERATION_FAILED",
-        },
-        {
-          arguments: ["run", "typecheck"],
-          failureCode: "TYPECHECK_FAILED",
-        },
-        { arguments: ["run", "test:unit"], failureCode: "UNIT_TESTS_FAILED" },
-        {
-          arguments: ["run", "test:component"],
-          failureCode: "COMPONENT_TESTS_FAILED",
-        },
-        { arguments: ["--dir", "apps/web", "run", "test:deployment-contracts"], failureCode: "DEPLOYMENT_CONTRACTS_FAILED" },
-        { arguments: ["--dir", "apps/web", "run", "check:environment"], failureCode: "APPLICATION_ENVIRONMENT_INVALID" },
-        ...(hasJobs ? [{ arguments: ["--dir", "apps/web", "exec", "node", "scripts/check-job-delivery.mjs", "local"], failureCode: "JOB_CONFIGURATION_FAILED" }] : []),
-        { arguments: ["run", "build"], failureCode: "NEXT_BUILD_FAILED" },
-        {
-          arguments: [
-            "--dir",
-            "apps/web",
-            "exec",
-            "opennextjs-cloudflare",
-            "build",
-            "--skipNextBuild",
-          ],
-          failureCode: "OPENNEXT_BUILD_FAILED",
-        },
-        ...(hasJobs ? [{ arguments: ["--dir", "apps/web", "exec", "wrangler", "deploy", "--dry-run", "--outdir", ".open-next/jobs-bundle", "--metafile", ".open-next/jobs-inputs.json", "--x-provision=false", "--x-auto-create=false"], failureCode: "JOB_BUNDLE_FAILED" }] : []),
-        { arguments: ["--dir", "apps/web", "run", "check:prepared-artifact", "record", "development", environment.BUILD_SOURCE_REVISION, "--local"], failureCode: "PREPARED_ARTIFACT_FAILED" },
-        {
-          arguments: ["--dir", "apps/web", "run", "--if-present", "test:integration:cloudflare"],
-          failureCode: "WORKER_INTEGRATION_FAILED",
-        },
-        ...(hasBindingIntegration ? [{
-          arguments: ["--dir", "apps/web", "run", "test:integration:bindings"],
-          failureCode: "BINDING_INTEGRATION_FAILED",
-        }] : []),
-        { arguments: ["--dir", "apps/web", "run", "check:prepared-artifact", "verify", "development", environment.BUILD_SOURCE_REVISION, "--local"], failureCode: "PREPARED_ARTIFACT_FAILED" },
-        { arguments: ["--dir", "apps/web", "run", "browser:install"], failureCode: "BROWSER_INSTALL_FAILED" },
-        { arguments: ["--dir", "apps/web", "run", "test:transport"], failureCode: "TRANSPORT_CONTRACTS_FAILED" },
-        { arguments: ["--dir", "apps/web", "run", "test:e2e:dev"], failureCode: "BROWSER_DEVELOPMENT_FAILED" },
-        {
-          arguments: ["--dir", "apps/web", "run", "test:e2e:preview"],
-          failureCode: "BROWSER_PREVIEW_FAILED",
-        },
-        ...(options.includeVisual && source.contract.visualRegression
-          ? [
-              {
-                arguments: ["--dir", "apps/web", "run", "test:visual"],
-                failureCode: "VISUAL_REGRESSION_FAILED",
-              },
-            ]
-          : []),
-        { arguments: ["--dir", "apps/web", "run", "check:prepared-artifact", "verify", "development", environment.BUILD_SOURCE_REVISION, "--local"], failureCode: "PREPARED_ARTIFACT_FAILED" },
-      ];
+      const commands = fixedVerificationCommands({
+        hasBindingIntegration, hasJobs, includeVisual: options.includeVisual && source.contract.visualRegression,
+        admittedAudit, store: support.store, revision: environment.BUILD_SOURCE_REVISION,
+      });
 
       for (const command of commands) {
         try {
-          if (command.failureCode === "DEPENDENCY_AUDIT_FAILED" && admittedAudit) {
-            const audit = await runExpectedCommand(admittedAudit,
-              commandInput(command.arguments), command.failureCode);
-            if (!isPassingDependencyAudit(audit)) fail(command.failureCode);
-            auditDispositions.push({ fixture: source.contract.identifier, ...audit });
-          } else {
-            const output = await runExpectedCommand(adapters.runCommand, commandInput(command.arguments), command.failureCode);
-            if (command.failureCode === "VISUAL_REGRESSION_FAILED" && observedVisualComparisons(output)) {
-              visualComparisons.push({ fixture: source.contract.identifier, passedCases: 2 });
+          const operation = verificationOperation(command.failureCode, command.arguments);
+          const disposition = operation === "worker-integration" && !hasWorkerIntegration ? "inapplicable" : "passed";
+          await observeFixedOperation(timings, fixture, operation, async () => {
+            if (command.failureCode === "DEPENDENCY_AUDIT_FAILED" && admittedAudit) {
+              const audit = await runExpectedCommand(admittedAudit,
+                commandInput(command.arguments), command.failureCode);
+              if (!isPassingDependencyAudit(audit)) fail(command.failureCode);
+              auditDispositions.push({ fixture, ...audit });
+            } else {
+              const output = await runExpectedCommand(adapters.runCommand, commandInput(command.arguments), command.failureCode);
+              if (command.failureCode === "VISUAL_REGRESSION_FAILED" && observedVisualComparisons(output)) {
+                visualComparisons.push({ fixture, passedCases: 2 });
+              }
             }
-          }
+          }, disposition);
           if (command.failureCode === "BINDING_INTEGRATION_FAILED") bindingIntegration.executed.push(source.contract.identifier);
           if (command.failureCode === "WORKER_INTEGRATION_FAILED") {
             workerIntegration[hasWorkerIntegration ? "executed" : "skipped"].push(source.contract.identifier);
             if (hasWorkerIntegration) {
               try {
-                appBuildEvidence.push({
-                  fixture: source.contract.identifier,
-                  ...await inspectAppEffectBuild(validationRoot, await readFixtureSources(source.root, source.snapshot)),
-                });
+                const build = await observeFixedOperation(timings, fixture, "app-build-inspection", async () =>
+                  inspectAppEffectBuild(validationRoot, await readFixtureSources(source.root, source.snapshot)));
+                appBuildEvidence.push({ fixture, ...build });
               } catch {
                 fail("EFFECT_BUILD_BOUNDARY_FAILED");
               }
+            }
+            if (!hasBindingIntegration && timings !== undefined) {
+              timings.push({ fixture, operation: "binding-integration", disposition: "inapplicable", durationMs: 0 });
             }
           }
         } catch (error) {
@@ -2352,12 +2529,12 @@ async function verifySourcesWithAdapters(
         : new GeneratedFixtureVerificationError("VERIFICATION_FAILED");
   } finally {
     try {
-      await requireUnchangedSources(sourcesBefore);
+      await observeFixedOperation(timings, "batch", "source-recheck", () => requireUnchangedSources(sourcesBefore));
     } catch (error) {
       pendingError = error;
     }
 
-    if (owner !== undefined && !(await cleanupOwnedDirectory(owner))) {
+    if (owner !== undefined && !(await observeFixedOperation(timings, "batch", "cleanup", () => cleanupOwnedDirectory(owner)))) {
       pendingError = new GeneratedFixtureVerificationError(
         "VERIFICATION_CLEANUP_FAILED",
       );
@@ -2375,7 +2552,7 @@ async function verifySourcesWithAdapters(
   return {
     ok: true,
     fixtures: selectedSources.map(({ contract }) => contract.identifier),
-    ...(admittedAudit ? { auditDispositions, status: "completed" } : {}),
+    ...(admittedAudit ? { auditDispositions, status: "completed", timings } : {}),
     workerIntegration,
     bindingIntegration,
     appBuildEvidence,
@@ -2549,8 +2726,10 @@ export async function verifyGeneratedSkeletonsForTesting(
   const fixtureIdentifiers = hasFromFixture
     ? generatedFixtureContracts.slice(fixedFixtureIndex(fromFixture, "VERIFICATION_OPTION_INVALID")).map(({ identifier }) => identifier)
     : generatedFixtureShardIdentifiers(shard);
-  const sources = await fixedFixtureSources(fixtureRepositoryRoot, generatedFixtureContracts);
-  return verifySourcesWithAdapters(adapters, sources, commandOptions, adapters.runAudit, fixtureIdentifiers);
+  const timings = [];
+  const sources = await observeFixedOperation(timings, "batch", "source-inspection",
+    () => fixedFixtureSources(fixtureRepositoryRoot, generatedFixtureContracts));
+  return verifySourcesWithAdapters(adapters, sources, commandOptions, adapters.runAudit, fixtureIdentifiers, timings);
 }
 
 export function verifyGeneratedProject(
@@ -2630,31 +2809,49 @@ export async function verifyApplicationEnvironmentProjectForTesting(root, adapte
   const foundation = selected.includes("app-foundation");
   const manifest = await readFile(join(fixedRoot, "apps/web/package.json"));
   const lockfile = await readFile(join(fixedRoot, "pnpm-lock.yaml"));
-  const owner = await adapters.createOwner();
-  if (!(await pathIdentityMatches(owner))) fail("VERIFICATION_SETUP_FAILED");
+  const timings = [];
+  const observeTarget = (target, operation, action) => measureElapsed(action, (disposition, durationMs) => {
+    timings.push({ target, operation, disposition, durationMs });
+  });
+  const owner = await observeTarget("batch", "owner-creation", async () => {
+    const identity = await adapters.createOwner();
+    if (!(await pathIdentityMatches(identity))) fail("VERIFICATION_SETUP_FAILED");
+    return identity;
+  });
   const targets = [];
   let activeTarget = null;
+  let attemptedCommands = [];
   let pendingError;
   try {
     for (const target of ["development", "staging", "production"]) {
       activeTarget = target;
+      attemptedCommands = [];
       const validationRoot = join(owner.path, target + "-project");
       const supportRoot = join(owner.path, target + "-support");
-      await cp(fixedRoot, validationRoot, { recursive: true, force: false, errorOnExist: true, dereference: false });
-      await mkdir(supportRoot, { mode: 0o700 });
-      const supportIdentity = await readPathIdentity(supportRoot);
-      const support = await createSupportPaths(supportRoot);
+      await observeTarget(target, "fixture-copy", () =>
+        cp(fixedRoot, validationRoot, { recursive: true, force: false, errorOnExist: true, dereference: false }));
+      const { supportIdentity, support } = await observeTarget(target, "support-creation", async () => {
+        await mkdir(supportRoot, { mode: 0o700 });
+        const supportIdentity = await readPathIdentity(supportRoot);
+        return { supportIdentity, support: await createSupportPaths(supportRoot) };
+      });
       const revision = "a".repeat(40); // Explicit synthetic source identity, never a reviewed commit assertion.
       const siteOrigin = `https://${target}.application-test.invalid`;
       const environment = { ...createChildEnvironment(support), ...toolEnvironment,
         ...syntheticApplicationEnvironment(selected, project.value.capabilitySettings, target, siteOrigin) };
       const commands = [];
-      const run = async (arguments_, failureCode, commandEnvironment = environment) => {
-        const result = await runExpectedCommand(adapters.runCommand, { executable: "pnpm", arguments: arguments_, cwd: validationRoot, environment: commandEnvironment, timeout: commandTimeoutMilliseconds }, failureCode);
-        commands.push({ arguments: arguments_, status: "passed" });
-        return result;
-      };
-      if ((await run(["--version"], "PNPM_VERSION_INVALID")).trim() !== requiredPnpmVersion) fail("PNPM_VERSION_INVALID");
+      const run = (arguments_, failureCode, commandEnvironment = environment) => measureElapsed(
+        async () => {
+          const output = await runExpectedCommand(adapters.runCommand, { executable: "pnpm", arguments: arguments_, cwd: validationRoot, environment: commandEnvironment, timeout: commandTimeoutMilliseconds }, failureCode);
+          if (failureCode === "PNPM_VERSION_INVALID" && output.trim() !== requiredPnpmVersion) fail(failureCode);
+          return output;
+        },
+        (disposition, durationMs) => {
+          attemptedCommands.push({ operation: verificationOperation(failureCode, arguments_), disposition, durationMs });
+          if (disposition === "passed") commands.push({ arguments: arguments_, status: "passed", durationMs });
+        },
+      );
+      await run(["--version"], "PNPM_VERSION_INVALID");
       await run(["install", "--frozen-lockfile", "--store-dir", support.store], "FROZEN_INSTALL_FAILED");
       await run(["--dir", "apps/web", "run", "browser:install"], "BROWSER_INSTALL_FAILED");
       if (target === "development") {
@@ -2696,13 +2893,19 @@ export async function verifyApplicationEnvironmentProjectForTesting(root, adapte
       targets.push({ target, sourceIdentity: { revision, synthetic: true }, publicOrigin: siteOrigin,
         manifestSha256: fingerprint(manifest), lockfileSha256: fingerprint(lockfile), receiptSha256: fingerprint(receiptBefore),
         environmentKeys: Object.keys(environment).sort(), commands });
+      attemptedCommands = [];
     }
   } catch (error) { pendingError = error; }
   finally {
-    try { if (JSON.stringify(await snapshotTree(fixedRoot)) !== JSON.stringify(sourceBefore)) pendingError = new GeneratedFixtureVerificationError("FIXTURE_SOURCE_CHANGED"); }
-    catch { pendingError = new GeneratedFixtureVerificationError("FIXTURE_SOURCE_CHANGED"); }
+    try {
+      await observeTarget("batch", "source-recheck", async () => {
+        if (JSON.stringify(await snapshotTree(fixedRoot)) !== JSON.stringify(sourceBefore)) fail("FIXTURE_SOURCE_CHANGED");
+      });
+    } catch {
+      pendingError = new GeneratedFixtureVerificationError("FIXTURE_SOURCE_CHANGED");
+    }
     if (pendingError === undefined) {
-      if (!(await cleanupOwnedDirectory(owner))) pendingError = new GeneratedFixtureVerificationError("VERIFICATION_CLEANUP_FAILED");
+      if (!(await observeTarget("batch", "cleanup", () => cleanupOwnedDirectory(owner)))) pendingError = new GeneratedFixtureVerificationError("VERIFICATION_CLEANUP_FAILED");
     } else {
       const failureCode = pendingError instanceof GeneratedFixtureVerificationError ? pendingError.code : "VERIFICATION_FAILED";
       const verificationFailure = {
@@ -2727,7 +2930,7 @@ export async function verifyApplicationEnvironmentProjectForTesting(root, adapte
         try {
           // The owner identity and completed commands stay in private local evidence.
           await writeFile(join(owner.path, "verification-failure.json"), JSON.stringify({
-            failureCode, verificationFailure, completedTargets: targets,
+            failureCode, verificationFailure, completedTargets: targets, attemptedCommands, timings,
             owner: { path: owner.path, device: String(owner.device), inode: String(owner.inode) },
           }, null, 2), { flag: "wx", mode: 0o600 });
           pendingError.retainedEvidencePath = owner.path;
@@ -2741,7 +2944,7 @@ export async function verifyApplicationEnvironmentProjectForTesting(root, adapte
     }
   }
   if (pendingError !== undefined) throw pendingError;
-  return { ok: true, targets, providerPolicy: "synthetic inputs and controlled browser requests only", liveAcceptance: false };
+  return { ok: true, targets, timings, providerPolicy: "synthetic inputs and controlled browser requests only", liveAcceptance: false };
 }
 
 async function runMain() {

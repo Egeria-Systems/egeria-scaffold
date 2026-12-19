@@ -4086,11 +4086,32 @@ async function replaceFakeLockfileWithFixture(root, profile) {
   );
 }
 
+const compiledWaitOperations = new Map([
+  ["create", "create"],
+  ["apply-add", "addition"],
+  ["apply-remove", "removal"],
+  ["apply-profile-transition", "transition"],
+]);
+
+async function observeCompiledWait(arguments_, environment, execute) {
+  const operation = compiledWaitOperations.get(arguments_[0]);
+  if (process.env.EGERIA_KERNEL_WAIT_TIMINGS !== "1" || operation === undefined) return execute();
+  const launcher = Object.keys(environment).some(key => key.toUpperCase() === "PATH") ? "controlled" : "ordinary";
+  const started = performance.now();
+  let succeeded = false;
+  try {
+    const result = await execute();
+    succeeded = result.exitCode === 0;
+    return result;
+  } finally {
+    console.log("EGERIA_KERNEL_WAIT " + operation + " " + launcher + " " +
+      (succeeded ? "success" : "refused-or-failed") + " " + Math.round(performance.now() - started));
+  }
+}
+
 function executeBuilt(arguments_, environment = {}) {
-  return executeNode(
-    [resolve(packageRoot, "dist/index.js"), ...arguments_],
-    environment,
-  );
+  return observeCompiledWait(arguments_, environment, () =>
+    executeNode([resolve(packageRoot, "dist/index.js"), ...arguments_], environment));
 }
 
 async function applyCompiledCapabilityAddition(root, identifier, environment = {}) {
@@ -6260,12 +6281,13 @@ test("environment booking CLI admits mode-only lifecycle and forwards exact sele
 
 
 async function executeEnvironmentBuilt(arguments_) {
-  return executeNode(["--input-type=module", "-e", `
+  const environment = { CI: "true", NEXT_TELEMETRY_DISABLED: "1", WRANGLER_SEND_METRICS: "false" };
+  return observeCompiledWait(arguments_, environment, () => executeNode(["--input-type=module", "-e", `
     import { createCliRunner } from ${JSON.stringify(pathToFileURL(resolve(packageRoot, "dist/run-cli.js")).href)};
     import { createPnpmGeneratedProjectVerifier } from ${JSON.stringify(pathToFileURL(resolve(repositoryRoot, "packages/builder-core/dist/index.js")).href)};
     const run = createCliRunner({ createVerifier: () => createPnpmGeneratedProjectVerifier({ pnpmExecutable: "pnpm" }) });
     process.exitCode = await run(${JSON.stringify(arguments_)}, { write: value => process.stdout.write(value), writeError: value => process.stderr.write(value) });
-  `], { CI: "true", NEXT_TELEMETRY_DISABLED: "1", WRANGLER_SEND_METRICS: "false" });
+  `], environment));
 }
 
 for (const [profile, multilingual] of [["portfolio", false], ["site", true], ["app", false]]) {

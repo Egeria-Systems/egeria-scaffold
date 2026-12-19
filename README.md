@@ -109,6 +109,10 @@ Run the complete approved builder-kernel gate, including deterministic fixture r
 pnpm run verify:builder-kernel
 ```
 
+The full kernel requires `EGERIA_CLI_TEST_SCOPE` and
+`EGERIA_GENERATED_FIXTURE_SHARD` to be unset, including empty values. It
+refuses inherited selectors before creating its report or running checks.
+
 The kernel runs checks serially and continues with independent work after a failure.
 It prints a private report directory at startup, then records each group's outcome,
 elapsed time, repair diagnostic and log location. Where available, the diagnostic
@@ -117,6 +121,10 @@ logs retain recognized failure categories, test counts and verifier receipt
 references. They filter out raw messages and assertion values. Every required
 group must pass for the command to exit successfully. On interruption, the report
 preserves completed rows and identifies the interrupted and unstarted groups.
+Complete fixed-root observations include elapsed time per fixture operation.
+The compiled CLI and fixture waits distinguish ordinary work, controlled launchers
+and the separate provider creation pair. For the private advisory comparison and
+its required evidence, see the [verification protocol](docs/governance/review-and-contribution.md#private-advisory-comparison).
 
 Run the narrower package, lint, build, type, and Changeset gates with:
 
