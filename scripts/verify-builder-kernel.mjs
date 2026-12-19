@@ -251,7 +251,8 @@ function securityConcern(kind, expected, records, grants, auditProjection, termi
   if (!expected || !expected.every(entry => digest(entry.graphSha256) && digest(entry[policy]))) {
     return concern("unproven", kind + "-policy-unproven");
   }
-  let missingFreshness = !grants || !observationTime(evaluatedAt);
+  const validEvaluationTime = observationTime(evaluatedAt);
+  let missingFreshness = !grants || !validEvaluationTime;
   let expired = false;
   for (const [index, entry] of records.entries()) {
     if (entry.observedAt < terminal.startedAt || entry.observedAt > terminal.completedAt) {
@@ -268,9 +269,10 @@ function securityConcern(kind, expected, records, grants, auditProjection, termi
     if (!outcomePassed) return concern("miss", kind + "-outcome-mismatch");
     const grant = grants?.[index];
     if (!grant || grant.graphSha256 !== entry.graphSha256 || grant.policySha256 !== entry.policySha256 ||
-      grant.receiptSha256 !== entry.receiptSha256 || grant.validThrough < entry.observedAt || evaluatedAt < entry.observedAt) {
+      grant.receiptSha256 !== entry.receiptSha256 || grant.validThrough < entry.observedAt ||
+      (validEvaluationTime && evaluatedAt < entry.observedAt)) {
       missingFreshness = true;
-    } else if (evaluatedAt > grant.validThrough) expired = true;
+    } else if (validEvaluationTime && evaluatedAt > grant.validThrough) expired = true;
   }
   if (expired) return concern("miss", kind + "-freshness-expired");
   return missingFreshness ? concern("unproven", kind + "-freshness-unproven") : undefined;
@@ -390,11 +392,9 @@ const skeletonFailureCodes = new Set([
 
 // Persist only bounded, recognized observations. Test names, messages, paths and
 // URLs are arbitrary child data and may contain credentials or private inputs.
-function skeletonEvidence(text, withVisuals) {
+function skeletonEvidence(result, withVisuals, canonicalReceipt) {
   // The verifier emits one structured receipt. Keep fixed-root identities and
   // audit references without retaining arbitrary result fields or child paths.
-  let result;
-  try { result = JSON.parse(text); } catch { return undefined; }
   if (result?.ok !== true || !Array.isArray(result.fixtures)) return undefined;
 
   const fixtures = list => Array.isArray(list) ? list.filter(name => fixtureNames.has(name)) : [];
@@ -412,7 +412,7 @@ function skeletonEvidence(text, withVisuals) {
   // Validate the raw populations before filtering unknown or repeated identities.
   // The existing content-safe subset remains available when timing evidence is unproven.
   let complete;
-  if (result.status === "completed" && result.fixtures.length === fixtureNames.size &&
+  if (canonicalReceipt && result.status === "completed" && result.fixtures.length === fixtureNames.size &&
     audits.length === fixtureNames.size && builds.length <= fixtureNames.size) {
     const projected = projectFixedVerificationEvidence({
       fixtures: result.fixtures,
@@ -489,14 +489,26 @@ export function outputObservation(line, skeletonOutput, skeletonError, visualOut
   if (count) return { text: count[0] };
   const testNumber = /^not ok (\d{1,9})(?:\s|$)/u.exec(message);
   if (testNumber) return { text: "not ok " + testNumber[1], priority: 1 };
-  if (skeletonOutput && text.startsWith('{"ok":true,')) {
-    const evidence = skeletonEvidence(text, visualOutput);
-    return {
-      ...(evidence ? { text: JSON.stringify(evidence.complete ?? evidence.legacy) } : {}),
-      ...(evidence ? { legacyText: JSON.stringify(evidence.legacy) } : {}),
-      completeFixedEvidence: evidence?.complete !== undefined,
-      deferUntilSuccess: true,
-    };
+  if (skeletonOutput && text.startsWith("{")) {
+    const canonicalPrefix = text.startsWith('{"ok":true,');
+    let result;
+    let canonicalReceipt = false;
+    try {
+      result = JSON.parse(text);
+      // Exact producer serialization also excludes repeated raw keys.
+      canonicalReceipt = canonicalPrefix && JSON.stringify(result) === text;
+    } catch {}
+    // Every recognized success object competes with an earlier observation.
+    // Preserve the historical prefix boundary for legacy receipt fields.
+    if (canonicalPrefix || result?.ok === true) {
+      const evidence = canonicalPrefix ? skeletonEvidence(result, visualOutput, canonicalReceipt) : undefined;
+      return {
+        ...(evidence ? { text: JSON.stringify(evidence.complete ?? evidence.legacy) } : {}),
+        ...(evidence ? { legacyText: JSON.stringify(evidence.legacy) } : {}),
+        completeFixedEvidence: evidence?.complete !== undefined,
+        deferUntilSuccess: true,
+      };
+    }
   }
   const compiler = /^(?:(.{1,600})\((\d{1,7}),(\d{1,5})\): )?error (TS\d{4,5}):/u.exec(message);
   if (compiler) {

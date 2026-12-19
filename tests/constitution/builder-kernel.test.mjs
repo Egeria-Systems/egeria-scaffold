@@ -479,9 +479,11 @@ function completeFixedReceipt(includeVisual = false) {
 }
 
 test("the public kernel command finishes independent groups after failures", { timeout: 60000 }, async context => {
+  const competingReceipt = { status: "completed", ...completeFixedReceipt() };
+  competingReceipt.timings[0].durationMs += 1;
   const invocation = await fixtureInvocation(context, {
     failures: ["run test:constitution", coreBuild, "run test:generated-jobs"],
-    fixedReceipts: [completeFixedReceipt(), completeFixedReceipt()],
+    fixedReceipts: [completeFixedReceipt(), competingReceipt],
   });
   const result = await invocation.finish();
   assert.equal(result.trace[0], "run test:constitution",
@@ -524,7 +526,7 @@ test("the public kernel command finishes independent groups after failures", { t
   assert.equal(rows["test:builder-core"].status, "passed");
   assert.equal(rows["verify:generated-skeletons"].status, "passed");
   const fixedLog = await readFile(rows["verify:generated-skeletons"].steps[0].log, "utf8");
-  assert.equal(fixedLog.split("\n").filter(line => line.startsWith('stdout {"fixtures":')).length, 2);
+  assert.equal(fixedLog.split("\n").filter(line => line.startsWith('stdout {"fixtures":')).length, 1);
   assert.doesNotMatch(fixedLog, /"timings"|fixtureSecretValueNeverRetain/u);
   assert.equal(rows["changeset:status"].status, "passed");
 });
@@ -732,6 +734,8 @@ test("fixed timing filter accepts the exact ordered observation with known integ
   for (const includeVisual of [false, true]) {
     const receipt = completeFixedReceipt(includeVisual);
     const observation = outputObservation(JSON.stringify(receipt), true, false, includeVisual);
+    assert.equal(observation.deferUntilSuccess, true);
+    assert.equal(observation.completeFixedEvidence, true);
     const evidence = JSON.parse(observation.text);
     assert.ok(Array.isArray(evidence.timings), "complete fixed timing evidence is required");
     assert.deepEqual(evidence.timings, receipt.timings);
@@ -741,6 +745,62 @@ test("fixed timing filter accepts the exact ordered observation with known integ
     assert.deepEqual(evidence.appBuildEvidence, receipt.appBuildEvidence.map(({ fixture, worker }) => ({ fixture, workerSha256: worker.sha256 })));
     assert.doesNotMatch(observation.text, /fixtureSecretValueNeverRetain/u);
     assert.doesNotMatch(observation.legacyText, /"timings"|fixtureSecretValueNeverRetain/u);
+  }
+});
+
+test("fixed timing filter recognizes competing success objects and refuses noncanonical timing evidence", async context => {
+  const { outputObservation } = await import("../../scripts/verify-builder-kernel.mjs");
+  const receipt = completeFixedReceipt();
+  const canonical = JSON.stringify(receipt);
+  const legacy = outputObservation(canonical, true, false, false).legacyText;
+  const firstTiming = JSON.stringify(receipt.timings[0]);
+
+  for (const [name, line, legacyExpected] of [
+    ["whitespace in first field", canonical.replace('{"ok":true,', '{ "ok" : true,'), false],
+    ["whitespace after canonical prefix", canonical.replace(',"status":"completed"', ', "status":"completed"'), true],
+    ["reordered first field", JSON.stringify({ status: "completed", ...receipt }), false],
+    ["duplicate top-level key", canonical.replace('{"ok":true,', '{"ok":true,"fixtures":["fixtureSecretValueNeverRetain"],'), true],
+    ["duplicate nested key", canonical.replace(firstTiming,
+      firstTiming.replace('{"fixture":"batch"', '{"fixture":"fixtureSecretValueNeverRetain","fixture":"batch"')), true],
+  ]) await context.test(name, () => {
+    assert.notEqual(line, canonical);
+    assert.deepEqual(JSON.parse(line), receipt, "the parsed value still appears complete");
+    const observation = outputObservation(line, true, false, false);
+    assert.equal(observation?.deferUntilSuccess, true);
+    assert.equal(observation.completeFixedEvidence, false);
+    if (legacyExpected) {
+      assert.equal(observation.text, legacy);
+      assert.equal(observation.legacyText, legacy);
+      assert.doesNotMatch(observation.text, /"timings"|fixtureSecretValueNeverRetain/u);
+    } else {
+      assert.deepEqual(observation, { completeFixedEvidence: false, deferUntilSuccess: true });
+    }
+  });
+
+  await context.test("roundtrip cannot serialize bounded nesting", () => {
+    const line = canonical.slice(0, -1) + ',"unrelated":' + "[".repeat(20000) +
+      '"fixtureSecretValueNeverRetain"' + "]".repeat(20000) + "}";
+    const parsed = JSON.parse(line);
+    assert.throws(() => JSON.stringify(parsed), RangeError);
+    const observation = outputObservation(line, true, false, false);
+    assert.equal(observation.deferUntilSuccess, true);
+    assert.equal(observation.completeFixedEvidence, false);
+    assert.equal(observation.text, legacy);
+    assert.doesNotMatch(observation.text, /"timings"|fixtureSecretValueNeverRetain/u);
+  });
+
+  await context.test("reordered visual receipt only invalidates completeness", () => {
+    const visualReceipt = completeFixedReceipt(true);
+    const observation = outputObservation(JSON.stringify({ status: "completed", ...visualReceipt }), true, false, true);
+    assert.deepEqual(observation, { completeFixedEvidence: false, deferUntilSuccess: true });
+  });
+
+  for (const line of ['{ "privateValue":"fixtureSecretValueNeverRetain","ok":true }', '{"ok":true,']) {
+    const observation = outputObservation(line, true, false, false);
+    assert.deepEqual(observation, { completeFixedEvidence: false, deferUntilSuccess: true });
+  }
+  for (const line of ['{"privateValue":"fixtureSecretValueNeverRetain","ok":false}', '{"ok":1}']) {
+    assert.equal(outputObservation(line, true, false, false), undefined);
   }
 });
 
@@ -1417,7 +1477,19 @@ test("advisory kernel comparison independently validates both security receipts 
   }
   const inputs = controlledAdvisoryInputs(outputObservation);
   assert.equal(fixedPrediction(compareKernelVerification(inputs)).prediction, "match");
-  assert.equal(fixedPrediction(compareKernelVerification({ ...inputs, evaluatedAt: null })).prediction, "unproven");
+  for (const [name, invalidTime] of [
+    ["null evaluation", null],
+    ["numeric string evaluation", "2001"],
+    ["nonintegral numeric evaluation", 2001.5],
+    ["array evaluation", [2001]],
+    ["noncoercible JSON object evaluation", JSON.parse('{"toString":null,"valueOf":null}')],
+  ]) await context.test(name, () => {
+    const report = compareKernelVerification({ ...inputs, evaluatedAt: invalidTime });
+    const result = fixedPrediction(report);
+    assert.ok(report.every(row => row.execution === "full" && row.prediction === "unproven"));
+    assert.equal(result.inputIdentity, "match");
+    assert.deepEqual(result.reasons, ["audit-freshness-unproven", "signature-freshness-unproven"]);
+  });
   assert.ok(fixedPrediction(compareKernelVerification({ ...inputs, evaluatedAt: 1100 })).reasons.includes("terminal-unproven"));
   const evaluatedLater = fixedPrediction(compareKernelVerification({ ...inputs, evaluatedAt: 2001 }));
   assert.equal(evaluatedLater.prediction, "miss");
