@@ -164,7 +164,7 @@
       "path": "apps/web/tests/unit/analytics-configuration.test.ts"
     },
     {
-      "fingerprint": "sha256:d0eac47052d66732dac31d8405793d66d82d9b4e695c670237034d910f019cdc",
+      "fingerprint": "sha256:e4fa3ae43f8d408e7d0d7214453f6c9bec6da67a40607dbbc3f1f93f99d6476f",
       "fingerprintTarget": {
         "kind": "file"
       },

@@ -3,7 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { assertInstalledConsent, readConsentView, withPriorConsentSession } from "./helpers/analytics-consent-view.mjs";
+import { assertInstalledConsent, consentComponentSpecification, readConsentView, withRetainedConsentView } from "./helpers/analytics-consent-view.mjs";
 import { createGenerationRenderingContext } from "../dist/catalog/verified-package-versions.js";
 import { createApplicationEnvironmentProfileRecipes } from "../dist/profiles/profile-recipes.js";
 import { createRecipeLockfileUrl, resolveRecipeLockfileVersion } from "../dist/generation/recipe-lockfiles.js";
@@ -1696,9 +1696,9 @@ const consentRuntimePath = "apps/web/src/integrations/analytics/analytics-runtim
 
 test("intact retained and current consent are removable while actual managed drift still refuses", async () => {
   for (const retainDeployment of [false, true]) {
-    for (const view of ["preSession", "session", "corrected"]) {
-      const generated = await environmentContactEntries("site", { analytics: environmentAnalyticsSelection, multilingual: true, retainConsent: view === "preSession" ? true : undefined, retainDeployment });
-      const entries = view === "session" ? await withPriorConsentSession(generated) : generated;
+    const generated = await environmentContactEntries("site", { analytics: environmentAnalyticsSelection, multilingual: true, retainDeployment });
+    for (const view of ["preSession", "session", "withdrawal", "authoredNotices"]) {
+      const entries = view === "authoredNotices" ? generated : await withRetainedConsentView(generated, view);
       assertInstalledConsent(entries, await readConsentView(view));
       const fingerprint = JSON.parse(entries.get(".egeria/state.json")).managedSurfaces.find(({ path }) => path === consentRuntimePath).fingerprint;
       const archive = await readFile(resolve(packageRoot, "templates/analytics/application-environments", consentRuntimePath));
@@ -1707,9 +1707,12 @@ test("intact retained and current consent are removable while actual managed dri
       assert.equal(plan.ok, true, JSON.stringify(plan));
       assert.ok(plan.value.actions.some(action => action.path === consentRuntimePath && action.kind === "delete-file"));
       assert.equal(plan.value.actions.some(action => action.path === "apps/web/src/configuration/public-build.ts" && action.kind === "replace-file"), !retainDeployment);
-      const modified = new Map(entries);
-      modified.set(consentRuntimePath, entries.get(consentRuntimePath) + "\n// Drift.\n");
-      assertFailure(await planFromEntries(modified, { capability: "analytics" }), "PROJECT_DRIFT_DETECTED");
+      assert.ok(plan.value.actions.some(action => action.path === consentComponentSpecification && action.kind === "delete-file"));
+      for (const path of [consentRuntimePath, consentComponentSpecification]) {
+        const modified = new Map(entries);
+        modified.set(path, entries.get(path) + "\n// Drift.\n");
+        assertFailure(await planFromEntries(modified, { capability: "analytics" }), "PROJECT_DRIFT_DETECTED");
+      }
     }
   }
 });

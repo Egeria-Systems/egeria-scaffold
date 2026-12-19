@@ -4,7 +4,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { localizedNavigationPaths, withPriorLocalizedNavigation } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
-import { assertInstalledConsent, assertPriorContactApproval, readConsentView, withPriorConsentSession } from "./helpers/analytics-consent-view.mjs";
+import { assertInstalledConsent, assertPriorContactApproval, readConsentView, withRetainedConsentView } from "./helpers/analytics-consent-view.mjs";
 import { createGenerationRenderingContext } from "../dist/catalog/verified-package-versions.js";
 const currentRenderingContext = createGenerationRenderingContext();
 const currentCohorts = [
@@ -2693,47 +2693,61 @@ test("environment analytics lifecycle preserves all provider installation orders
 
 test("an unchanged contact removal accepts the prior session approval", t => assertPriorContactApproval(t, "remove", git));
 
-const consentRuntimePath = "apps/web/src/integrations/analytics/analytics-runtime.ts";
-
 test("removing a neighbor preserves installed consent and re-add chooses the successor", async () => {
-  const retainedFile = await readFile(resolve(packageRoot, "templates/analytics/application-environments", consentRuntimePath), "utf8");
-  for (const retainDeployment of [false, true]) {
-    for (const view of ["preSession", "session", "corrected"]) {
-      const generated = await environmentContactEntries("site", { analytics: environmentAnalyticsSelection, booking: "popup", retainConsent: view === "preSession" ? true : undefined, retainDeployment });
-      const entries = view === "session" ? await withPriorConsentSession(generated) : generated;
-      const repository = createRepository(entries);
-      const priorSource = repository.files.get(consentRuntimePath);
-      assert.equal(priorSource === retainedFile, view === "preSession");
-      for (const capability of ["booking-calendly", "analytics", "analytics"]) {
-        const add = !repository.files.has(consentRuntimePath);
-        const common = { reader: repository.reader, git, capability,
-          inspectRepositoryInventory: inventoryInspectorForFiles(repository.files),
-          ...(add ? { settings: environmentAnalyticsSelection } : {}) };
-        const plan = await (add ? core.planCapabilityAddition(common) : core.planCapabilityRemoval(common));
-        assert.equal(plan.ok, true, JSON.stringify(plan));
-        const beforeState = repository.files.get(".egeria/state.json");
-        const operation = { ...common, root, writer: repository.writer, approvedPlanFingerprint: plan.value.planFingerprint,
-          inspectWorktree: async () => git, inspectCreateTargets: async () => ({ ok: true }), inspectExpectedChanges: async () => ({ ok: true }),
-          verifier: { async verifyInIsolatedCopy() {
-            assert.equal(repository.files.get(".egeria/state.json"), beforeState);
-            return { ok: true, value: { checks: core.ordinaryGenerationVerificationChecks } };
-          } },
-        };
-        const result = await (add ? core.applyCapabilityAddition(operation) : core.applyCapabilityRemoval(operation));
-        assert.equal(result.ok, true, JSON.stringify(result));
-        assert.equal(repository.files.get("pnpm-lock.yaml"), entries.get("pnpm-lock.yaml"));
-        const state = JSON.parse(repository.files.get(".egeria/state.json"));
-        assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version, retainDeployment ? "0.9.1" : "0.13.1");
-        assert.equal(repository.files.has("apps/web/src/configuration/public-build.ts"), !retainDeployment);
-        const runtime = repository.files.get(consentRuntimePath);
-        const expected = capability === "booking-calendly" ? await readConsentView(view) : add ? await readConsentView("corrected") : undefined;
-        assertInstalledConsent(repository.files, expected);
-        if (add) assert.deepEqual(state.appliedMigrations, ["remove-booking-calendly-0-2-0", "remove-analytics-0-2-0", "add-analytics-0-2-0"]);
-        if (capability === "booking-calendly") assert.equal(runtime, priorSource);
-        else if (add) assert.notEqual(runtime, retainedFile);
-        else assert.equal(runtime, undefined);
-        const surface = state.managedSurfaces.find(({ path }) => path === consentRuntimePath);
-        assert.equal(surface?.fingerprint, runtime === undefined ? undefined : core.fingerprintFileContent(new TextEncoder().encode(runtime)));
+  const authoredNotices = await readConsentView("authoredNotices");
+  for (const profile of ["site", "app"]) {
+    const checks = profile === "app" ? core.appGenerationVerificationChecks : core.ordinaryGenerationVerificationChecks;
+    for (const retainDeployment of [false, true]) {
+      const fresh = await environmentContactEntries(profile, {
+        analytics: environmentAnalyticsSelection, booking: "popup", retainDeployment,
+      });
+      for (const view of ["preSession", "session", "withdrawal", "authoredNotices"]) {
+        const expectedInstalled = await readConsentView(view);
+        const entries = view === "authoredNotices" ? fresh : await withRetainedConsentView(fresh, view);
+        assertInstalledConsent(entries, expectedInstalled);
+        const repository = createRepository(entries);
+        for (const [capability, add] of [["booking-calendly", false], ["analytics", false], ["analytics", true]]) {
+          const common = {
+            reader: repository.reader, git, capability,
+            inspectRepositoryInventory: inventoryInspectorForFiles(repository.files),
+            ...(add ? { settings: environmentAnalyticsSelection } : {}),
+          };
+          const plan = await (add ? core.planCapabilityAddition : core.planCapabilityRemoval)(common);
+          assert.equal(plan.ok, true, JSON.stringify(plan));
+          const removingNeighbor = capability === "booking-calendly";
+          if (removingNeighbor) assert.ok(plan.value.actions.every(({ path }) => !expectedInstalled.has(path)));
+          const beforeState = repository.files.get(".egeria/state.json");
+          let verifications = 0;
+          const operation = {
+            ...common, root, writer: repository.writer, approvedPlanFingerprint: plan.value.planFingerprint,
+            inspectWorktree: async () => git,
+            inspectCreateTargets: async () => ({ ok: true }), inspectExpectedChanges: async () => ({ ok: true }),
+            verifier: { async verifyInIsolatedCopy() {
+              verifications++;
+              assert.equal(repository.files.get(".egeria/state.json"), beforeState);
+              return { ok: true, value: { checks } };
+            } },
+          };
+          const result = await (add ? core.applyCapabilityAddition(operation) : core.applyCapabilityRemoval(operation));
+          assert.equal(result.ok, true, JSON.stringify(result));
+          assert.equal(verifications, 1);
+          assert.equal(repository.files.get("pnpm-lock.yaml"), entries.get("pnpm-lock.yaml"));
+          assert.equal(repository.files.get("pnpm-workspace.yaml"), entries.get("pnpm-workspace.yaml"));
+          const { dependencies } = JSON.parse(repository.files.get("apps/web/package.json"));
+          assert.equal(dependencies.next, "16.5.2");
+          assert.equal(dependencies["@opennextjs/cloudflare"], "1.20.20");
+          const state = JSON.parse(repository.files.get(".egeria/state.json"));
+          const sourceState = JSON.parse(entries.get(".egeria/state.json"));
+          for (const identifier of ["builder-workspace-configuration", "builder-dependency-lockfile", "builder-web-package-next", "deployment-cloudflare-package"]) {
+            assert.deepEqual(state.managedSurfaces.find(surface => surface.identifier === identifier),
+              sourceState.managedSurfaces.find(surface => surface.identifier === identifier), identifier);
+          }
+          assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version, retainDeployment ? "0.9.1" : "0.13.1");
+          assert.equal(repository.files.has("apps/web/src/configuration/public-build.ts"), !retainDeployment);
+          assert.equal(repository.files.has("apps/web/src/configuration/document-metadata.ts"), !retainDeployment);
+          assertInstalledConsent(repository.files, removingNeighbor ? expectedInstalled : add ? authoredNotices : undefined);
+          if (add) assert.deepEqual(state.appliedMigrations, ["remove-booking-calendly-0-2-0", "remove-analytics-0-2-0", "add-analytics-0-2-0"]);
+        }
       }
     }
   }
@@ -2894,13 +2908,49 @@ test("current multilingual and analytics compose in both installation orders wit
         inspectWorktree: async () => git, inspectCreateTargets: async () => ({ ok: true }), inspectExpectedChanges: async () => ({ ok: true }) });
       assert.equal(result.ok, true, JSON.stringify(result));
     }
-    const removable = await core.planCapabilityRemoval({ reader: repository.reader, git, capability: "multilingual", inspectRepositoryInventory: inventoryInspectorForFiles(repository.files) });
+    const common = {
+      reader: repository.reader, git, capability: "multilingual",
+      inspectRepositoryInventory: inventoryInspectorForFiles(repository.files),
+    };
+    const removable = await core.planCapabilityRemoval(common);
     assert.equal(removable.ok, true, JSON.stringify(removable));
-    repository.files.set("apps/web/tests/e2e/custom-locale.spec.ts", 'import { supportedLocales } from "../../src/i18n/locale";\nvoid supportedLocales;\n');
+    const removedLocale = "apps/web/content/fr-CA/localized-content.yaml";
+    const analyticsLocale = "apps/web/content/fr-CA/analytics.yaml";
+    const authoredAnalytics = repository.files.get(analyticsLocale);
+    assert.ok(authoredAnalytics);
+    assert.ok(removable.value.actions.some(action => action.path === removedLocale && action.kind === "delete-file"));
+
+    const consumer = "apps/web/tests/e2e/custom-locale.spec.ts";
+    repository.files.set(consumer, 'import frenchContent from "../../content/fr-CA/localized-content.yaml?raw";\nvoid frenchContent;\n');
     const before = [...repository.files];
-    const refused = await core.planCapabilityRemoval({ reader: repository.reader, git, capability: "multilingual", inspectRepositoryInventory: inventoryInspectorForFiles(repository.files) });
-    assert.equal(refused.ok, false);
-    assert.equal(refused.issues[0].code, "CAPABILITY_REMOVAL_REFERENCE_CONFLICT");
+    const writesBefore = repository.writes.length;
+    const refused = await core.planCapabilityRemoval(common);
+    assert.deepEqual(refused, {
+      ok: false, issues: [{
+        code: "CAPABILITY_REMOVAL_REFERENCE_CONFLICT", path: [consumer], context: { reason: "surviving-reference" },
+      }],
+    });
+    const applied = await core.applyCapabilityRemoval({
+      ...common, root, writer: repository.writer, approvedPlanFingerprint: removable.value.planFingerprint,
+      inspectWorktree: async () => git,
+      verifier: { async verifyInIsolatedCopy() { assert.fail("Surviving locale reference must precede verification"); } },
+    });
+    assert.deepEqual(applied, {
+      ok: false, code: "CAPABILITY_REMOVAL_REFERENCE_CONFLICT", conflicts: [consumer],
+      phase: "precondition", recovery: "not-required",
+    });
     assert.deepEqual([...repository.files], before);
+    assert.equal(repository.writes.length, writesBefore);
+
+    repository.files.delete(consumer);
+    const ordinary = await core.applyCapabilityRemoval({
+      ...common, root, writer: repository.writer, approvedPlanFingerprint: removable.value.planFingerprint,
+      inspectWorktree: async () => git, inspectExpectedChanges: async () => ({ ok: true }),
+      verifier: successfulVerifier([]),
+    });
+    assert.equal(ordinary.ok, true, JSON.stringify(ordinary));
+    assert.equal(repository.files.has(removedLocale), false);
+    assert.equal(repository.files.get(analyticsLocale), authoredAnalytics);
+    assertInstalledConsent(repository.files, await readConsentView("authoredNotices"));
   }
 });
