@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { closeSync, fsyncSync, mkdtempSync, openSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
@@ -26,6 +27,333 @@ export function allRequiredPassed(results) {
   return results.length === requiredGroups.length &&
     new Set(results.map(result => result.group)).size === requiredGroups.length &&
     results.every(result => requiredGroups.includes(result.group) && result.status === "passed");
+}
+
+const manifestDigestFields = [
+  "trackedFilesSha256", "untrackedFilesSha256", "fixedRootsSha256", "producerSha256", "testSourcesSha256",
+  "dependencyGraphsSha256", "lockfilesSha256", "patchesSha256", "generatedControlsSha256", "upstreamOutputsSha256",
+  "toolchainSha256", "platformSha256", "configurationSha256", "verificationPolicySha256", "expectedFixedSha256",
+];
+const manifestFields = [
+  "base", "head", "testedTree", ...manifestDigestFields, "command", "fixedCommand", "mode", "selection",
+];
+const fixedCaseOperations = new Set([
+  "unit-tests", "component-tests", "deployment-contracts", "worker-integration", "binding-integration",
+  "transport-contracts", "browser-development", "browser-preview",
+]);
+const fixedCaseLimit = 10000;
+const priorAttemptFields = ["attemptId", "manifest", "journal", "terminal", "fixedReceipts"];
+const advisoryFields = ["execution", "currentManifest", "expectedFixed", "priorAttempt", "admittedPrior", "freshness", "evaluatedAt"];
+const digest = value => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
+const gitIdentity = value => typeof value === "string" && /^[a-f0-9]{40}$/u.test(value);
+const observationTime = value => Number.isSafeInteger(value) && value >= 0;
+
+function exactRecord(value, fields) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return false;
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  return Reflect.ownKeys(descriptors).length === fields.length &&
+    fields.every(field => descriptors[field]?.enumerable === true && Object.hasOwn(descriptors[field], "value"));
+}
+
+// Digest only bounded ordinary JSON data. Accessors, custom serializers, sparse
+// arrays and non-JSON values cannot substitute data behind an admitted digest.
+function plainJson(value, depth = 0) {
+  if (depth > 12) return false;
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value) && !Object.is(value, -0);
+  if (typeof value !== "object" || (Array.isArray(value) && value.length > fixedCaseLimit)) return false;
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  const keys = Reflect.ownKeys(descriptors);
+  const validData = descriptor => descriptor?.enumerable === true && Object.hasOwn(descriptor, "value") &&
+    plainJson(descriptor.value, depth + 1);
+  if (Array.isArray(value)) {
+    if (Object.getPrototypeOf(value) !== Array.prototype || keys.length !== value.length + 1) return false;
+    for (let index = 0; index < value.length; index++) {
+      if (!validData(descriptors[index])) return false;
+    }
+    return true;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  return (prototype === Object.prototype || prototype === null) &&
+    keys.every(key => typeof key === "string" && validData(descriptors[key]));
+}
+
+function digestJson(value) {
+  try {
+    return plainJson(value) ? createHash("sha256").update(JSON.stringify(value)).digest("hex") : undefined;
+  } catch { return undefined; }
+}
+
+function completeManifest(manifest) {
+  return exactRecord(manifest, manifestFields) &&
+    ["base", "head", "testedTree"].every(field => gitIdentity(manifest[field])) &&
+    manifestDigestFields.every(field => digest(manifest[field])) &&
+    manifest.command === "verify:builder-kernel" && ["ordinary", "fixed-visuals"].includes(manifest.mode) &&
+    manifest.fixedCommand === (manifest.mode === "ordinary" ? fixedRootGroup : fixedVisualScript) &&
+    ["complete", "partial"].includes(manifest.selection);
+}
+
+function compareManifestInputs(current, previous) {
+  if (!completeManifest(current) || !completeManifest(previous)) return "unproven";
+  return manifestFields.every(field => current[field] === previous[field]) ? "match" : "miss";
+}
+
+function bindingExecution(requirement) {
+  if (!plainJson(requirement)) return undefined;
+  if (exactRecord(requirement, ["kind"]) && requirement.kind === "full") return requiredGroups.map(() => "full");
+  if (!exactRecord(requirement, ["kind", "groups"]) || requirement.kind !== "scoped" ||
+    !Array.isArray(requirement.groups) || requirement.groups.length !== requiredGroups.length) return undefined;
+  const choices = new Map();
+  for (const row of requirement.groups) {
+    if (!exactRecord(row, ["group", "execution"]) || !requiredGroups.includes(row.group) || choices.has(row.group) ||
+      !["run", "outside scope"].includes(row.execution)) return undefined;
+    choices.set(row.group, row.execution);
+  }
+  return requiredGroups.map(group => choices.get(group));
+}
+
+const concern = (prediction, reason) => ({ prediction, reason });
+
+function priorJournalConcern(journal, terminal, evaluatedAt) {
+  if (!exactRecord(terminal, ["rawSha256", "exitCode", "signal", "capture", "cleanup", "startedAt", "completedAt"]) ||
+    !digest(terminal.rawSha256) || terminal.capture !== "complete" || !observationTime(terminal.startedAt) ||
+    !observationTime(terminal.completedAt) || terminal.completedAt < terminal.startedAt ||
+    (observationTime(evaluatedAt) && terminal.completedAt > evaluatedAt)) return concern("unproven", "terminal-unproven");
+  if ([130, 143].includes(terminal.exitCode) || ["SIGINT", "SIGTERM", "SIGKILL"].includes(terminal.signal)) return concern("miss", "prior-cancelled");
+  if (terminal.signal !== null || ![0, 1].includes(terminal.exitCode)) return concern("unproven", "terminal-unproven");
+  if (terminal.cleanup !== "confirmed") return concern("unproven", "cleanup-unconfirmed");
+  if (!exactRecord(journal, ["rawSha256", "state", "rows"]) || !digest(journal.rawSha256) ||
+    journal.state !== "complete" || !Array.isArray(journal.rows) || journal.rows.length !== requiredGroups.length) {
+    return concern("unproven", "journal-unproven");
+  }
+  for (const [index, group] of requiredGroups.entries()) {
+    const row = journal.rows[index];
+    if (!exactRecord(row, ["group", "status", "mode", "capture", "cleanup", "receiptSha256"]) ||
+      row.group !== group || !["passed", "failed", "blocked"].includes(row.status) || row.capture !== "complete" ||
+      row.mode !== (group === fixedRootGroup ? "ordinary" : null) ||
+      (group !== fixedRootGroup && row.receiptSha256 !== null)) return concern("unproven", "journal-unproven");
+    if (row.cleanup !== "confirmed") return concern("unproven", "cleanup-unconfirmed");
+  }
+  const expectedExit = journal.rows.every(row => row.status === "passed") ? 0 : 1;
+  if (terminal.exitCode !== expectedExit) return concern("unproven", "terminal-unproven");
+  const fixed = journal.rows.find(row => row.group === fixedRootGroup);
+  if (fixed.status !== "passed") return concern("miss", "prior-fixed-failed");
+  if (!digest(fixed.receiptSha256)) return concern("unproven", "fixed-receipt-unproven");
+  return undefined;
+}
+
+function admittedPriorMatches(prior, admission) {
+  const fields = ["attemptId", "manifestSha256", "journalSha256", "terminalSha256", "fixedReceiptsSha256"];
+  if (!exactRecord(admission, fields) || admission.attemptId !== prior.attemptId ||
+    !fields.every(field => digest(admission[field]))) return false;
+  const identities = {
+    attemptId: prior.attemptId,
+    manifestSha256: digestJson(prior.manifest),
+    journalSha256: digestJson(prior.journal),
+    terminalSha256: digestJson(prior.terminal),
+    fixedReceiptsSha256: digestJson(prior.fixedReceipts),
+  };
+  return Object.entries(identities).every(([field, identity]) => digest(identity) && admission[field] === identity);
+}
+
+function expectedInventoryMatches(expected, manifest, evidence) {
+  if (digestJson(expected) !== manifest.expectedFixedSha256 ||
+    !exactRecord(expected, ["fixtures", "operations", "cases", "security"]) ||
+    !Array.isArray(expected.fixtures) || expected.fixtures.length !== evidence.fixtures.length ||
+    !evidence.fixtures.every((fixture, index) => expected.fixtures[index] === fixture) ||
+    !Array.isArray(expected.operations) || expected.operations.length !== evidence.timings.length ||
+    !evidence.timings.every(({ fixture, operation, disposition }, index) => {
+      const entry = expected.operations[index];
+      return exactRecord(entry, ["fixture", "operation", "disposition"]) &&
+        entry.fixture === fixture && entry.operation === operation && entry.disposition === disposition;
+    })) return false;
+  return true;
+}
+
+const caseFields = [
+  "fixture", "operation", "projectSha256", "caseSha256", "producerSha256", "disposition", "skipReasonSha256",
+];
+const caseLane = ({ fixture, operation }) => fixture + "/" + operation;
+const caseIdentity = entry => caseLane(entry) + "/" + entry.projectSha256 + "/" + entry.caseSha256;
+
+function indexedCases(entries, lanes, actual) {
+  if (!Array.isArray(entries) || entries.length === 0 || entries.length > fixedCaseLimit) return undefined;
+  const fields = actual ? [...caseFields, "receiptSha256"] : caseFields;
+  const dispositions = actual ? ["passed", "skipped", "failed", "flaky", "cancelled"] : ["passed", "skipped"];
+  const indexed = new Map();
+  for (const entry of entries) {
+    if (!exactRecord(entry, fields) || !fixtureNames.has(entry.fixture) || !fixedCaseOperations.has(entry.operation) ||
+      !lanes.has(caseLane(entry)) || !digest(entry.projectSha256) ||
+      !digest(entry.caseSha256) || !digest(entry.producerSha256) || !dispositions.includes(entry.disposition) ||
+      (entry.disposition === "skipped" ? !digest(entry.skipReasonSha256) : entry.skipReasonSha256 !== null) ||
+      (actual && !digest(entry.receiptSha256))) return undefined;
+    const identity = caseIdentity(entry);
+    if (indexed.has(identity)) return undefined;
+    indexed.set(identity, entry);
+  }
+  return indexed;
+}
+
+function caseConcern(expected, actual, operations) {
+  const lanes = new Set(operations.filter(entry => entry.disposition === "passed" && fixedCaseOperations.has(entry.operation)).map(caseLane));
+  const expectedCases = indexedCases(expected, lanes, false);
+  if (!expectedCases || new Set([...expectedCases.values()].map(caseLane)).size !== lanes.size) {
+    return concern("unproven", "expected-cases-unproven");
+  }
+  const actualCases = indexedCases(actual, lanes, true);
+  if (!actualCases || actualCases.size !== expectedCases.size) return concern("unproven", "case-outcomes-unproven");
+  for (const [identity, required] of expectedCases) {
+    const observed = actualCases.get(identity);
+    if (!observed || observed.producerSha256 !== required.producerSha256) return concern("miss", "case-identity-mismatch");
+    if (observed.disposition !== required.disposition || observed.skipReasonSha256 !== required.skipReasonSha256) {
+      return concern("miss", "case-outcome-mismatch");
+    }
+  }
+  return undefined;
+}
+
+function securityRecords(entries, fixtures, kind) {
+  const common = ["fixture", "graphSha256", "policySha256", "observedAt", "receiptSha256", "status"];
+  const audit = kind === "audit";
+  const fields = audit ? [...common, "rawExitCode", "thresholdExitCode", "artifactDirectory"] : [...common, "exitCode"];
+  if (!Array.isArray(entries) || entries.length !== fixtures.length) return undefined;
+  for (const [index, fixture] of fixtures.entries()) {
+    const entry = entries[index];
+    if (!exactRecord(entry, fields) || entry.fixture !== fixture || !digest(entry.graphSha256) ||
+      !digest(entry.policySha256) || !digest(entry.receiptSha256) || !observationTime(entry.observedAt) ||
+      !["passed", "failed", "refused"].includes(entry.status)) return undefined;
+    if (audit) {
+      if (!Number.isSafeInteger(entry.rawExitCode) || !Number.isSafeInteger(entry.thresholdExitCode) ||
+        typeof entry.artifactDirectory !== "string" || !/^audit-[a-z0-9]{6}$/iu.test(entry.artifactDirectory)) return undefined;
+    } else if (!Number.isSafeInteger(entry.exitCode)) return undefined;
+  }
+  return entries;
+}
+
+function freshnessRecords(entries, fixtures) {
+  const fields = ["fixture", "graphSha256", "policySha256", "receiptSha256", "ownerPolicySha256", "validThrough"];
+  if (!Array.isArray(entries) || entries.length !== fixtures.length) return undefined;
+  for (const [index, fixture] of fixtures.entries()) {
+    const entry = entries[index];
+    if (!exactRecord(entry, fields) || entry.fixture !== fixture ||
+      !["graphSha256", "policySha256", "receiptSha256", "ownerPolicySha256"].every(field => digest(entry[field])) ||
+      !observationTime(entry.validThrough)) return undefined;
+  }
+  return entries;
+}
+
+function securityConcern(kind, expected, records, grants, auditProjection, terminal, evaluatedAt) {
+  const audit = kind === "audit";
+  if (!records) return concern("unproven", kind + "-receipt-unproven");
+  const policy = audit ? "auditPolicySha256" : "signaturePolicySha256";
+  if (!expected || !expected.every(entry => digest(entry.graphSha256) && digest(entry[policy]))) {
+    return concern("unproven", kind + "-policy-unproven");
+  }
+  let missingFreshness = !grants || !observationTime(evaluatedAt);
+  let expired = false;
+  for (const [index, entry] of records.entries()) {
+    if (entry.observedAt < terminal.startedAt || entry.observedAt > terminal.completedAt) {
+      return concern("unproven", kind + "-receipt-unproven");
+    }
+    if (entry.graphSha256 !== expected[index].graphSha256 || entry.policySha256 !== expected[index][policy]) {
+      return concern("miss", kind + "-identity-mismatch");
+    }
+    const outcomePassed = entry.status === "passed" && (audit
+      ? [0, 1].includes(entry.rawExitCode) && entry.thresholdExitCode === 0 &&
+        entry.rawExitCode === auditProjection[index].rawExitCode && entry.thresholdExitCode === auditProjection[index].thresholdExitCode &&
+        entry.artifactDirectory === auditProjection[index].artifactDirectory
+      : entry.exitCode === 0);
+    if (!outcomePassed) return concern("miss", kind + "-outcome-mismatch");
+    const grant = grants?.[index];
+    if (!grant || grant.graphSha256 !== entry.graphSha256 || grant.policySha256 !== entry.policySha256 ||
+      grant.receiptSha256 !== entry.receiptSha256 || grant.validThrough < entry.observedAt || evaluatedAt < entry.observedAt) {
+      missingFreshness = true;
+    } else if (evaluatedAt > grant.validThrough) expired = true;
+  }
+  if (expired) return concern("miss", kind + "-freshness-expired");
+  return missingFreshness ? concern("unproven", kind + "-freshness-unproven") : undefined;
+}
+
+function fixedSecurityConcerns(expected, receipt, evidence, freshness, terminal, evaluatedAt) {
+  const fixtures = evidence.fixtures;
+  const expectedSecurity = Array.isArray(expected) && expected.length === fixtures.length &&
+    fixtures.every((fixture, index) => {
+      const entry = expected[index];
+      return exactRecord(entry, ["fixture", "graphSha256", "auditPolicySha256", "signaturePolicySha256"]) && entry.fixture === fixture;
+    }) ? expected : undefined;
+  const audits = securityRecords(receipt.audits, fixtures, "audit");
+  const signatures = securityRecords(receipt.signatures, fixtures, "signature");
+  const references = [...(audits ?? []), ...(signatures ?? [])].map(entry => entry.receiptSha256);
+  if (new Set(references).size !== references.length) return [concern("unproven", "security-receipt-ambiguity")];
+  const grants = plainJson(freshness) && exactRecord(freshness, ["audits", "signatures"]) ? freshness : {};
+  return [
+    securityConcern("audit", expectedSecurity, audits, freshnessRecords(grants.audits, fixtures), evidence.auditDispositions, terminal, evaluatedAt),
+    securityConcern("signature", expectedSecurity, signatures, freshnessRecords(grants.signatures, fixtures), undefined, terminal, evaluatedAt),
+  ].filter(Boolean);
+}
+
+function fixedPrediction(input, inputIdentity) {
+  const { currentManifest, expectedFixed, priorAttempt, admittedPrior, freshness, evaluatedAt } = input;
+  if (priorAttempt === null || priorAttempt === undefined) return { issues: [concern("miss", "no-prior-attempt")] };
+  if (inputIdentity === "miss") return { issues: [concern("miss", "inputs-changed")] };
+  if (inputIdentity !== "match") return { issues: [concern("unproven", "input-identity-unproven")] };
+  if (currentManifest.mode !== "ordinary" || currentManifest.selection !== "complete") {
+    return { issues: [concern("unproven", "unsupported-fixed-mode")] };
+  }
+  if (!digest(priorAttempt.attemptId) || !admittedPriorMatches(priorAttempt, admittedPrior)) {
+    return { issues: [concern("unproven", "prior-admission-unproven")] };
+  }
+  const priorReference = priorAttempt.attemptId;
+  const priorConcern = priorJournalConcern(priorAttempt.journal, priorAttempt.terminal, evaluatedAt);
+  if (priorConcern) return { issues: [priorConcern], priorReference };
+
+  const receipts = priorAttempt.fixedReceipts;
+  const fixedRow = priorAttempt.journal.rows.find(row => row.group === fixedRootGroup);
+  const receipt = Array.isArray(receipts) && receipts.length === 1 ? receipts[0] : undefined;
+  if (!exactRecord(receipt, ["artifactSha256", "producerSha256", "evidence", "cases", "audits", "signatures"]) ||
+    receipt.artifactSha256 !== fixedRow.receiptSha256 || receipt.producerSha256 !== currentManifest.producerSha256) {
+    return { issues: [concern("unproven", "fixed-receipt-unproven")], priorReference };
+  }
+  const evidence = projectFixedVerificationEvidence(receipt.evidence);
+  if (!evidence) return { issues: [concern("unproven", "fixed-observation-unproven")], priorReference };
+  if (!expectedInventoryMatches(expectedFixed, currentManifest, evidence)) {
+    return { issues: [concern("unproven", "expected-inventory-unproven")], priorReference };
+  }
+  return { priorReference, issues: [
+    caseConcern(expectedFixed.cases, receipt.cases, expectedFixed.operations),
+    ...fixedSecurityConcerns(expectedFixed.security, receipt, evidence, freshness, priorAttempt.terminal, evaluatedAt),
+  ].filter(Boolean) };
+}
+
+// Private, side-effect-free advisory only. The controller supplies independently
+// admitted normalized evidence and owner-backed freshness decisions.
+export function compareKernelVerification(input = {}) {
+  const fields = input !== null && typeof input === "object" ? Object.keys(input) : [];
+  if (!exactRecord(input, fields) || !fields.every(field => advisoryFields.includes(field)) ||
+    (input.execution !== undefined && !plainJson(input.execution))) {
+    return requiredGroups.map(group => ({
+      group, execution: "full", inputIdentity: "unproven", prediction: "unproven", reasons: ["advisory-input-unproven"],
+    }));
+  }
+  const execution = bindingExecution(input.execution);
+  const prior = input.priorAttempt;
+  const validPrior = prior === undefined || prior === null || exactRecord(prior, priorAttemptFields);
+  const inputIdentity = validPrior ? compareManifestInputs(input.currentManifest, prior?.manifest) : "unproven";
+  const fixed = validPrior ? fixedPrediction(input, inputIdentity) : { issues: [concern("unproven", "prior-admission-unproven")] };
+  return requiredGroups.map((group, index) => {
+    const { issues, priorReference } = group === fixedRootGroup ? fixed : {
+      issues: [concern("unproven", "unsupported-group")],
+    };
+    const prediction = issues.some(issue => issue.prediction === "miss") ? "miss" : issues.length ? "unproven" : "match";
+    return {
+      group, execution: execution?.[index] ?? "full", inputIdentity, prediction,
+      reasons: [...(execution === undefined ? ["execution-scope-unproven"] : []),
+        ...(issues.length ? issues.map(issue => issue.reason) : ["complete-evidence-match"])],
+      ...(priorReference === undefined ? {} : { priorReference }),
+    };
+  });
 }
 
 const rootScript = name => ({ name, executable: "pnpm", args: ["run", name] });

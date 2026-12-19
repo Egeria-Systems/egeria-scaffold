@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -1138,6 +1138,319 @@ test("foreground interruption flushes completed results and releases an owned se
   const state = spawnSync("/bin/ps", ["-o", "stat=", "-p", String(ownedPid)], { encoding: "utf8" });
   assert.ok(state.status === 1 || /^Z/u.test(state.stdout.trim()), "owned listener is no longer running");
   assert.equal(rows["test:package-boundaries"].steps[0].cleanup, "complete");
+});
+
+const advisoryDigest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+function controlledAdmission(prior) {
+  return {
+    attemptId: prior.attemptId,
+    manifestSha256: advisoryDigest(prior.manifest),
+    journalSha256: advisoryDigest(prior.journal),
+    terminalSha256: advisoryDigest(prior.terminal),
+    fixedReceiptsSha256: advisoryDigest(prior.fixedReceipts),
+  };
+}
+
+function controlledAdvisoryInputs(outputObservation) {
+  const { fixtures, timings } = completeFixedReceipt();
+  // Independently frozen synthetic expectations; no live case or freshness claim.
+  const operations = timings.map(({ durationMs, ...operation }) => operation);
+  const testOperations = new Set(["unit-tests", "component-tests", "deployment-contracts", "worker-integration",
+    "binding-integration", "transport-contracts", "browser-development", "browser-preview"]);
+  const cases = operations.filter(operation => operation.disposition === "passed" && testOperations.has(operation.operation))
+    .map(({ fixture, operation }) => ({
+      fixture, operation, projectSha256: advisoryDigest(["project", fixture, operation]),
+      caseSha256: advisoryDigest(["case", fixture, operation]), producerSha256: advisoryDigest(["producer", operation]),
+      disposition: "passed", skipReasonSha256: null,
+    }));
+  const allowedSkip = cases.find(entry => entry.fixture === "portfolio" && entry.operation === "browser-development");
+  allowedSkip.disposition = "skipped";
+  allowedSkip.skipReasonSha256 = advisoryDigest("controlled approved platform exclusion");
+  const security = fixtures.map(fixture => ({
+    fixture, graphSha256: advisoryDigest(["graph", fixture]),
+    auditPolicySha256: advisoryDigest(["audit-policy", fixture]), signaturePolicySha256: advisoryDigest(["signature-policy", fixture]),
+  }));
+  const expectedFixed = { fixtures, operations, cases, security };
+  const currentManifest = {
+    base: "a".repeat(40), head: "b".repeat(40), testedTree: "c".repeat(40),
+    ...Object.fromEntries([
+      "trackedFilesSha256", "untrackedFilesSha256", "fixedRootsSha256", "producerSha256", "testSourcesSha256",
+      "dependencyGraphsSha256", "lockfilesSha256", "patchesSha256", "generatedControlsSha256", "upstreamOutputsSha256",
+      "toolchainSha256", "platformSha256", "configurationSha256", "verificationPolicySha256",
+    ].map(field => [field, advisoryDigest(field)])),
+    expectedFixedSha256: advisoryDigest(expectedFixed), command: "verify:builder-kernel",
+    fixedCommand: "verify:generated-skeletons", mode: "ordinary", selection: "complete",
+  };
+  const evidence = JSON.parse(outputObservation(JSON.stringify(completeFixedReceipt()), true, false, false).text);
+  const artifactSha256 = advisoryDigest("controlled fixed-log artifact");
+  const receipt = {
+    artifactSha256, producerSha256: currentManifest.producerSha256, evidence,
+    cases: cases.map(entry => ({ ...entry, receiptSha256: advisoryDigest(["controlled case outcome", entry.caseSha256]) })),
+    audits: security.map(({ fixture, graphSha256, auditPolicySha256 }, index) => ({
+      fixture, graphSha256, policySha256: auditPolicySha256, observedAt: 1000,
+      receiptSha256: advisoryDigest(["controlled audit", fixture]), status: "passed",
+      rawExitCode: 1, thresholdExitCode: 0, artifactDirectory: evidence.auditDispositions[index].artifactDirectory,
+    })),
+    signatures: security.map(({ fixture, graphSha256, signaturePolicySha256 }) => ({
+      fixture, graphSha256, policySha256: signaturePolicySha256, observedAt: 1050,
+      receiptSha256: advisoryDigest(["controlled signatures", fixture]), status: "passed", exitCode: 0,
+    })),
+  };
+  const priorAttempt = {
+    attemptId: advisoryDigest("controlled prior attempt"),
+    manifest: structuredClone(currentManifest),
+    journal: {
+      rawSha256: advisoryDigest("controlled journal artifact"), state: "complete",
+      rows: expectedGroups.map(group => ({
+        group, status: "passed", mode: group === "verify:generated-skeletons" ? "ordinary" : null,
+        capture: "complete", cleanup: "confirmed",
+        receiptSha256: group === "verify:generated-skeletons" ? artifactSha256 : null,
+      })),
+    },
+    terminal: { rawSha256: advisoryDigest("controlled terminal artifact"), exitCode: 0,
+      signal: null, capture: "complete", cleanup: "confirmed", startedAt: 900, completedAt: 1200 },
+    fixedReceipts: [receipt],
+  };
+  const grant = (kind, record) => ({
+    fixture: record.fixture, graphSha256: record.graphSha256, policySha256: record.policySha256,
+    receiptSha256: record.receiptSha256, ownerPolicySha256: advisoryDigest(["controlled owner rule", kind, record.fixture]),
+    validThrough: 2000,
+  });
+  return {
+    execution: { kind: "full" }, currentManifest, expectedFixed, priorAttempt,
+    admittedPrior: controlledAdmission(priorAttempt), freshness: {
+      audits: receipt.audits.map(record => grant("audit", record)),
+      signatures: receipt.signatures.map(record => grant("signature", record)),
+    },
+    evaluatedAt: 1500,
+  };
+}
+
+function fixedPrediction(report) {
+  assert.deepEqual(report.map(row => row.group), expectedGroups);
+  return report.find(row => row.group === "verify:generated-skeletons");
+}
+
+test("advisory kernel comparison keeps binding scope independent of input identity and prediction", async () => {
+  const { compareKernelVerification, outputObservation } = await import("../../scripts/verify-builder-kernel.mjs");
+  const inputs = controlledAdvisoryInputs(outputObservation);
+  const report = compareKernelVerification(inputs);
+  const fixed = fixedPrediction(report);
+  assert.equal(fixed.prediction, "match");
+  assert.equal(fixed.inputIdentity, "match");
+  assert.equal(fixed.priorReference, inputs.priorAttempt.attemptId);
+  assert.ok(report.every(row => row.execution === "full" && row.inputIdentity === "match"));
+  assert.ok(report.filter(row => row !== fixed).every(row => row.prediction === "unproven"));
+
+  const scoped = { ...inputs, execution: { kind: "scoped", groups: expectedGroups.map(group => ({
+    group, execution: group === "test:cli" ? "run" : "outside scope",
+  })) } };
+  const scopedReport = compareKernelVerification(scoped);
+  assert.deepEqual(scopedReport.map(({ execution }) => execution), scoped.execution.groups.map(({ execution }) => execution));
+  assert.equal(fixedPrediction(scopedReport).prediction, "match");
+  const uncertainScope = { ...scoped, execution: { kind: "scoped", groups: scoped.execution.groups.slice(1) } };
+  assert.ok(compareKernelVerification(uncertainScope).every(row => row.execution === "full"));
+
+  for (const field of ["lockfilesSha256", "fixedRootsSha256", "platformSha256", "upstreamOutputsSha256"]) {
+    const changed = { ...inputs, currentManifest: { ...inputs.currentManifest, [field]: advisoryDigest("changed " + field) } };
+    const result = fixedPrediction(compareKernelVerification(changed));
+    assert.equal(result.execution, "full");
+    assert.equal(result.prediction, "miss");
+    assert.equal(result.inputIdentity, "miss");
+    assert.ok(result.reasons.includes("inputs-changed"));
+  }
+  for (const change of [{ mode: "fixed-visuals", fixedCommand: "verify:generated-visuals" }, { selection: "partial" }]) {
+    const priorAttempt = { ...inputs.priorAttempt, manifest: { ...inputs.priorAttempt.manifest, ...change } };
+    const result = fixedPrediction(compareKernelVerification({ ...inputs, priorAttempt, admittedPrior: controlledAdmission(priorAttempt) }));
+    assert.equal(result.prediction, "miss");
+  }
+  const missingInput = fixedPrediction(compareKernelVerification({ ...inputs,
+    currentManifest: { ...inputs.currentManifest, lockfilesSha256: null } }));
+  assert.equal(missingInput.inputIdentity, "unproven");
+  assert.equal(missingInput.prediction, "unproven");
+  const missing = fixedPrediction(compareKernelVerification({ execution: { kind: "full" }, currentManifest: null, priorAttempt: null }));
+  assert.equal(missing.execution, "full");
+  assert.equal(missing.prediction, "miss");
+  assert.equal(missing.inputIdentity, "unproven");
+  assert.ok(missing.reasons.includes("no-prior-attempt"));
+});
+
+test("advisory kernel comparison refuses accessor data without evaluating it", async () => {
+  const { compareKernelVerification, outputObservation } = await import("../../scripts/verify-builder-kernel.mjs");
+  let accessed = false;
+  const throwing = () => { accessed = true; throw new Error("fixtureSecretValueNeverRetain"); };
+  const top = controlledAdvisoryInputs(outputObservation);
+  Object.defineProperty(top, "execution", { enumerable: true, get: throwing });
+  assert.ok(compareKernelVerification(top).every(row => row.execution === "full" && row.prediction === "unproven"));
+
+  const prior = controlledAdvisoryInputs(outputObservation);
+  Object.defineProperty(prior.priorAttempt, "manifest", { enumerable: true, get: throwing });
+  const priorResult = fixedPrediction(compareKernelVerification(prior));
+  assert.equal(priorResult.execution, "full");
+  assert.equal(priorResult.prediction, "unproven");
+  assert.equal(priorResult.inputIdentity, "unproven");
+
+  const manifest = controlledAdvisoryInputs(outputObservation);
+  Object.defineProperty(manifest.currentManifest, "platformSha256", { enumerable: true, get: throwing });
+  assert.equal(fixedPrediction(compareKernelVerification(manifest)).prediction, "unproven");
+
+  const scope = controlledAdvisoryInputs(outputObservation);
+  Object.defineProperty(scope.execution, "kind", { enumerable: true, get: throwing });
+  assert.ok(compareKernelVerification(scope).every(row => row.execution === "full" && row.prediction === "unproven"));
+  assert.equal(accessed, false);
+});
+
+test("advisory kernel comparison rejects substituted cases and untrusted or incomplete prior attempts", async context => {
+  const { compareKernelVerification, outputObservation } = await import("../../scripts/verify-builder-kernel.mjs");
+  const browserCase = inputs => inputs.priorAttempt.fixedReceipts[0].cases.find(entry =>
+    entry.operation === "browser-preview" && entry.disposition === "passed");
+  for (const [name, mutate, prediction, reason] of [
+    ["equal-count substitution", inputs => { browserCase(inputs).caseSha256 = advisoryDigest("substituted browser case"); }, "miss", "case-identity-mismatch"],
+    ["required skip", inputs => { const entry = browserCase(inputs); entry.disposition = "skipped"; entry.skipReasonSha256 = advisoryDigest("new skip"); }, "miss", "case-outcome-mismatch"],
+    ["flaky case", inputs => { browserCase(inputs).disposition = "flaky"; }, "miss", "case-outcome-mismatch"],
+    ["missing case", inputs => { inputs.priorAttempt.fixedReceipts[0].cases.pop(); }, "unproven", "case-outcomes-unproven"],
+    ["case evidence unavailable", inputs => { inputs.priorAttempt.fixedReceipts[0].cases = null; }, "unproven", "case-outcomes-unproven"],
+    ["duplicate case", inputs => { const cases = inputs.priorAttempt.fixedReceipts[0].cases; cases[0] = cases[1]; }, "unproven", "case-outcomes-unproven"],
+    ["missing timing projection", inputs => { delete inputs.priorAttempt.fixedReceipts[0].evidence.timings; }, "unproven", "fixed-observation-unproven"],
+    ["altered operation trace", inputs => { inputs.priorAttempt.fixedReceipts[0].evidence.timings[0].operation = "unrecognized"; }, "unproven", "fixed-observation-unproven"],
+    ["torn journal", inputs => { inputs.priorAttempt.journal.state = "torn"; }, "unproven", "journal-unproven"],
+    ["duplicate journal group", inputs => { inputs.priorAttempt.journal.rows[1] = inputs.priorAttempt.journal.rows[0]; }, "unproven", "journal-unproven"],
+    ["multiple receipts", inputs => { inputs.priorAttempt.fixedReceipts.push(inputs.priorAttempt.fixedReceipts[0]); }, "unproven", "fixed-receipt-unproven"],
+    ["unconfirmed cleanup", inputs => { inputs.priorAttempt.terminal.cleanup = "unconfirmed"; }, "unproven", "cleanup-unconfirmed"],
+    ["cancelled attempt", inputs => { inputs.priorAttempt.terminal.exitCode = 130; inputs.priorAttempt.terminal.signal = "SIGINT"; }, "miss", "prior-cancelled"],
+    ["contradictory terminal", inputs => { inputs.priorAttempt.terminal.exitCode = 1; }, "unproven", "terminal-unproven"],
+    ["failed fixed group", inputs => {
+      inputs.priorAttempt.journal.rows.find(row => row.group === "verify:generated-skeletons").status = "failed";
+      inputs.priorAttempt.terminal.exitCode = 1;
+    }, "miss", "prior-fixed-failed"],
+    ["substituted fixed log", inputs => { inputs.priorAttempt.fixedReceipts[0].artifactSha256 = advisoryDigest("different log"); }, "unproven", "fixed-receipt-unproven"],
+  ]) await context.test(name, () => {
+    const inputs = controlledAdvisoryInputs(outputObservation);
+    mutate(inputs);
+    inputs.admittedPrior = controlledAdmission(inputs.priorAttempt);
+    const result = fixedPrediction(compareKernelVerification(inputs));
+    assert.equal(result.execution, "full");
+    assert.equal(result.inputIdentity, "match");
+    assert.equal(result.prediction, prediction);
+    assert.ok(result.reasons.includes(reason), JSON.stringify(result.reasons));
+  });
+
+  const missingAdmission = controlledAdvisoryInputs(outputObservation);
+  missingAdmission.admittedPrior = null;
+  assert.ok(fixedPrediction(compareKernelVerification(missingAdmission)).reasons.includes("prior-admission-unproven"));
+  const forged = controlledAdvisoryInputs(outputObservation);
+  forged.priorAttempt.fixedReceipts[0].cases[0].receiptSha256 = advisoryDigest("forged");
+  const forgedResult = fixedPrediction(compareKernelVerification(forged));
+  assert.equal(forgedResult.prediction, "unproven");
+  assert.ok(forgedResult.reasons.includes("prior-admission-unproven"));
+  const hidden = controlledAdvisoryInputs(outputObservation);
+  let serializerInvoked = false;
+  Object.defineProperty(hidden.priorAttempt.fixedReceipts[0].cases, "toJSON", {
+    value: () => {
+      serializerInvoked = true;
+      return controlledAdvisoryInputs(outputObservation).priorAttempt.fixedReceipts[0].cases;
+    },
+  });
+  hidden.priorAttempt.fixedReceipts[0].cases[0].receiptSha256 = advisoryDigest("hidden substitution");
+  assert.ok(fixedPrediction(compareKernelVerification(hidden)).reasons.includes("prior-admission-unproven"));
+  assert.equal(serializerInvoked, false);
+
+  const closedFailureElsewhere = controlledAdvisoryInputs(outputObservation);
+  closedFailureElsewhere.priorAttempt.journal.rows.find(row => row.group === "test:generated-jobs").status = "failed";
+  closedFailureElsewhere.priorAttempt.terminal.exitCode = 1;
+  closedFailureElsewhere.admittedPrior = controlledAdmission(closedFailureElsewhere.priorAttempt);
+  const closedPrediction = fixedPrediction(compareKernelVerification(closedFailureElsewhere));
+  assert.equal(closedPrediction.prediction, "match");
+  assert.equal(closedPrediction.execution, "full");
+
+  const incomplete = controlledAdvisoryInputs(outputObservation);
+  incomplete.expectedFixed.cases = [];
+  incomplete.currentManifest.expectedFixedSha256 = advisoryDigest(incomplete.expectedFixed);
+  incomplete.priorAttempt.manifest.expectedFixedSha256 = incomplete.currentManifest.expectedFixedSha256;
+  incomplete.admittedPrior = controlledAdmission(incomplete.priorAttempt);
+  assert.ok(fixedPrediction(compareKernelVerification(incomplete)).reasons.includes("expected-cases-unproven"));
+
+  const unbound = controlledAdvisoryInputs(outputObservation);
+  unbound.expectedFixed.cases.pop();
+  assert.ok(fixedPrediction(compareKernelVerification(unbound)).reasons.includes("expected-inventory-unproven"));
+});
+
+test("advisory kernel comparison independently validates both security receipts and freshness at evaluation", async context => {
+  const { compareKernelVerification, outputObservation } = await import("../../scripts/verify-builder-kernel.mjs");
+  for (const [name, mutate, prediction, reason] of [
+    ["missing audit", inputs => { inputs.priorAttempt.fixedReceipts[0].audits = null; }, "unproven", "audit-receipt-unproven"],
+    ["missing signatures", inputs => { inputs.priorAttempt.fixedReceipts[0].signatures = null; }, "unproven", "signature-receipt-unproven"],
+    ["missing audit freshness rule", inputs => { inputs.freshness.audits = null; }, "unproven", "audit-freshness-unproven"],
+    ["missing signature freshness rule", inputs => { inputs.freshness.signatures = null; }, "unproven", "signature-freshness-unproven"],
+    ["audit rule missing owner reference", inputs => { inputs.freshness.audits[0].ownerPolicySha256 = null; }, "unproven", "audit-freshness-unproven"],
+    ["signature rule missing owner reference", inputs => { inputs.freshness.signatures[0].ownerPolicySha256 = null; }, "unproven", "signature-freshness-unproven"],
+    ["expired audit", inputs => { inputs.freshness.audits[0].validThrough = 1250; }, "miss", "audit-freshness-expired"],
+    ["expired signature", inputs => { inputs.freshness.signatures[0].validThrough = 1250; }, "miss", "signature-freshness-expired"],
+    ["blocking audit", inputs => { inputs.priorAttempt.fixedReceipts[0].audits[0].thresholdExitCode = 1; }, "miss", "audit-outcome-mismatch"],
+    ["failed signature", inputs => { inputs.priorAttempt.fixedReceipts[0].signatures[0].exitCode = 1; }, "miss", "signature-outcome-mismatch"],
+    ["audit outside prior attempt", inputs => { inputs.priorAttempt.fixedReceipts[0].audits[0].observedAt = 800; }, "unproven", "audit-receipt-unproven"],
+    ["signatures outside prior attempt", inputs => { inputs.priorAttempt.fixedReceipts[0].signatures[0].observedAt = 1250; }, "unproven", "signature-receipt-unproven"],
+    ["different audit graph", inputs => { inputs.priorAttempt.fixedReceipts[0].audits[0].graphSha256 = advisoryDigest("other graph"); }, "miss", "audit-identity-mismatch"],
+    ["different signature policy", inputs => { inputs.priorAttempt.fixedReceipts[0].signatures[0].policySha256 = advisoryDigest("other policy"); }, "miss", "signature-identity-mismatch"],
+    ["signature freshness bound to another receipt", inputs => { inputs.freshness.signatures[0].receiptSha256 = advisoryDigest("different signature"); }, "unproven", "signature-freshness-unproven"],
+    ["audit reused as signature receipt", inputs => { const receipt = inputs.priorAttempt.fixedReceipts[0]; receipt.signatures[0].receiptSha256 = receipt.audits[0].receiptSha256; }, "unproven", "security-receipt-ambiguity"],
+  ]) await context.test(name, () => {
+    const inputs = controlledAdvisoryInputs(outputObservation);
+    mutate(inputs);
+    inputs.admittedPrior = controlledAdmission(inputs.priorAttempt);
+    const result = fixedPrediction(compareKernelVerification(inputs));
+    assert.equal(result.execution, "full");
+    assert.equal(result.inputIdentity, "match");
+    assert.equal(result.prediction, prediction);
+    assert.ok(result.reasons.includes(reason), JSON.stringify(result.reasons));
+  });
+  for (const [field, reason] of [["auditPolicySha256", "audit-policy-unproven"], ["signaturePolicySha256", "signature-policy-unproven"]]) {
+    const missingPolicy = controlledAdvisoryInputs(outputObservation);
+    missingPolicy.expectedFixed.security[0][field] = null;
+    missingPolicy.currentManifest.expectedFixedSha256 = advisoryDigest(missingPolicy.expectedFixed);
+    missingPolicy.priorAttempt.manifest.expectedFixedSha256 = missingPolicy.currentManifest.expectedFixedSha256;
+    missingPolicy.admittedPrior = controlledAdmission(missingPolicy.priorAttempt);
+    const result = fixedPrediction(compareKernelVerification(missingPolicy));
+    assert.equal(result.prediction, "unproven");
+    assert.ok(result.reasons.includes(reason));
+  }
+  const inputs = controlledAdvisoryInputs(outputObservation);
+  assert.equal(fixedPrediction(compareKernelVerification(inputs)).prediction, "match");
+  assert.equal(fixedPrediction(compareKernelVerification({ ...inputs, evaluatedAt: null })).prediction, "unproven");
+  assert.ok(fixedPrediction(compareKernelVerification({ ...inputs, evaluatedAt: 1100 })).reasons.includes("terminal-unproven"));
+  const evaluatedLater = fixedPrediction(compareKernelVerification({ ...inputs, evaluatedAt: 2001 }));
+  assert.equal(evaluatedLater.prediction, "miss");
+  assert.ok(evaluatedLater.reasons.includes("audit-freshness-expired"));
+  assert.ok(evaluatedLater.reasons.includes("signature-freshness-expired"));
+});
+
+test("the public kernel schedule and terminal remain independent of the advisory forecast", { timeout: 120000 }, async context => {
+  const { compareKernelVerification, outputObservation } = await import("../../scripts/verify-builder-kernel.mjs");
+  const forecasts = [
+    ["match", inputs => inputs],
+    ["miss", inputs => ({ ...inputs, currentManifest: { ...inputs.currentManifest, lockfilesSha256: advisoryDigest("new lock") } })],
+    ["unproven", inputs => { inputs.freshness.signatures = null; return inputs; }],
+  ];
+  for (const fail of [false, true]) {
+    let reference;
+    for (const [prediction, prepare] of forecasts) {
+      const forecast = fixedPrediction(compareKernelVerification(prepare(controlledAdvisoryInputs(outputObservation))));
+      assert.equal(forecast.execution, "full");
+      assert.equal(forecast.prediction, prediction);
+      const invocation = await fixtureInvocation(context, { failures: fail ? ["run test:generated-jobs"] : [] });
+      const result = await invocation.finish();
+      assert.deepEqual([result.code, result.signal], [fail ? 1 : 0, null]);
+      assert.deepEqual(result.trace, expectedCommands);
+      const { rows } = await readReport(invocation);
+      const observed = Object.values(rows).map(({ group, status, diagnostic, steps }) => ({
+        group, status, diagnostic, steps: steps.map(({ name, status, exitCode, signal, diagnostic, capture }) =>
+          ({ name, status, exitCode, signal, diagnostic, capture })),
+      }));
+      if (reference === undefined) reference = observed;
+      else assert.deepEqual(observed, reference);
+    }
+  }
 });
 
 test("missing, duplicate and unknown results cannot satisfy required coverage", async () => {
