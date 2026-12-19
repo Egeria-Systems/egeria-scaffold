@@ -2937,6 +2937,69 @@ async function recordSyntheticEnvironmentReceipt(input) {
   return input.arguments[0] === "--version" ? "11.28.1" : "";
 }
 
+test("application environment pnpm version refusals retain a failed command before later targets", async context => {
+  for (const [name, runVersion, code] of [
+    ["wrong version", async () => "11.28.0\n", "PNPM_VERSION_INVALID"],
+    ["invalid output type", async () => null, "VERIFICATION_FAILED"],
+    ["command failure", async () => { throw new Error("PRIVATE_VERSION_CAUSE"); }, "PNPM_VERSION_INVALID"],
+  ]) await context.test(name, async childContext => {
+    const { parent, source } = await createEnvironmentFailureFixture(childContext);
+    const stateBefore = await readFile(join(source, ".egeria/state.json"));
+    const lockBefore = await readFile(join(source, "pnpm-lock.yaml"));
+    const calls = [];
+    let owner;
+    let failure;
+    let exports = 0;
+    await assert.rejects(verifyApplicationEnvironmentProjectForTesting(source, {
+      createOwner: async () => { owner = await createKnownOwner(parent); return owner; },
+      derivePnpmToolEnvironment: async () => ({}),
+      runCommand: async input => {
+        calls.push({ arguments: input.arguments, target: input.environment.APPLICATION_ENVIRONMENT, cwd: input.cwd });
+        return runVersion();
+      },
+      captureVisualArtifacts: async () => { exports++; },
+    }), error => { failure = error; return true; });
+    assert.deepEqual(formatGeneratedFixtureFailure(failure), { ok: false, code });
+    if (code === "PNPM_VERSION_INVALID") {
+      assert.equal(failure.code, code);
+      assert.equal(failure.message, "Generated fixture verification failed: " + code);
+    } else {
+      assert.ok(failure instanceof TypeError, "preserve the existing invalid-output failure");
+    }
+    assert.deepEqual(failure.verificationFailure, {
+      code, profile: "app", target: "development", services: { jobs: true, persistence: true, email: false },
+    });
+    assert.equal(failure.retainedEvidencePath, owner.path);
+    assert.deepEqual(calls, [{ arguments: ["--version"], target: "development", cwd: join(owner.path, "development-project") }]);
+    assert.equal(exports, 0);
+    assert.deepEqual((await readdir(owner.path)).sort(), [
+      "development-project", "development-support", "verification-failure.json",
+    ]);
+    const receiptPath = join(owner.path, "verification-failure.json");
+    const content = await readFile(receiptPath, "utf8");
+    const retained = JSON.parse(content);
+    assert.equal(retained.failureCode, code);
+    assert.deepEqual(retained.verificationFailure, failure.verificationFailure);
+    assert.deepEqual(retained.completedTargets, []);
+    assertElapsed(retained.attemptedCommands);
+    assert.deepEqual(retained.attemptedCommands.map(({ durationMs, ...entry }) => entry), [
+      { operation: "pnpm-version", disposition: "failed" },
+    ]);
+    assertElapsed(retained.timings);
+    assert.deepEqual(retained.timings.map(({ durationMs, ...entry }) => entry), [
+      { target: "batch", operation: "owner-creation", disposition: "passed" },
+      { target: "development", operation: "fixture-copy", disposition: "passed" },
+      { target: "development", operation: "support-creation", disposition: "passed" },
+      { target: "batch", operation: "source-recheck", disposition: "passed" },
+    ]);
+    assert.equal(retained.owner.path, owner.path);
+    assert.equal((await lstat(receiptPath)).mode & 0o777, 0o600);
+    assert.doesNotMatch(content, /11\.28\.0|PRIVATE_VERSION_CAUSE/u);
+    assert.deepEqual(await readFile(join(source, ".egeria/state.json")), stateBefore);
+    assert.deepEqual(await readFile(join(source, "pnpm-lock.yaml")), lockBefore);
+  });
+});
+
 test("application environment preview failures retain sanitized diagnostics and the failing target", async context => {
   for (const email of [false, true]) {
     const { parent, source } = await createEnvironmentFailureFixture(context, email);

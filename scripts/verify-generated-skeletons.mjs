@@ -2841,13 +2841,17 @@ export async function verifyApplicationEnvironmentProjectForTesting(root, adapte
         ...syntheticApplicationEnvironment(selected, project.value.capabilitySettings, target, siteOrigin) };
       const commands = [];
       const run = (arguments_, failureCode, commandEnvironment = environment) => measureElapsed(
-        () => runExpectedCommand(adapters.runCommand, { executable: "pnpm", arguments: arguments_, cwd: validationRoot, environment: commandEnvironment, timeout: commandTimeoutMilliseconds }, failureCode),
+        async () => {
+          const output = await runExpectedCommand(adapters.runCommand, { executable: "pnpm", arguments: arguments_, cwd: validationRoot, environment: commandEnvironment, timeout: commandTimeoutMilliseconds }, failureCode);
+          if (failureCode === "PNPM_VERSION_INVALID" && output.trim() !== requiredPnpmVersion) fail(failureCode);
+          return output;
+        },
         (disposition, durationMs) => {
           attemptedCommands.push({ operation: verificationOperation(failureCode, arguments_), disposition, durationMs });
           if (disposition === "passed") commands.push({ arguments: arguments_, status: "passed", durationMs });
         },
       );
-      if ((await run(["--version"], "PNPM_VERSION_INVALID")).trim() !== requiredPnpmVersion) fail("PNPM_VERSION_INVALID");
+      await run(["--version"], "PNPM_VERSION_INVALID");
       await run(["install", "--frozen-lockfile", "--store-dir", support.store], "FROZEN_INSTALL_FAILED");
       await run(["--dir", "apps/web", "run", "browser:install"], "BROWSER_INSTALL_FAILED");
       if (target === "development") {
