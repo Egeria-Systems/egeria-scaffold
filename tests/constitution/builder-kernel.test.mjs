@@ -112,6 +112,7 @@ if (fixture.repairDiagnostics && command === "run typecheck:builder") {
   process.exit(2);
 }
 if (command === "run verify:generated-skeletons" && fixture.skeletonFailures) {
+  for (const receipt of fixture.fixedReceipts ?? []) console.log(JSON.stringify(receipt));
   console.log(JSON.stringify(fixture.skeletonFailures[0]));
   console.error(fixture.skeletonFailures[0].code);
   console.error('{"ok":false,"code":"PEER_DEPENDENCY_CHECK_FAILED",');
@@ -131,7 +132,9 @@ if (command === "run verify:generated-skeletons" && fixture.skeletonFailures) {
     console.error(JSON.stringify(fixture.skeletonFailures[0]));
   }
   if (command === "run verify:generated-skeletons" || command === "run verify:generated-visuals") {
-    console.log(JSON.stringify({
+    if (fixture.fixedReceipts) {
+      for (const receipt of fixture.fixedReceipts) console.log(JSON.stringify(receipt));
+    } else console.log(JSON.stringify({
       ok: true, fixtures: ["portfolio", "fixtureSecretValueNeverRetain"],
       workerIntegration: { executed: [], skipped: ["portfolio"] },
       bindingIntegration: { executed: [], skipped: ["portfolio"] },
@@ -412,9 +415,55 @@ async function readReport(invocation, previousDirectory) {
   return { directory, rows: Object.fromEntries(rows.map(row => [row.group, row])) };
 }
 
+function completeFixedReceipt(includeVisual = false) {
+  const fixtures = generatedFixtureContracts.map(({ identifier }) => identifier);
+  const workerIntegration = { executed: [], skipped: [] };
+  const bindingIntegration = { executed: [], skipped: [] };
+  const appBuildEvidence = [];
+  const timings = [];
+  const add = (fixture, operation, disposition = "passed", durationMs = 5) =>
+    timings.push({ fixture, operation, disposition, durationMs });
+  add("batch", "source-inspection");
+  add("batch", "owner-creation");
+  for (const contract of generatedFixtureContracts) {
+    const fixture = contract.identifier;
+    const worker = contract.expectedCapabilities.includes("app-foundation");
+    const binding = contract.expectedCapabilities.includes("application-persistence");
+    const jobs = contract.expectedCapabilities.includes("background-job-delivery");
+    workerIntegration[worker ? "executed" : "skipped"].push(fixture);
+    bindingIntegration[binding ? "executed" : "skipped"].push(fixture);
+    if (worker) appBuildEvidence.push({ fixture, worker: { sha256: "a".repeat(64), path: "fixtureSecretValueNeverRetain" } });
+    for (const operation of [
+      "fixture-copy", "support-creation", "browser-proof-prepare", "pnpm-version", "frozen-install",
+      "peer-dependencies", "dependency-audit", "registry-signatures", "lint", ...(binding ? ["clean-typecheck"] : []),
+      "cloudflare-types", "typecheck", "unit-tests", "component-tests", "deployment-contracts", "application-environment",
+      ...(jobs ? ["job-configuration"] : []), "next-build", "opennext-build", ...(jobs ? ["job-bundle"] : []),
+      "prepared-artifact-record",
+    ]) add(fixture, operation);
+    add(fixture, "worker-integration", worker ? "passed" : "inapplicable");
+    if (worker) add(fixture, "app-build-inspection");
+    add(fixture, "binding-integration", binding ? "passed" : "inapplicable", binding ? 5 : 0);
+    for (const operation of [
+      "prepared-artifact-verify", "browser-install", "transport-contracts", "browser-development",
+      "browser-preview", ...(includeVisual && contract.visualRegression ? ["visual-regression"] : []), "prepared-artifact-verify",
+    ]) add(fixture, operation);
+  }
+  add("batch", "source-recheck");
+  add("batch", "cleanup");
+  return {
+    ok: true, status: "completed", fixtures, workerIntegration, bindingIntegration, appBuildEvidence,
+    auditDispositions: fixtures.map((fixture, index) => ({ fixture, status: "passed",
+      rawExitCode: 1, thresholdExitCode: 0, artifactDirectory: "audit-" + String(index).padStart(6, "0") })),
+    ...(includeVisual ? { visualComparisons: generatedFixtureContracts.filter(contract => contract.visualRegression)
+      .map(({ identifier: fixture }) => ({ fixture, passedCases: 2 })) } : {}),
+    timings,
+  };
+}
+
 test("the public kernel command finishes independent groups after failures", { timeout: 60000 }, async context => {
   const invocation = await fixtureInvocation(context, {
     failures: ["run test:constitution", coreBuild, "run test:generated-jobs"],
+    fixedReceipts: [completeFixedReceipt(), completeFixedReceipt()],
   });
   const result = await invocation.finish();
   assert.equal(result.trace[0], "run test:constitution",
@@ -456,6 +505,9 @@ test("the public kernel command finishes independent groups after failures", { t
   }
   assert.equal(rows["test:builder-core"].status, "passed");
   assert.equal(rows["verify:generated-skeletons"].status, "passed");
+  const fixedLog = await readFile(rows["verify:generated-skeletons"].steps[0].log, "utf8");
+  assert.equal(fixedLog.split("\n").filter(line => line.startsWith('stdout {"fixtures":')).length, 2);
+  assert.doesNotMatch(fixedLog, /"timings"|fixtureSecretValueNeverRetain/u);
   assert.equal(rows["changeset:status"].status, "passed");
 });
 
@@ -494,7 +546,7 @@ test("the public kernel report retains generated skeleton failure codes", { time
   const unknownCode = "UNRECOGNIZED_FIXTURE_FAILURE";
   skeletonFailures.push({ ok: false, code: unknownCode, privateValue });
 
-  const invocation = await fixtureInvocation(context, { skeletonFailures });
+  const invocation = await fixtureInvocation(context, { skeletonFailures, fixedReceipts: [completeFixedReceipt()] });
   const result = await invocation.finish();
   const { rows } = await readReport(invocation);
   const group = rows["verify:generated-skeletons"];
@@ -509,6 +561,8 @@ test("the public kernel report retains generated skeleton failure codes", { time
   const diagnostics = log.split("\n").filter(line => line.startsWith("stderr "));
   assert.deepEqual(diagnostics, commandFailures.map(([, code]) => "stderr " + code));
   assert.doesNotMatch(log, /^stdout .*CLOUDFLARE_TYPE_GENERATION_FAILED/mu);
+  assert.equal(log.split("\n").filter(line => line.startsWith('stdout {"fixtures":')).length, 1);
+  assert.doesNotMatch(log, /"timings"/u);
   const laterLog = await readFile(rows["changeset:status"].steps[0].log, "utf8");
   assert.doesNotMatch(laterLog, /CLOUDFLARE_TYPE_GENERATION_FAILED/u);
   const retained = [log, laterLog, JSON.stringify(rows), result.stdout, result.stderr].join("\n");
@@ -570,10 +624,16 @@ test("the public kernel command runs each required group in reader-before-writer
   assert.match(skeletonLog, /"artifactDirectory":"audit-abc123"/u);
   assert.doesNotMatch(skeletonLog, /fixtureSecretValueNeverRetain/u);
   const firstReport = await snapshotReport(directory);
-  const second = await fixtureInvocation(context, {}, first.reports);
+  const receipt = completeFixedReceipt();
+  const second = await fixtureInvocation(context, { fixedReceipts: [receipt] }, first.reports);
   assert.equal((await second.finish()).code, 0);
   const secondReport = await readReport(second, directory);
   assert.notEqual(secondReport.directory, directory);
+  const timedLog = await readFile(secondReport.rows["verify:generated-skeletons"].steps[0].log, "utf8");
+  const timedEvidence = JSON.parse(timedLog.split("\n").find(line => line.startsWith('stdout {"fixtures":')).slice(7));
+  assert.ok(Array.isArray(timedEvidence.timings), "complete fixed timing evidence is required");
+  assert.deepEqual(timedEvidence.timings, receipt.timings);
+  assert.doesNotMatch(timedLog, /fixtureSecretValueNeverRetain/u);
   assert.deepEqual(await snapshotReport(directory), firstReport);
 });
 
@@ -594,6 +654,66 @@ test("fixed verifier receipts recognize canonical IDs without historical fixture
   assert.deepEqual(evidence.bindingIntegration, { executed: [], skipped: ["portfolio"] });
   assert.deepEqual(evidence.auditDispositions, [{ fixture: "portfolio", status: "passed", artifactDirectory: "audit-abc123" }]);
   assert.doesNotMatch(observation.text, /app-calendly|former-fixture|fixtureSecretValueNeverRetain/u);
+});
+
+test("fixed timing filter accepts the exact ordered observation with known integrations", async () => {
+  const { outputObservation } = await import("../../scripts/verify-builder-kernel.mjs");
+  for (const includeVisual of [false, true]) {
+    const receipt = completeFixedReceipt(includeVisual);
+    const observation = outputObservation(JSON.stringify(receipt), true, false, includeVisual);
+    const evidence = JSON.parse(observation.text);
+    assert.ok(Array.isArray(evidence.timings), "complete fixed timing evidence is required");
+    assert.deepEqual(evidence.timings, receipt.timings);
+    assert.deepEqual(evidence.workerIntegration, receipt.workerIntegration);
+    assert.deepEqual(evidence.bindingIntegration, receipt.bindingIntegration);
+    assert.deepEqual(evidence.auditDispositions, receipt.auditDispositions);
+    assert.deepEqual(evidence.appBuildEvidence, receipt.appBuildEvidence.map(({ fixture, worker }) => ({ fixture, workerSha256: worker.sha256 })));
+    assert.doesNotMatch(observation.text, /fixtureSecretValueNeverRetain/u);
+    assert.doesNotMatch(observation.legacyText, /"timings"|fixtureSecretValueNeverRetain/u);
+  }
+});
+
+test("fixed timing filter refuses malformed or incomplete observations without disclosing their input", async () => {
+  const { outputObservation } = await import("../../scripts/verify-builder-kernel.mjs");
+  const privateValue = "fixtureSecretValueNeverRetain";
+  for (const mutate of [
+    receipt => { delete receipt.timings; },
+    receipt => { receipt.timings = {}; },
+    receipt => { receipt.timings[0].fixture = privateValue; },
+    receipt => { receipt.timings[0].operation = privateValue; },
+    receipt => { receipt.timings[0].disposition = privateValue; },
+    receipt => { receipt.timings[0].disposition = "failed"; },
+    receipt => { receipt.timings[0].privateValue = privateValue; },
+    receipt => { receipt.timings[0].durationMs = -1; },
+    receipt => { receipt.timings[0].durationMs = 0.5; },
+    receipt => { receipt.timings[0].durationMs = "5"; },
+    receipt => { receipt.timings[0].durationMs = Number.MAX_SAFE_INTEGER + 1; },
+    receipt => { receipt.timings.push(receipt.timings[0]); },
+    receipt => { receipt.timings.splice(receipt.timings.findIndex(entry => entry.operation === "prepared-artifact-verify"), 1); },
+    receipt => { [receipt.timings[0], receipt.timings[1]] = [receipt.timings[1], receipt.timings[0]]; },
+    receipt => { receipt.fixtures.push(privateValue); },
+    receipt => { receipt.fixtures[0] = receipt.fixtures[1]; },
+    receipt => { receipt.workerIntegration.executed.push(receipt.workerIntegration.executed[0]); },
+    receipt => { receipt.bindingIntegration.skipped.push(receipt.bindingIntegration.executed[0]); },
+    receipt => { receipt.bindingIntegration.skipped.pop(); },
+    receipt => { receipt.auditDispositions[0].fixture = privateValue; },
+    receipt => { receipt.auditDispositions[0].artifactDirectory = receipt.auditDispositions[1].artifactDirectory; },
+    receipt => { receipt.auditDispositions[0].thresholdExitCode = 1; },
+    receipt => { receipt.appBuildEvidence[0].fixture = receipt.appBuildEvidence[1].fixture; },
+    receipt => { receipt.appBuildEvidence[0].worker.sha256 = privateValue; },
+    receipt => { receipt.appBuildEvidence.pop(); },
+    receipt => { receipt.status = "failed"; },
+  ]) {
+    const receipt = completeFixedReceipt();
+    mutate(receipt);
+    const observation = outputObservation(JSON.stringify(receipt), true, false, false);
+    assert.equal(JSON.parse(observation.text).timings, undefined);
+    assert.doesNotMatch(observation.text, /fixtureSecretValueNeverRetain/u);
+  }
+  const wrongMode = outputObservation(JSON.stringify(completeFixedReceipt(true)), true, false, false);
+  assert.equal(JSON.parse(wrongMode.text).timings, undefined);
+  const oversized = { ...completeFixedReceipt(), ignored: "x".repeat(1024 * 1024) };
+  assert.equal(outputObservation(JSON.stringify(oversized), true, false, false), undefined);
 });
 
 test("the public kernel replaces only fixed-root verification when fixed visuals are requested", { timeout: 60000 }, async context => {

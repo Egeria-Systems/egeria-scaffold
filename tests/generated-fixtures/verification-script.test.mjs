@@ -20,6 +20,7 @@ import filesystem, {
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import test from "node:test";
@@ -83,18 +84,87 @@ async function copyFixedFixtureRepository(root) {
   }
 }
 
+function assertElapsed(entries) {
+  assert.ok(Array.isArray(entries) && entries.length > 0, "elapsed observations are required");
+  for (const { durationMs } of entries) assert.ok(Number.isSafeInteger(durationMs) && durationMs >= 0);
+}
+
+function assertFixedTimingTrace(result, calls) {
+  assertElapsed(result.timings);
+  const expected = [
+    { fixture: "batch", operation: "source-inspection", disposition: "passed" },
+    { fixture: "batch", operation: "owner-creation", disposition: "passed" },
+  ];
+  for (const fixture of result.fixtures) {
+    const fixtureCalls = calls.filter(({ cwd }) => basename(cwd) === fixture + "-project");
+    const worker = result.workerIntegration.executed.includes(fixture);
+    const binding = result.bindingIntegration.executed.includes(fixture);
+    const observe = (operation, disposition = "passed") => expected.push({ fixture, operation, disposition });
+    for (const operation of ["fixture-copy", "support-creation", "browser-proof-prepare"]) observe(operation);
+    let typeChecked = false;
+    for (const { arguments: arguments_ } of fixtureCalls) {
+      const command = arguments_.join(" ");
+      const operation = arguments_[0] === "install" ? "frozen-install"
+        : arguments_.includes("check:prepared-artifact") ? "prepared-artifact-" + arguments_[4]
+        : arguments_.includes("--dry-run") ? "job-bundle"
+        : command === "run typecheck" ? (binding && !typeChecked ? "clean-typecheck" : "typecheck")
+        : ({
+          "--version": "pnpm-version",
+          "peers check": "peer-dependencies",
+          "audit --audit-level info --json": "dependency-audit",
+          "audit signatures": "registry-signatures",
+          "run lint": "lint",
+          "--dir apps/web run cf-typegen": "cloudflare-types",
+          "run test:unit": "unit-tests",
+          "run test:component": "component-tests",
+          "--dir apps/web run test:deployment-contracts": "deployment-contracts",
+          "--dir apps/web run check:environment": "application-environment",
+          "--dir apps/web exec node scripts/check-job-delivery.mjs local": "job-configuration",
+          "run build": "next-build",
+          "--dir apps/web exec opennextjs-cloudflare build --skipNextBuild": "opennext-build",
+          "--dir apps/web run --if-present test:integration:cloudflare": "worker-integration",
+          "--dir apps/web run test:integration:bindings": "binding-integration",
+          "--dir apps/web run browser:install": "browser-install",
+          "--dir apps/web run test:transport": "transport-contracts",
+          "--dir apps/web run test:e2e:dev": "browser-development",
+          "--dir apps/web run test:e2e:preview": "browser-preview",
+          "--dir apps/web run test:visual": "visual-regression",
+        })[command];
+      assert.ok(operation, "each actual command has an independently identified operation");
+      if (command === "run typecheck") typeChecked = true;
+      observe(operation, operation === "worker-integration" && !worker ? "inapplicable" : "passed");
+      if (operation === "worker-integration") {
+        if (worker) observe("app-build-inspection");
+        if (!binding) observe("binding-integration", "inapplicable");
+      }
+    }
+  }
+  expected.push(
+    { fixture: "batch", operation: "source-recheck", disposition: "passed" },
+    { fixture: "batch", operation: "cleanup", disposition: "passed" },
+  );
+  assert.deepEqual(result.timings.map(({ durationMs, ...entry }) => entry), expected);
+  assert.ok(result.timings.filter(entry => entry.operation === "binding-integration" && entry.disposition === "inapplicable")
+    .every(entry => entry.durationMs === 0));
+}
+
 test("fixed verification reads complete fixture roots without reconstruction inputs", async context => {
   const parent = await mkdtemp(join(tmpdir(), "egeria-fixed-fixture-roots-"));
   context.after(() => rm(parent, { recursive: true, force: true }));
   const inputs = join(parent, "inputs");
   await copyFixedFixtureRepository(inputs);
   const identifier = generatedFixtureContracts.at(-1).identifier;
+  const calls = [];
   const result = await verifySkeletons({
     createOwner: () => createKnownOwner(parent),
-    runCommand: successfulCommand,
-    runAudit: async () => ({ status: "passed", rawExitCode: 0, thresholdExitCode: 0 }),
+    runCommand: async input => { calls.push(input); return successfulCommand(input); },
+    runAudit: async input => {
+      calls.push(input);
+      return { status: "passed", rawExitCode: 0, thresholdExitCode: 0 };
+    },
   }, { includeVisual: false, fromFixture: identifier }, inputs);
   assert.deepEqual(result.fixtures, [identifier]);
+  assertFixedTimingTrace(result, calls);
   assert.deepEqual(result.workerIntegration, { executed: [identifier], skipped: [] });
   assert.deepEqual(result.bindingIntegration, { executed: [identifier], skipped: [] });
   assert.deepEqual((await readdir(parent)).sort(), ["inputs"]);
@@ -265,15 +335,29 @@ test("skeleton verification accepts below-threshold findings while preserving ra
   const parent = await mkdtemp(join(tmpdir(), "egeria-audit-threshold-"));
   t.after(() => rm(parent, { recursive: true, force: true }));
   const commands = [];
+  const calls = [];
   const result = await verifyGeneratedSkeletonsForTesting({
     createOwner: () => createKnownOwner(parent),
-    runCommand: successfulCommand,
+    runCommand: async input => {
+      calls.push(input);
+      if (basename(input.cwd) === "portfolio-project" && input.arguments[0] === "install") await delay(45);
+      return successfulCommand(input);
+    },
     runAudit: async input => {
+      calls.push(input);
       commands.push(input.arguments);
-      return { status: "passed", rawExitCode: 1, thresholdExitCode: 0 };
+      return { status: "passed", rawExitCode: 1, thresholdExitCode: 0,
+        artifactDirectory: "audit-" + String(commands.length).padStart(6, "0") };
     },
   });
   assert.deepEqual(result.fixtures, generatedFixtureContracts.map(contract => contract.identifier));
+  assertFixedTimingTrace(result, calls);
+  const install = result.timings.find(entry => entry.fixture === "portfolio" && entry.operation === "frozen-install");
+  assert.ok(install.durationMs >= 35, "elapsed time includes the actual awaited adapter call");
+  const { outputObservation } = await import("../../scripts/verify-builder-kernel.mjs");
+  const projected = JSON.parse(outputObservation(JSON.stringify(result), true, false, false).text);
+  assert.deepEqual(projected.timings, result.timings);
+  assert.ok(projected.auditDispositions.every(receipt => receipt.rawExitCode === 1 && receipt.thresholdExitCode === 0));
   assert.equal(result.auditDispositions.length, generatedFixtureContracts.length);
   assert.equal(result.auditDispositions.every(receipt => receipt.status === "passed" && receipt.rawExitCode === 1 && receipt.thresholdExitCode === 0), true);
   assert.equal(result.status, "completed");
@@ -1381,13 +1465,16 @@ test("fixed verification runs and reports only its admitted shard", async contex
   const audited = [];
   const visual = [];
   const installed = new Set();
+  const calls = [];
   const result = await verifySkeletons({
     createOwner: () => createKnownOwner(parent),
-    runAudit: async ({ cwd }) => {
-      audited.push(basename(cwd));
+    runAudit: async input => {
+      calls.push(input);
+      audited.push(basename(input.cwd));
       return { status: "passed", rawExitCode: 0, thresholdExitCode: 0 };
     },
     runCommand: async input => {
+      calls.push(input);
       const fixture = basename(input.cwd);
       if (input.arguments.includes("--frozen-lockfile")) installed.add(fixture);
       if (input.arguments.includes("test:visual")) visual.push(fixture);
@@ -1397,6 +1484,7 @@ test("fixed verification runs and reports only its admitted shard", async contex
   const expected = ["portfolio-calendly", "app", "app-persistence-email"];
   const roots = expected.map(identifier => `${identifier}-project`);
   assert.deepEqual(result.fixtures, expected);
+  assertFixedTimingTrace(result, calls);
   assert.deepEqual([...installed], roots);
   assert.deepEqual(audited, roots);
   assert.deepEqual(result.auditDispositions.map(({ fixture }) => fixture), expected);
@@ -2288,7 +2376,8 @@ test("live verification uses fixed copies, a minimal environment, and exact comm
       },
     });
 
-    const { appBuildEvidence, auditDispositions, status, ...verification } = result;
+    const { appBuildEvidence, auditDispositions, status, timings, ...verification } = result;
+    assertFixedTimingTrace({ ...result, timings }, commands);
     assert.equal(status, "completed");
     assert.deepEqual(auditDispositions.map(({ fixture }) => fixture), result.fixtures);
     assert.equal(auditDispositions.every(audit => audit.status === "passed" && audit.rawExitCode === 0), true);
@@ -2766,6 +2855,7 @@ test("candidate verification builds each target before recording and never rebui
     derivePnpmToolEnvironment: async executable => { assert.equal(executable, "pnpm"); return { VOLTA_HOME: "/synthetic/volta", VOLTA_FEATURE_PNPM: "1" }; },
     runCommand: async input => {
       calls.push(input);
+      if (input.environment.APPLICATION_ENVIRONMENT === "staging" && input.arguments.includes("--skipNextBuild")) await delay(45);
       if (input.arguments.includes("record")) {
         await mkdir(join(input.cwd, "apps/web/.open-next"), { recursive: true });
         await writeFile(join(input.cwd, "apps/web/.open-next/prepared-artifact.json"), JSON.stringify({ syntheticHarnessFixture: true, target: input.environment.APPLICATION_ENVIRONMENT }));
@@ -2774,8 +2864,23 @@ test("candidate verification builds each target before recording and never rebui
     },
   });
   assert.deepEqual(result.targets.map(value => value.target), ["development", "staging", "production"]);
+  assertElapsed(result.timings);
+  assert.deepEqual(result.timings.map(({ durationMs, ...entry }) => entry), [
+    { target: "batch", operation: "owner-creation", disposition: "passed" },
+    ...["development", "staging", "production"].flatMap(target => [
+      { target, operation: "fixture-copy", disposition: "passed" },
+      { target, operation: "support-creation", disposition: "passed" },
+    ]),
+    { target: "batch", operation: "source-recheck", disposition: "passed" },
+    { target: "batch", operation: "cleanup", disposition: "passed" },
+  ]);
   for (const target of ["development", "staging", "production"]) {
     const commands = calls.filter(value => value.environment.APPLICATION_ENVIRONMENT === target);
+    const observed = result.targets.find(entry => entry.target === target).commands;
+    assertElapsed(observed);
+    assert.deepEqual(observed.map(({ durationMs, ...entry }) => entry),
+      commands.map(({ arguments: arguments_ }) => ({ arguments: arguments_, status: "passed" })));
+    if (target === "staging") assert.ok(observed.find(entry => entry.arguments.includes("--skipNextBuild")).durationMs >= 35);
     const record = commands.findIndex(value => value.arguments.includes("record"));
     assert.ok(record > commands.findIndex(value => value.arguments.includes("--skipNextBuild")));
     assert.ok(commands.slice(record + 1).some(value => value.arguments.includes("test:e2e:preview")));
@@ -2850,6 +2955,7 @@ test("application environment preview failures retain sanitized diagnostics and 
           await writeFile(join(logs, "wrangler-2026-09-13_12-01-00.log"), "Error in ProxyController: Error inside ProxyWorker\nNetwork connection lost. Authorization: Bearer PRIVATE_TOKEN");
           await mkdir(join(input.cwd, "apps/web/playwright-report"), { recursive: true });
           await writeFile(join(input.cwd, "apps/web/playwright-report/index.html"), "PRIVATE_REPORT_CONTENT");
+          await delay(45);
           throw Object.assign(new Error("PRIVATE_CAUSE"), {
             code: 7, signal: "SIGTERM", killed: true,
             stdout: `PRIVATE_STDOUT ${syntheticHome}`, stderr: "ECONNREFUSED Cookie: PRIVATE_COOKIE",
@@ -2872,6 +2978,25 @@ test("application environment preview failures retain sanitized diagnostics and 
     const retained = JSON.parse(await readFile(join(owner.path, "verification-failure.json"), "utf8"));
     assert.deepEqual(retained.verificationFailure, failure.verificationFailure);
     assert.deepEqual(retained.completedTargets.map(({ target }) => target), ["development"]);
+    assertElapsed(retained.completedTargets[0].commands);
+    assertElapsed(retained.attemptedCommands);
+    assert.deepEqual(retained.attemptedCommands.map(({ durationMs, ...entry }) => entry), [
+      ...["pnpm-version", "frozen-install", "browser-install", "application-environment", "next-build", "opennext-build",
+        "job-bundle", "prepared-artifact-record", "worker-integration", "binding-integration", "prepared-artifact-verify"]
+        .map(operation => ({ operation, disposition: "passed" })),
+      { operation: "browser-preview", disposition: "failed" },
+    ]);
+    assert.ok(retained.attemptedCommands.at(-1).durationMs >= 35);
+    assertElapsed(retained.timings);
+    assert.deepEqual(retained.timings.map(({ durationMs, ...entry }) => entry), [
+      { target: "batch", operation: "owner-creation", disposition: "passed" },
+      ...["development", "staging"].flatMap(target => [
+        { target, operation: "fixture-copy", disposition: "passed" },
+        { target, operation: "support-creation", disposition: "passed" },
+      ]),
+      { target: "batch", operation: "source-recheck", disposition: "passed" },
+    ]);
+    assert.doesNotMatch(JSON.stringify(retained.attemptedCommands) + JSON.stringify(retained.timings), /PRIVATE_|Authorization|\/Users\/|arguments|cwd|path/u);
     assert.equal(retained.owner.path, owner.path);
     assert.equal((await lstat(join(owner.path, "verification-failure.json"))).mode & 0o777, 0o600);
     assert.equal(await readFile(join(owner.path, "staging-project/apps/web/.open-next/prepared-artifact.json"), "utf8"), "synthetic-staging-receipt");
@@ -2885,7 +3010,7 @@ test("application environment preview failures retain sanitized diagnostics and 
     const previewReport = await readFile(join(report, "preview-diagnostics.json"), "utf8");
     assert.deepEqual(JSON.parse(previewReport), diagnostics);
     const publicContent = JSON.stringify(failure.verificationFailure) + failureReport + previewReport;
-    assert.doesNotMatch(publicContent, /PRIVATE_|Authorization|Cookie|Bearer|\/Users\/|retainedEvidencePath|owner|environmentKeys|arguments|stack|cause/u);
+    assert.doesNotMatch(publicContent, /PRIVATE_|Authorization|Cookie|Bearer|\/Users\/|retainedEvidencePath|owner|environmentKeys|arguments|attemptedCommands|timings|durationMs|stack|cause/u);
     assert.equal(publicContent.includes(parent), false);
     assert.equal(await readFile(join(report, "playwright-report/index.html"), "utf8"), "PRIVATE_REPORT_CONTENT");
   }

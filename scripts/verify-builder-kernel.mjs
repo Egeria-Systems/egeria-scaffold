@@ -6,12 +6,13 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 
-import { generatedFixtureContracts } from "./verify-generated-skeletons.mjs";
+import { generatedFixtureContracts, projectFixedVerificationEvidence } from "./verify-generated-skeletons.mjs";
 
 const fixedRootGroup = "verify:generated-skeletons";
 const fixedVisualScript = "verify:generated-visuals";
 const fixedVisualFixtures = ["app", "portfolio-calendly", "portfolio", "site"];
 const fixtureNames = new Set(generatedFixtureContracts.map(({ identifier }) => identifier));
+const fixedReceiptLineLimit = 1024 * 1024;
 
 const requiredGroups = [
   "test:constitution", "test:package-boundaries", "build:builder",
@@ -80,7 +81,26 @@ function skeletonEvidence(text, withVisuals) {
     return verifiedFixtures.includes(fixture) && matches.length === 1 && matches[0].passedCases === 2
       ? [{ fixture, passedCases: 2 }] : [];
   });
-  return {
+  // Validate the raw populations before filtering unknown or repeated identities.
+  // The existing content-safe subset remains available when timing evidence is unproven.
+  let complete;
+  if (result.status === "completed" && result.fixtures.length === fixtureNames.size &&
+    audits.length === fixtureNames.size && builds.length <= fixtureNames.size) {
+    const projected = projectFixedVerificationEvidence({
+      fixtures: result.fixtures,
+      workerIntegration: result.workerIntegration,
+      bindingIntegration: result.bindingIntegration,
+      auditDispositions: audits.map(audit => ({
+        fixture: audit?.fixture, status: audit?.status, rawExitCode: audit?.rawExitCode,
+        thresholdExitCode: audit?.thresholdExitCode, artifactDirectory: audit?.artifactDirectory,
+      })),
+      appBuildEvidence: builds.map(build => ({ fixture: build?.fixture, workerSha256: build?.worker?.sha256 })),
+      ...(Object.hasOwn(result, "visualComparisons") ? { visualComparisons: result.visualComparisons } : {}),
+      timings: result.timings,
+    }, withVisuals);
+    if (projected) complete = { ...projected, ...(visualComparisons.length ? { visualComparisons } : {}) };
+  }
+  const legacy = {
     fixtures: verifiedFixtures,
     ...(visualComparisons.length ? { visualComparisons } : {}),
     workerIntegration: integration(result.workerIntegration),
@@ -93,6 +113,7 @@ function skeletonEvidence(text, withVisuals) {
       typeof build.worker?.sha256 === "string" && /^[a-f0-9]{64}$/u.test(build.worker.sha256))
       .map(({ fixture, worker }) => ({ fixture, workerSha256: worker.sha256 })),
   };
+  return { legacy, complete };
 }
 
 const sourceRoot = realpathSync(".");
@@ -113,6 +134,7 @@ function sourceLocation(file, line, column, packageRoot = "") {
 }
 
 export function outputObservation(line, skeletonOutput, skeletonError, visualOutput) {
+  if (skeletonOutput && line.length > fixedReceiptLineLimit) return undefined;
   const text = stripVTControlCharacters(line).trim();
   const prefix = /^((?:apps|packages|proofs)\/[\w.-]+) [\w:-]+: (.+)$/u.exec(text);
   const message = prefix?.[2] ?? text;
@@ -122,7 +144,12 @@ export function outputObservation(line, skeletonOutput, skeletonError, visualOut
   if (testNumber) return { text: "not ok " + testNumber[1], priority: 1 };
   if (skeletonOutput && text.startsWith('{"ok":true,')) {
     const evidence = skeletonEvidence(text, visualOutput);
-    if (evidence) return { text: JSON.stringify(evidence), deferUntilSuccess: visualOutput };
+    return {
+      ...(evidence ? { text: JSON.stringify(evidence.complete ?? evidence.legacy) } : {}),
+      ...(evidence ? { legacyText: JSON.stringify(evidence.legacy) } : {}),
+      completeFixedEvidence: evidence?.complete !== undefined,
+      deferUntilSuccess: true,
+    };
   }
   const compiler = /^(?:(.{1,600})\((\d{1,7}),(\d{1,5})\): )?error (TS\d{4,5}):/u.exec(message);
   if (compiler) {
@@ -155,8 +182,8 @@ export function outputObservation(line, skeletonOutput, skeletonError, visualOut
   return undefined;
 }
 
-function observeStream(stream, source, record, skeletonOutput) {
-  const limit = skeletonOutput ? 1024 * 1024 : 1024;
+function observeStream(stream, source, record, skeletonOutput, onOmitted) {
+  const limit = skeletonOutput ? fixedReceiptLineLimit : 1024;
   const observe = line => record(source, line, skeletonOutput);
   let pending = "";
   let overlong = false;
@@ -168,12 +195,14 @@ function observeStream(stream, source, record, skeletonOutput) {
       else overlong = true;
       if (index === lines.length - 1) break;
       if (!overlong) observe(pending);
+      else onOmitted?.();
       pending = "";
       overlong = false;
     }
   });
   stream.on("end", () => {
-    if (!overlong && pending) observe(pending);
+    if (overlong) onOmitted?.();
+    else if (pending) observe(pending);
   });
 }
 
@@ -344,15 +373,29 @@ async function runChild(step, log, setActive) {
   });
   const visualOutput = step.name === fixedVisualScript;
   const fixedRootOutput = visualOutput || step.name === fixedRootGroup;
+  let fixedEvidence;
   let visualEvidence;
+  function invalidateFixedEvidence() {
+    if (!visualOutput && fixedEvidence?.legacyText) logLine("stdout " + fixedEvidence.legacyText);
+    fixedEvidence = null;
+  }
   function record(source, line, skeletonOutput) {
     let observation;
     const skeletonError = source === "stderr" && fixedRootOutput;
     try { observation = outputObservation(line, skeletonOutput, skeletonError, visualOutput); } catch { capture = "failed"; }
     if (!observation) return;
     if (observation.deferUntilSuccess) {
-      // A second success envelope is ambiguous, even if the child exits zero.
-      visualEvidence = visualEvidence === undefined ? observation.text : null;
+      // A malformed, omitted or second success envelope prevents timing claims.
+      // Ordinary filtered receipts remain available under the existing legacy boundary.
+      if (visualOutput && observation.legacyText) {
+        visualEvidence = visualEvidence === undefined ? observation.legacyText : null;
+      }
+      if (fixedEvidence === undefined && observation.completeFixedEvidence) {
+        fixedEvidence = observation;
+      } else {
+        invalidateFixedEvidence();
+        if (!visualOutput && observation.legacyText) logLine("stdout " + observation.legacyText);
+      }
       return;
     }
     if (observation.priority > (firstDiagnostic?.priority ?? 0)) firstDiagnostic = observation;
@@ -361,7 +404,8 @@ async function runChild(step, log, setActive) {
   for (const source of ["stdout", "stderr"]) {
     child[source]?.on("error", () => { capture = "failed"; });
     if (child[source]) {
-      observeStream(child[source], source, record, source === "stdout" && fixedRootOutput);
+      const fixedStdout = source === "stdout" && fixedRootOutput;
+      observeStream(child[source], source, record, fixedStdout, fixedStdout ? invalidateFixedEvidence : undefined);
     }
   }
   await finished;
@@ -370,7 +414,12 @@ async function runChild(step, log, setActive) {
 
   const drainEvidence = drainExpired ? { drainExpired } : {};
   const childSucceeded = exitCode === 0 && !launchError && !signal && !drainExpired;
-  if (childSucceeded && capture !== "failed" && visualEvidence) logLine("stdout " + visualEvidence);
+  const completedObservation = childSucceeded && capture !== "failed" && cleanup !== "unconfirmed";
+  if (fixedEvidence && completedObservation) logLine("stdout " + fixedEvidence.text);
+  else {
+    if (fixedEvidence) invalidateFixedEvidence();
+    if (visualEvidence && completedObservation) logLine("stdout " + visualEvidence);
+  }
   logLine(JSON.stringify({ exitCode, signal, launchError, cleanup, ...drainEvidence }));
   if (descriptor !== undefined) {
     try { fsyncSync(descriptor); } catch { capture = "failed"; }
