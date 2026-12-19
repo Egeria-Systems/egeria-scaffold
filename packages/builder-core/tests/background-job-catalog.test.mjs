@@ -21,6 +21,10 @@ const request = (profile, extra = {}) => ({ profile, projectName: "jobs-example"
 const excludedOperatorFiles = ["apps/web/scripts/job-operator.mjs", "apps/web/src/infrastructure/cloudflare/job-operations.ts", "apps/web/tests/unit/job-operations.test.ts"];
 
 test("each fresh jobs scenario runs for every template its renderer reads", async (context) => {
+  const cases = generatedJobGroups.flatMap(group => group.cases);
+  const requests = cases.map(({ request }) => JSON.stringify(request));
+  assert.equal(new Set(requests).size, cases.length, "each generated request has one production verifier run");
+
   const templateRoot = new URL("../templates/", import.meta.url);
   const sources = new Set();
   const readFile = fileSystem.readFile;
@@ -33,12 +37,12 @@ test("each fresh jobs scenario runs for every template its renderer reads", asyn
   syncBuiltinESMExports();
   try {
     for (const { group, cases } of generatedJobGroups) {
-      for (const { kind, name, request } of cases) {
+      for (const { explicitContext, name, request } of cases) {
         sources.clear();
-        const renderingContext = kind === "environment"
+        const renderingContext = withCurrentDependencyPolicy(explicitContext
           ? createApplicationEnvironmentRenderingContext(request.applicationPersistence === true, false, true)
-          : undefined;
-        const result = await renderSkeleton({ ...request, packageVersions: verifiedCapabilityPackageVersions }, renderingContext);
+          : createGenerationRenderingContext(request.applicationPersistence === true, request.transactionalEmailResend === true, true));
+        const result = await renderSkeleton({ ...request, packageVersions: packageVersionsFor(renderingContext.catalogSnapshot) }, renderingContext);
         assert.equal(result.ok, true, JSON.stringify(result.issues));
         assert.ok(sources.size > 0, name);
         for (const source of sources) {

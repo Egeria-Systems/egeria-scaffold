@@ -71,6 +71,26 @@ Canonical project documents:
 
 Implementation evidence, review packets, and implementation plans are private local workflow artifacts. Git excludes them from ordinary tracking by default, and the repository contract scans tracked text for personal home-directory paths to reduce accidental machine-specific leakage.
 
+For a narrow edit, run the owning test file after rebuilding its compiled inputs.
+These commands check the builder contracts.
+
+```bash
+pnpm run build:builder
+node --test packages/builder-core/tests/contracts.test.mjs
+```
+
+Use this command for a local smoke check across builder contracts, state
+ownership, and the two public packages.
+
+```bash
+pnpm run test:quick
+```
+
+For CLI lifecycle, generation, Worker, or browser behavior, run the applicable
+owning suite. Use the complete builder-kernel gate for shared changes or the
+full builder candidate. See [how to select test evidence](docs/governance/review-and-contribution.md#selecting-verification-and-its-timing)
+for the scope of each check.
+
 Run the constitution contract with:
 
 ```bash

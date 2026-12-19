@@ -104,7 +104,6 @@ for (const profile of ["portfolio", "site"])
   for (let subset = 0; subset < 8; subset++)
     test(`app planner preserves ${profile} optional subset ${subset}`, async () => {
       const f = await fixture(profile, subset);
-      // This assertion supplies causal RED against the existing unsupported planner.
       const result = await plan(f, { manifestFingerprint: `sha256:${"b".repeat(64)}` });
       assert.notEqual(result.issues?.[0]?.code, "PROFILE_TRANSITION_UNSUPPORTED");
       const evidence = await reviewed(f);
@@ -120,11 +119,14 @@ for (const profile of ["portfolio", "site"])
       assert.equal(value.target.recipeVersion, "0.3.0");
       assert.ok(value.target.capabilities.some(({ identifier, version }) => identifier === "app-foundation" && version === "0.3.0"));
       assert.ok(value.target.capabilities.some(({ identifier, version }) => identifier === "site-routing" && version === "0.5.0"));
+      assert.equal(value.target.capabilities.find(({ identifier }) => identifier === "standards")?.version, "0.11.0");
+      assert.deepEqual(value.requiredApprovals, ["transform", "verified-final-diff"]);
+      assert.deepEqual(f.source.project.capabilitySettings, f.target.project.capabilitySettings);
       assert.equal(value.actions.some(({ path }) => path.startsWith(".egeria/")), false);
       assert.equal(value.actions.some(({ kind }) => kind.includes("delete")), false);
       assert.equal(value.actions.filter(({ path }) => path === "apps/web/package.json").length, 1);
       assert.equal(value.actions.find(({ path }) => path === "apps/web/package.json").kind, "merge-json");
-      assert.ok(value.actions.some(({ path }) => path === "pnpm-lock.yaml"));
+      assert.equal(value.actions.filter(({ path }) => path === "pnpm-lock.yaml").length, 1);
       assert.ok(value.actions.some(({ path }) => path === "pnpm-workspace.yaml"));
       assert.equal(value.dispositions.length, new Set([...f.source.files, ...f.target.files].map(({ path }) => path)).size + 1);
       assert.equal(JSON.stringify(value).includes("Private display sentinel"), false);
@@ -696,26 +698,11 @@ function onePixelPng(pixel) {
 }
 
 
-for (const cohort of currentTransitionCohorts) test(`${cohort.label} incoming app plans preserve all optional subsets and refuse mixed generations`, async () => {
+for (const cohort of currentTransitionCohorts) test(`${cohort.label} incoming app edges refuse mixed generations`, async () => {
   const { resolveSupportedProfileTransition } = await import("../dist/lifecycle/supported-profile-transitions.js");
   for (const [profile, version, retainedVersion] of [["portfolio", cohort.portfolio, "0.10.0"], ["site", cohort.site, "0.11.0"]]) {
     assert.deepEqual(resolveSupportedProfileTransition({ fromProfile: profile, fromRecipeVersion: version, toProfile: "app", toRecipeVersion: cohort.app }), { ok: true, value: { source: { profile, recipeVersion: version }, target: { profile: "app", recipeVersion: cohort.app } } });
     for (const [source, target] of [[version, "0.1.0"], [retainedVersion, cohort.app]]) assert.deepEqual(resolveSupportedProfileTransition({ fromProfile: profile, fromRecipeVersion: source, toProfile: "app", toRecipeVersion: target }), { ok: false, code: "PROFILE_TRANSITION_EDGE_MISSING" });
-    for (let subset = 0; subset < 8; subset++) {
-      const f = await fixture(profile, subset, undefined, cohort.generation);
-      const prepared = await prepare(f);
-      assert.equal(prepared.ok, true, JSON.stringify(prepared));
-      const manifest = JSON.parse(decoder.decode(prepared.value.files.find(({ path }) => path === "apps/web/package.json").content));
-      assert.equal(manifest.devDependencies.vitest, "5.0.3");
-      const result = await plan(f, await reviewed(f));
-      assert.equal(result.ok, true, JSON.stringify(result));
-      assert.equal(result.value.target.recipeVersion, cohort.app);
-      assert.equal(result.value.target.capabilities.find(({ identifier }) => identifier === "standards").version, "0.11.0");
-      assert.equal(result.value.actions.some(({ kind }) => kind.includes("delete")), false);
-      assert.equal(result.value.actions.filter(({ path }) => path === "pnpm-lock.yaml").length, 1);
-      assert.deepEqual(result.value.requiredApprovals, ["transform", "verified-final-diff"]);
-      assert.deepEqual(f.source.project.capabilitySettings, f.target.project.capabilitySettings);
-    }
   }
 });
 

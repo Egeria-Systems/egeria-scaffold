@@ -126,7 +126,7 @@ if (command === "run verify:generated-skeletons" && fixture.skeletonFailures) {
   }
   if (command === "run verify:generated-skeletons" || command === "run verify:generated-visuals") {
     console.log(JSON.stringify({
-      ok: true, fixtures: fixture.receiptFixtureIds ?? ["portfolio", "fixtureSecretValueNeverRetain"],
+      ok: true, fixtures: ["portfolio", "fixtureSecretValueNeverRetain"],
       workerIntegration: { executed: [], skipped: ["portfolio"] },
       bindingIntegration: { executed: [], skipped: ["portfolio"] },
       auditDispositions: [{ fixture: "portfolio", status: "passed", artifactDirectory: "audit-abc123" }],
@@ -405,15 +405,28 @@ async function readReport(invocation, previousDirectory) {
 
 test("the public kernel command finishes independent groups after failures", { timeout: 60000 }, async context => {
   const invocation = await fixtureInvocation(context, {
-    failures: ["run test:constitution", "run test:generated-jobs"],
+    failures: ["run test:constitution", coreBuild, "run test:generated-jobs"],
   });
   const result = await invocation.finish();
   assert.equal(result.trace[0], "run test:constitution",
     "nested pnpm must resolve to the controlled child\n" + result.stdout + result.stderr);
   assert.notEqual(result.code, 0);
+  const expected = expectedCommands.flatMap(childCommand => {
+    if ([cliBuild, "run test:generated-fixtures", "run test:cli"].includes(childCommand)) return [];
+    if (childCommand === "run test:synthetic-client-journey") return ["node --test " + packetFile];
+    if (childCommand === "run lint:builder") return [
+      packageCommand("builder-core", "lint"), packageCommand("standards", "lint"),
+      packageCommand("observability", "lint"), "run check:copy-externalization",
+    ];
+    if (childCommand === "run typecheck:builder") return [
+      packageCommand("builder-core", "typecheck"), packageCommand("observability", "typecheck"),
+    ];
+    return [childCommand];
+  });
+  assert.deepEqual(result.trace, expected);
   assert.ok(result.completed.includes("run changeset:status"), "later independent Changesets check must finish");
   const { rows } = await readReport(invocation);
-  for (const group of ["test:constitution", "test:generated-jobs"]) {
+  for (const group of ["test:constitution", "build:builder", "test:generated-jobs"]) {
     const row = rows[group];
     assert.equal(row.status, "failed");
     assert.equal(row.steps[0].exitCode, 7);
@@ -423,6 +436,17 @@ test("the public kernel command finishes independent groups after failures", { t
     assert.match(log, /stdout.*# fail 1/u);
     assert.doesNotMatch(log + result.stdout + result.stderr, /fixtureSecretValueNeverRetain|\x1b/u);
   }
+  const journey = rows["test:synthetic-client-journey"];
+  assert.equal(journey.status, "blocked");
+  assert.deepEqual(journey.steps.map(step => [step.name, step.status]), [
+    [packetFile, "passed"], [compositionFile, "blocked"],
+  ]);
+  for (const group of ["test:generated-fixtures", "test:cli", "lint:builder", "typecheck:builder"]) {
+    assert.equal(rows[group].status, "blocked");
+    assert.match(rows[group].diagnostic, /builder-core/u);
+  }
+  assert.equal(rows["test:builder-core"].status, "passed");
+  assert.equal(rows["verify:generated-skeletons"].status, "passed");
   assert.equal(rows["changeset:status"].status, "passed");
 });
 
@@ -544,21 +568,23 @@ test("the public kernel command runs each required group in reader-before-writer
   assert.deepEqual(await snapshotReport(directory), firstReport);
 });
 
-test("fixed verifier receipts recognize canonical IDs without historical fixture directories", { timeout: 60000 }, async context => {
+test("fixed verifier receipts recognize canonical IDs without historical fixture directories", async () => {
+  const { outputObservation } = await import("../../scripts/verify-builder-kernel.mjs");
   const canonical = generatedFixtureContracts.map(({ identifier }) => identifier);
-  const invocation = await fixtureInvocation(context, {
-    receiptFixtureIds: [...canonical, "app-calendly", "former-fixture", "fixtureSecretValueNeverRetain"],
+  const receipt = JSON.stringify({
+    ok: true,
+    fixtures: [...canonical, "app-calendly", "former-fixture", "fixtureSecretValueNeverRetain"],
+    workerIntegration: { executed: [], skipped: ["portfolio"] },
+    bindingIntegration: { executed: [], skipped: ["portfolio"] },
+    auditDispositions: [{ fixture: "portfolio", status: "passed", artifactDirectory: "audit-abc123" }],
   });
-  const result = await invocation.finish();
-  assert.equal(result.code, 0, result.stdout + result.stderr);
-  const { rows } = await readReport(invocation);
-  const log = await readFile(rows["verify:generated-skeletons"].steps[0].log, "utf8");
-  const evidence = JSON.parse(log.split("\n").find(line => line.startsWith('stdout {"fixtures":')).slice(7));
+  const observation = outputObservation(receipt, true, false, false);
+  const evidence = JSON.parse(observation.text);
   assert.deepEqual(evidence.fixtures, canonical);
   assert.deepEqual(evidence.workerIntegration, { executed: [], skipped: ["portfolio"] });
   assert.deepEqual(evidence.bindingIntegration, { executed: [], skipped: ["portfolio"] });
   assert.deepEqual(evidence.auditDispositions, [{ fixture: "portfolio", status: "passed", artifactDirectory: "audit-abc123" }]);
-  assert.doesNotMatch(log, /app-calendly|former-fixture|fixtureSecretValueNeverRetain/u);
+  assert.doesNotMatch(observation.text, /app-calendly|former-fixture|fixtureSecretValueNeverRetain/u);
 });
 
 test("the public kernel replaces only fixed-root verification when fixed visuals are requested", { timeout: 60000 }, async context => {
@@ -595,6 +621,7 @@ test("the public kernel rejects invalid fixed-visual arguments before spawning c
 });
 
 test("the kernel retains fixed visual and export failure codes without claiming passes", { timeout: 60000, concurrency: 2 }, async context => {
+  const { outputObservation } = await import("../../scripts/verify-builder-kernel.mjs");
   const ownerParent = await mkdtemp(join(tmpdir(), "kernel-visual-diagnostics-"));
   context.after(() => rm(ownerParent, { recursive: true, force: true }));
   const privateValue = "fixtureSecretValueNeverRetain";
@@ -617,6 +644,11 @@ test("the kernel retains fixed visual and export failure codes without claiming 
         return true;
       }));
 
+      const expectedDiagnostic = failureCode + " (VISUAL_ARTIFACT_EXPORT_FAILED)";
+      assert.equal(outputObservation(JSON.stringify(visualFailure), false, true, true).text, expectedDiagnostic);
+      assert.equal(outputObservation(JSON.stringify({ ...visualFailure, code: "VISUAL_UNKNOWN_FAILURE" }), false, true, true), undefined);
+      if (failureCode !== "BROWSER_PREVIEW_FAILED") return;
+
       const invocation = await fixtureInvocation(failureContext, { arguments: ["--", "--include-fixed-visuals"], visualFailure });
       const result = await invocation.finish();
       const { rows } = await readReport(invocation);
@@ -624,7 +656,6 @@ test("the kernel retains fixed visual and export failure codes without claiming 
       assert.deepEqual([result.code, result.signal], [1, null]);
       assert.equal(status, "failed");
       assert.equal(step.exitCode, 7);
-      const expectedDiagnostic = failureCode + " (VISUAL_ARTIFACT_EXPORT_FAILED)";
       assert.equal(step.diagnostic, expectedDiagnostic);
       assert.equal(rows["changeset:status"].status, "passed");
 
@@ -652,59 +683,45 @@ test("a missing fixed-visual child script leaves its kernel group failed", { tim
   assert.equal(result.trace.includes("run verify:generated-skeletons"), false);
 });
 
-test("a failed core build blocks dependent readers but runs independent portions", { timeout: 60000 }, async context => {
-  const invocation = await fixtureInvocation(context, { failures: [coreBuild] });
-  const result = await invocation.finish();
-  assert.notEqual(result.code, 0);
-  const expected = expectedCommands.flatMap(childCommand => {
-    if ([cliBuild, "run test:generated-fixtures", "run test:cli"].includes(childCommand)) return [];
-    if (childCommand === "run test:synthetic-client-journey") return ["node --test " + packetFile];
-    if (childCommand === "run lint:builder") return [
-      packageCommand("builder-core", "lint"), packageCommand("standards", "lint"),
-      packageCommand("observability", "lint"), "run check:copy-externalization",
-    ];
-    if (childCommand === "run typecheck:builder") return [
-      packageCommand("builder-core", "typecheck"), packageCommand("observability", "typecheck"),
-    ];
-    return [childCommand];
+async function recordKernelSchedule(failedCommand) {
+  const { runKernelSchedule } = await import("../../scripts/verify-builder-kernel.mjs");
+  const trace = [];
+  const groups = new Map();
+  await runKernelSchedule(async (group, commands = [{ args: ["run", group] }]) => {
+    const steps = [];
+    for (const planned of commands) {
+      const command = typeof planned === "function" ? planned(steps) : planned;
+      if (command.status === "blocked") {
+        steps.push(command);
+      } else {
+        const invocation = command.args.join(" ");
+        trace.push(invocation);
+        steps.push({ exitCode: invocation === failedCommand ? 7 : 0 });
+      }
+    }
+    groups.set(group, steps);
+    return steps;
   });
-  assert.deepEqual(result.trace, expected);
-  const { rows } = await readReport(invocation);
-  assert.equal(rows["build:builder"].status, "failed");
-  const journey = rows["test:synthetic-client-journey"];
-  assert.equal(journey.status, "blocked");
-  assert.deepEqual(journey.steps.map(step => [step.name, step.status]), [
-    [packetFile, "passed"], [compositionFile, "blocked"],
-  ]);
-  for (const group of ["test:generated-fixtures", "test:cli", "lint:builder", "typecheck:builder"]) {
-    assert.equal(rows[group].status, "blocked");
-    assert.match(rows[group].diagnostic, /builder-core/u);
-  }
-  assert.equal(rows["test:builder-core"].status, "passed");
-  assert.equal(rows["verify:generated-skeletons"].status, "passed");
-});
+  return { trace, groups };
+}
 
-test("an observability build failure still runs the ordinary journey and standards", { timeout: 60000 }, async context => {
-  const invocation = await fixtureInvocation(context, { failures: [observabilityBuild] });
-  const result = await invocation.finish();
-  assert.notEqual(result.code, 0);
-  assert.deepEqual(result.trace, expectedCommands.flatMap(childCommand => {
+test("an observability build failure still runs the ordinary journey and standards", async () => {
+  const { trace, groups } = await recordKernelSchedule(observabilityBuild);
+  assert.deepEqual([...groups.keys()], expectedGroups);
+  assert.deepEqual(trace, expectedCommands.flatMap(childCommand => {
     if (childCommand === "run test:builder-core") return [];
     return [childCommand === "run test:packages" ? packageCommand("standards", "test") : childCommand];
   }));
-  const { rows } = await readReport(invocation);
-  assert.equal(rows["test:packages"].status, "blocked");
-  assert.equal(rows["test:builder-core"].status, "blocked");
+  assert.equal(groups.get("test:packages")[1].status, "blocked");
+  assert.equal(groups.get("test:builder-core")[0].status, "blocked");
 });
 
-test("a CLI build failure blocks fixtures while the self-preparing CLI suite still runs", { timeout: 60000 }, async context => {
-  const invocation = await fixtureInvocation(context, { failures: [cliBuild] });
-  const result = await invocation.finish();
-  assert.notEqual(result.code, 0);
-  assert.deepEqual(result.trace, expectedCommands.filter(childCommand => childCommand !== "run test:generated-fixtures"));
-  const { rows } = await readReport(invocation);
-  assert.equal(rows["test:generated-fixtures"].status, "blocked");
-  assert.equal(rows["test:cli"].status, "passed");
+test("a CLI build failure blocks fixtures while the self-preparing CLI suite still runs", async () => {
+  const { trace, groups } = await recordKernelSchedule(cliBuild);
+  assert.deepEqual([...groups.keys()], expectedGroups);
+  assert.deepEqual(trace, expectedCommands.filter(childCommand => childCommand !== "run test:generated-fixtures"));
+  assert.equal(groups.get("test:generated-fixtures")[0].status, "blocked");
+  assert.equal(groups.get("test:cli")[0].exitCode, 0);
 });
 
 test("a capture refusal and unexpected child signal are failures with separate statuses", { timeout: 60000 }, async context => {

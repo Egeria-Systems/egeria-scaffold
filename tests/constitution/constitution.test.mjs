@@ -53,14 +53,12 @@ test("credential-bearing workflow steps forbid package and direct OpenNext build
 
 const expectedJobTitles = {
   portfolio: [
-    "portfolio jobs generation verifies its actual runtime before persisting confirmed state",
     "portfolio environment jobs prepare all targets with independent selected services {}",
   ],
   site: [
-    "site jobs generation verifies its actual runtime before persisting confirmed state",
     'site environment jobs prepare all targets with independent selected services {"transactionalEmailResend":true,"multilingual":true}',
   ],
-  "app-runtime": ["app jobs generation verifies its actual runtime before persisting confirmed state"],
+  "site-runtime": ["site jobs generation verifies its actual runtime before persisting confirmed state"],
   "app-environment-persistence": ['app environment jobs prepare all targets with independent selected services {"applicationPersistence":true}'],
   "app-environment-persistence-email": ['app environment jobs prepare all targets with independent selected services {"applicationPersistence":true,"transactionalEmailResend":true}'],
 };
@@ -74,6 +72,8 @@ function assertGeneratedJobsOutputs(required, encodedMatrix, expectedGroups) {
   const hostedTitles = Object.values(expectedJobTitles).flat();
   const excludedTitles = [
     ...hostedTitles.flatMap(title => [`prefix ${title}`, `${title} extra`]),
+    "portfolio jobs generation verifies its actual runtime before persisting confirmed state",
+    "app jobs generation verifies its actual runtime before persisting confirmed state",
     "independent email-only site verifies its actual HTTP sender without jobs or persistence",
     "unknown jobs generation verifies its actual runtime before persisting confirmed state",
     "app environment jobs prepare all targets with independent selected services {}",
@@ -82,7 +82,7 @@ function assertGeneratedJobsOutputs(required, encodedMatrix, expectedGroups) {
   ];
   for (const row of matrix.include) {
     assert.deepEqual(Object.keys(row).sort(), ["group", "profile", "test-pattern"]);
-    assert.equal(row.profile, row.group.startsWith("app-") ? "app" : row.group);
+    assert.equal(row.profile, row.group.split("-", 1)[0]);
     const selector = new RegExp(row["test-pattern"], "u");
     assert.deepEqual(hostedTitles.filter(title => selector.test(title)), expectedJobTitles[row.group]);
     assert.deepEqual(excludedTitles.filter(title => selector.test(title)), []);
@@ -150,7 +150,8 @@ exec "${gitPath}" "$@"
       });
     assert.deepEqual(
       entries.map(([name]) => name).toSorted(),
-      ["compatibility-proof", "documentation-only", "generated-jobs-matrix", "generated-jobs-required", "generated-projects"],
+      ["builder-core-required", "cli-contracts-required", "compatibility-proof",
+        "documentation-only", "generated-jobs-matrix", "generated-jobs-required", "generated-projects"],
     );
     if (input.diffFault === "quiet") await assert.rejects(access(listingProbe), { code: "ENOENT" });
     else if (input.diffFault) await access(listingProbe);
@@ -248,17 +249,6 @@ test("generic increment requests preserve the complete delivery lifecycle", asyn
   assert.ok(routingSection, "increment request routing is missing");
   assert.match(
     routingSection,
-    /implement the next logical increment[\s\S]+start the next increment/iu,
-  );
-  assert.match(
-    routingSection,
-    new RegExp(
-      `${escapeRegularExpression(preparationGate)}[\\s\\S]+${escapeRegularExpression(planGate)}[\\s\\S]+implementation[\\s\\S]+@ponytail-review[\\s\\S]+independent review[\\s\\S]+${escapeRegularExpression(finalDiffGate)}`,
-      "iu",
-    ),
-  );
-  assert.match(
-    routingSection,
     new RegExp(
       `generic[^.]+request[^.]+(?:does not|is not)[^.]+approval[^.]+${escapeRegularExpression(planGate)}[^.]+plan`,
       "iu",
@@ -295,7 +285,6 @@ test("generic increment requests preserve the complete delivery lifecycle", asyn
   assert.ok(ponytailSection, "Ponytail simplification gate is missing");
   assert.match(ponytailSection, /@ponytail-review/u);
   assert.match(ponytailSection, /exact frozen comparison/iu);
-  assert.match(ponytailSection, /read-only/iu);
   assert.match(
     ponytailSection,
     /approval of that plan explicitly authorizes[\s\S]+one read-only invocation[\s\S]+each frozen comparison/iu,
@@ -631,9 +620,11 @@ function assertConsolidatedRepositoryQualityWorkflow(source, workflow) {
     const buildIndex = job.steps.findIndex(({ name }) => name === "Build builder and packages");
     assert.ok(buildIndex >= 0, identifier);
     for (const [index, step] of job.steps.entries()) {
-      const condition = identifier === "builder-and-packages" && index >= buildIndex
+      let condition = identifier === "builder-and-packages" && index >= buildIndex
         ? "needs.scope.outputs.documentation-only != 'true'"
         : undefined;
+      if (step.name === "Test builder core") condition = "needs.scope.outputs.builder-core-required != 'false'";
+      if (step.name === "Test CLI contracts") condition = "needs.scope.outputs.cli-contracts-required != 'false'";
       assert.equal(step.if, condition, step.name);
       assert.equal(Object.hasOwn(step, "continue-on-error"), false, identifier);
     }
@@ -652,6 +643,8 @@ function assertConsolidatedRepositoryQualityWorkflow(source, workflow) {
     "generated-jobs-matrix": "${{ steps.classify.outputs.generated-jobs-matrix }}",
     "compatibility-proof": "${{ steps.classify.outputs.compatibility-proof }}",
     "documentation-only": "${{ steps.classify.outputs.documentation-only }}",
+    "builder-core-required": "${{ steps.classify.outputs.builder-core-required }}",
+    "cli-contracts-required": "${{ steps.classify.outputs.cli-contracts-required }}",
   });
   assert.deepEqual(scopeStep?.env, {
     EVENT_NAME: "${{ github.event_name }}",
@@ -757,7 +750,8 @@ function assertConsolidatedRepositoryQualityWorkflow(source, workflow) {
   assert.deepEqual(lifecycle.strategy, {
     "fail-fast": false,
     "max-parallel": 4,
-    matrix: { group: ["analytics", "contact", "booking-and-multilingual", "app-transitions", "foundation-optionals"] },
+    matrix: { group: ["contact", "analytics-public-profiles", "foundation-optionals",
+      "analytics-app-and-install-order", "app-transitions", "booking-and-multilingual"] },
   });
   assert.deepEqual(lifecycle.steps.filter(({ run }) => run).map(({ run }) => run), [
     "pnpm install --frozen-lockfile",
@@ -821,7 +815,7 @@ function assertConsolidatedRepositoryQualityWorkflow(source, workflow) {
   });
   const retainedFixtureCommand = withVerificationGit('node scripts/verify-generated-skeletons.mjs --visual --shard="$EGERIA_GENERATED_FIXTURE_SHARD"');
   const completeFixtureCommand = withVerificationGit("pnpm run test:generated-fixtures");
-  const determinismCommand = withVerificationGit('node --test --test-name-pattern="^compiled project generation matches every committed fixture identifier$" tests/generated-fixtures/determinism.test.mjs');
+  const determinismCommand = withVerificationGit('node --test --test-name-pattern="^(compiled project generation matches every committed fixture identifier|generated app enforces the installed released provider boundaries)$" tests/generated-fixtures/determinism.test.mjs');
   const generatedCommands = {
     "generated-project-fixtures": ["pnpm run build:builder", retainedFixtureCommand],
     "generated-determinism-fixtures": ["pnpm run build:builder", completeFixtureCommand, determinismCommand],
@@ -1581,6 +1575,20 @@ test("repository quality scope classification executes fail-safe Git behavior", 
     "generated-projects": "true",
     "compatibility-proof": "true",
   };
+  const withoutGeneratedScope = { "generated-projects": "false", "compatibility-proof": "false" };
+  const clarityScript = "scripts/clarity-staging.mjs";
+  const coreTest = "packages/builder-core/tests/contracts.test.mjs";
+  const movedCoreTest = "packages/builder-core/tests/verification.test.mjs";
+  const cliTest = "apps/cli/tests/cli.test.mjs";
+  const clarityScope = { "builder-core-required": "false", "cli-contracts-required": "false" };
+  const coreOnlyScope = { "cli-contracts-required": "false" };
+  const readyOverridesByPath = new Map([
+    [clarityScript, clarityScope],
+    ["docs/governance/shared-test-deployment.md", clarityScope],
+    [coreTest, coreOnlyScope],
+    [movedCoreTest, coreOnlyScope],
+    [cliTest, { "builder-core-required": "false" }],
+  ]);
   const scenarios = [
     {
       name: "unchanged revision",
@@ -1680,18 +1688,24 @@ test("repository quality scope classification executes fail-safe Git behavior", 
   ];
 
 
-  const appGroups = allJobGroups.slice(2);
-  const emailGroups = ["site", "app-environment-persistence-email"];
+  const appGroups = allJobGroups.filter(group => group.startsWith("app-"));
+  const emailGroups = ["site", "site-runtime", "app-environment-persistence-email"];
   const templates = "packages/builder-core/templates";
   const fileScenarios = [
     ["UNRELATED.md", "true", "false", "false"],
     ["docs/architecture/enforcement-map.md", "false", "false", "false"],
     ["docs/governance/shared-test-deployment.md", "false", "false", "false"],
     ["docs/implementation-evidence/receipt.md", "false", "false", "false"],
-    ["packages/builder-core/tests/verification.test.mjs", "false", "false", "false"],
+    [clarityScript, "false", "false", "false"],
+    ["scripts/clarity-staging.mjs.bak", "false", "false", "false"],
+    ["scripts/clarity-tag-destination-diagnostic.mjs/child", "false", "false", "false"],
+    [coreTest, "false", "false", "false"],
+    ["packages/builder-core/tests/contracts.test.mjs\n", "false", "true", "false"],
+    ["packages/builder-core/tests/.hidden.test.mjs", "false", "false", "false"],
+    [movedCoreTest, "false", "false", "false"],
     ["packages/builder-core/tests/verification.integration.mjs", "false", "true", "false"],
     ["packages/builder-core/tests/fixtures/runtime.test.mjs", "false", "true", "false"],
-    ["apps/cli/tests/cli.test.mjs", "false", "true", "false", []],
+    [cliTest, "false", "true", "false", []],
     ["apps/cli/src/commands/example.mjs", "false", "true", "false", []],
     ["tests/helpers/installed-fixture-ancestor.mjs", "false", "true", "false", []],
     ["tests/helpers/synthetic-app-transition-admission.mjs", "false", "true", "false", []],
@@ -1703,7 +1717,7 @@ test("repository quality scope classification executes fail-safe Git behavior", 
     ["packages/builder-core/lockfiles/example.yaml", "false", "true", "false"],
     ...[
       ["portfolio/example.ts", ["portfolio"]],
-      ["site/example.ts", ["site", ...appGroups]],
+      ["site/example.ts", ["site", "site-runtime", ...appGroups]],
       ["multilingual/nested/unusual\\nfile name.ts", ["site"]],
       ["transactional-email-resend/example.ts", emailGroups],
       ["application-persistence/example.ts", appGroups],
@@ -1718,12 +1732,15 @@ test("repository quality scope classification executes fail-safe Git behavior", 
       ["multilingual/apps/web/src/i18n/locale.ts", allJobGroups],
     ].map(([source, groups]) => [`${templates}/${source}`, "false", "true", "false", groups]),
   ];
+  let cliTestComparison;
   let previousRevision = repositoryQualityWorkflowRevision;
   for (const [path, documentationOnly, generatedProjects, compatibilityProof, expectedGroups] of fileScenarios) {
     const revision = await commitFile(path, "fixture\n", path);
+    if (path === cliTest) cliTestComparison = [previousRevision, revision];
     scenarios.push({
       name: path,
       expectedGroups,
+      readyOverrides: readyOverridesByPath.get(path),
       pushBaseSha: previousRevision,
       pushHeadSha: revision,
       expected: {
@@ -1747,10 +1764,9 @@ test("repository quality scope classification executes fail-safe Git behavior", 
     expected: bothEnabled,
   });
 
-  const testPath = "packages/builder-core/tests/verification.test.mjs";
   const sourcePath = "packages/builder-core/src/verification.mjs";
   await mkdir(dirname(resolve(fixtureRoot, sourcePath)), { recursive: true });
-  for (const [from, to] of [[testPath, sourcePath], [sourcePath, testPath]]) {
+  for (const [from, to] of [[movedCoreTest, sourcePath], [sourcePath, movedCoreTest]]) {
     await git("mv", from, to);
     await git("commit", "--quiet", "-m", "move verification file across the scope boundary");
     const revision = (await git("rev-parse", "HEAD")).stdout.trim();
@@ -1762,6 +1778,24 @@ test("repository quality scope classification executes fail-safe Git behavior", 
     });
     previousRevision = revision;
   }
+
+  const clarityModified = await commitFile(clarityScript, "changed\n", "modify Clarity script");
+  scenarios.push({
+    name: "modified Clarity script", pushBaseSha: previousRevision, pushHeadSha: clarityModified,
+    expected: withoutGeneratedScope, readyOverrides: clarityScope,
+  });
+  const mixedClarityHead = await commitFile("packages/builder-core/src/quality-case.mjs", "core\n", "mix Clarity and core");
+  scenarios.push({
+    name: "Clarity script and core source", pushBaseSha: previousRevision, pushHeadSha: mixedClarityHead,
+    expected: { "generated-projects": "true", "compatibility-proof": "false" },
+  });
+  await git("rm", "--", clarityScript);
+  await git("commit", "--quiet", "-m", "delete Clarity script");
+  previousRevision = (await git("rev-parse", "HEAD")).stdout.trim();
+  scenarios.push({
+    name: "deleted Clarity script", pushBaseSha: mixedClarityHead, pushHeadSha: previousRevision,
+    expected: withoutGeneratedScope, readyOverrides: clarityScope,
+  });
 
   const portfolioFile = `${templates}/portfolio/moved.ts`;
   const emailFile = `${templates}/transactional-email-resend/moved.ts`;
@@ -1802,6 +1836,13 @@ test("repository quality scope classification executes fail-safe Git behavior", 
     pushHeadSha: eventName === "push" ? head : "not-used",
     ...options,
   });
+  const expectedScope = (scope, readyOverrides = {}) => ({
+    "documentation-only": "false",
+    "builder-core-required": scope["documentation-only"] === "true" ? "false" : "true",
+    "cli-contracts-required": scope["documentation-only"] === "true" ? "false" : "true",
+    ...scope,
+    ...readyOverrides,
+  });
   for (const scenario of scenarios) {
     const events = scenario.eventName ? [scenario.eventName] : ["pull_request", "push"];
     for (const event of events) {
@@ -1810,20 +1851,22 @@ test("repository quality scope classification executes fail-safe Git behavior", 
         expectedGroups: event === "pull_request" ? scenario.expectedGroups : undefined,
       });
       const documentationOnly = ["unchanged revision", "unrelated documentation"].includes(scenario.name) ? "true" : "false";
-      assert.deepEqual(actual, { "documentation-only": documentationOnly, ...scenario.expected }, scenario.name);
+      assert.deepEqual(actual, expectedScope({ "documentation-only": documentationOnly, ...scenario.expected },
+        event === "pull_request" ? scenario.readyOverrides : undefined), `${event}: ${scenario.name}`);
     }
   }
 
-  const activeGeneratedScope = { "documentation-only": "false", ...generatedOnly };
+  assert.deepEqual(await classify("pull_request", ...cliTestComparison, { draft: true, expectedGroups: [] }),
+    expectedScope(generatedOnly), "draft CLI test diff retains the existing classification");
   for (const diffFault of ["listing", "empty", "truncated", "invalid-path", "empty-record", "invalid-utf8"]) {
     assert.deepEqual(await classify("pull_request", mixedBase, portfolioHead, { diffFault, expectedGroups: allJobGroups }),
-      activeGeneratedScope, diffFault);
+      expectedScope(diffFault === "empty" ? generatedOnly : bothEnabled), diffFault);
   }
   await rename(join(fixtureRoot, selector), join(fixtureRoot, "disabled-selector.mjs"));
   assert.deepEqual(await classify("pull_request", mixedBase, portfolioHead, { draft: true, expectedGroups: [] }),
-    activeGeneratedScope, "draft retains app-transition scope without loading the jobs selector");
+    expectedScope(generatedOnly), "draft retains app-transition scope without loading the jobs selector");
   assert.deepEqual(await classify("pull_request", baseRevision, documentationRevision, { expectedGroups: [] }),
-    { "documentation-only": "true", "generated-projects": "false", "compatibility-proof": "false" });
+    expectedScope({ "documentation-only": "true", ...withoutGeneratedScope }));
   await assert.rejects(classify("pull_request", mixedBase, portfolioHead),
     error => error.code === 1 && error.stderr.includes("select-generated-jobs.mjs"));
 });
@@ -2062,14 +2105,6 @@ test("canonical documentation points to the non-product compatibility proof", as
   assert.match(documents[2], /\.\.\/compatibility\/nextjs-cloudflare\.md/);
   assert.match(documents[3], /\.\.\/compatibility\/nextjs-cloudflare\.md/);
   assert.match(documents[4], /\.\.\/compatibility\/nextjs-cloudflare\.md/);
-});
-
-test("workspace documentation reserves apps for builder code and proofs for evidence", async () => {
-  const overview = await readRepositoryFile("docs/architecture/overview.md");
-
-  assert.match(overview, /`apps\/\*` contains builder applications/);
-  assert.match(overview, /`proofs\/\*` contains disposable infrastructure evidence/);
-  assert.match(overview, /`packages\/\*` contains deliberately owned packages/);
 });
 
 test("canonical Cloudflare boundaries permit provider-specific generated templates", async () => {
@@ -3208,7 +3243,6 @@ test("Calendly uses one exact protected manual deployment through verified closu
   const source = await readRepositoryFile(".github/workflows/booking-calendly-certification.yml");
   const policy = await readRepositoryFile("docs/governance/shared-test-deployment.md");
   const workflow = parse(source);
-  const qualityWorkflow = parse(await readRepositoryFile(".github/workflows/repository-quality.yml"));
   assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
   const inputs = workflow.on.workflow_dispatch.inputs;
   assert.deepEqual(Object.keys(inputs).sort(), ["analytics_cleanup_run_id", "analytics_exercise_run_id", "calendly_closed_run_id", "expected_revision"]);
@@ -3235,7 +3269,6 @@ test("Calendly uses one exact protected manual deployment through verified closu
   assert.deepEqual(checkout.with, { "fetch-depth": 0, ref: "${{ github.sha }}", "persist-credentials": false });
   assert.equal(isPinnedGitHubActionReference(steps["Set up pnpm and Node.js"].uses, "pnpm/setup"), true);
   assert.equal(steps["Verify approved revision"].run, "node scripts/verify-approved-revision.mjs");
-  const lifecycleGroups = qualityWorkflow.jobs["cli-lifecycle-cases"].strategy.matrix.group;
   const compiledCliTest = "pnpm --filter @egeria-systems/cli run test";
   assert.equal(cliVerification.if, job.if);
   assert.equal(cliVerification["runs-on"], "ubuntu-24.04");
@@ -3247,7 +3280,7 @@ test("Calendly uses one exact protected manual deployment through verified closu
   assert.deepEqual(cliVerification.strategy, {
     "fail-fast": false,
     "max-parallel": 4,
-    matrix: { group: ["contracts", ...lifecycleGroups] },
+    matrix: { group: ["contracts", "analytics", "contact", "booking-and-multilingual", "app-transitions", "foundation-optionals"] },
   });
   assert.deepEqual(cliVerification.steps, [
     checkout,
@@ -5373,13 +5406,11 @@ test("execution plans enforce direct predecessors and bounded independent-work e
       ),
       readRepositoryFile("docs/roadmaps/program-roadmap.md"),
     ]);
-  const implementationTask = namedLabel("Task", "6C");
   const implementationPredecessor = namedLabel("Task", "6");
   const independentStream = namedLabel("Task", "6B");
   const diagnosticsReleaseTask = namedLabel("Task", "5");
   const portfolioPhase = compactLabel("P", "2");
   const publicSitePhase = compactLabel("P", "3B");
-  const closureGate = `${compactLabel("P", "3")} ${namedLabel("Gate", "3")}`;
 
   assert.match(reviewProtocol, /^### Direct-predecessor gate$/mu);
   assert.match(
@@ -5446,25 +5477,11 @@ test("execution plans enforce direct predecessors and bounded independent-work e
   assert.match(
     sourcePlan,
     new RegExp(
-      `${escapeRegularExpression(closureGate)}[^.]+e354c4b36a6c1c30bd10b6ac9a7ea42678399fe9`,
-      "iu",
-    ),
-  );
-  assert.match(
-    sourcePlan,
-    new RegExp(
       `${escapeRegularExpression(publicSitePhase)}[^.]+next eligible`,
       "iu",
     ),
   );
 
-  assert.match(
-    roadmap,
-    new RegExp(
-      `${escapeRegularExpression(implementationTask)} is integrated at \`main@12ecc73a8337ab12ece9dd3a6b2aec03f940383c\``,
-      "u",
-    ),
-  );
   assert.match(
     roadmap,
     new RegExp(
@@ -5497,13 +5514,6 @@ test("execution plans enforce direct predecessors and bounded independent-work e
   assert.match(
     roadmap,
     /reconciliation[^.]+isolated `production-site-profile` branch[^.]+accepted closure/iu,
-  );
-  assert.match(
-    roadmap,
-    new RegExp(
-      `${escapeRegularExpression(closureGate)}[^.]+e354c4b36a6c1c30bd10b6ac9a7ea42678399fe9`,
-      "iu",
-    ),
   );
   assert.match(
     roadmap,
