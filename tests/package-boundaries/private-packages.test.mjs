@@ -358,6 +358,7 @@ process.exitCode = await runCli(process.argv.slice(2), {
       "analytics/application-environments/apps/web/tests/unit/analytics-consent-state.test.ts",
       "analytics/application-environments/apps/web/tests/unit/analytics-provider-contract.test.ts",
       "analytics/application-environments/apps/web/tests/unit/analytics-runtime.test.ts",
+      "analytics/application-environments/authored-notices/apps/web/tests/component/analytics-consent.test.tsx",
       "analytics/application-environments/consent-session/apps/web/src/integrations/analytics/analytics-consent.tsx",
       "analytics/application-environments/consent-session/apps/web/src/integrations/analytics/analytics-runtime.ts",
       "analytics/application-environments/consent-session/apps/web/tests/component/analytics-consent.test.tsx",

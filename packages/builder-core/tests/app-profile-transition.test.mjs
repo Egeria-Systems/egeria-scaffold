@@ -20,6 +20,7 @@ const nextReleasedDependencies = {
 import { deflateSync } from "node:zlib";
 import { parseDocument, stringify } from "yaml";
 import * as core from "../dist/index.js";
+import { consentComponentSpecification, readConsentView } from "./helpers/analytics-consent-view.mjs";
 import { createBuilderStateSurfaces } from "../dist/generation/builder-state-surfaces.js";
 import { currentNextDependencyPolicy } from "../dist/generation/recipe-lockfile-versions.js";
 const encoder = new TextEncoder();
@@ -122,6 +123,12 @@ for (const profile of ["portfolio", "site"])
       assert.ok(value.target.capabilities.some(({ identifier, version }) => identifier === "site-routing" && version === "0.5.0"));
       assert.equal(value.actions.some(({ path }) => path.startsWith(".egeria/")), false);
       assert.equal(value.actions.some(({ kind }) => kind.includes("delete")), false);
+      if (subset & 4) {
+        const expected = (await readConsentView("authoredNotices")).get(consentComponentSpecification);
+        assert.deepEqual(Buffer.from(f.files.get(consentComponentSpecification)), expected);
+        assert.equal(value.dispositions.find(({ path }) => path === consentComponentSpecification)?.kind, "preserve-file");
+        assert.ok(value.actions.every(({ path }) => path !== consentComponentSpecification));
+      }
       assert.equal(value.actions.filter(({ path }) => path === "apps/web/package.json").length, 1);
       assert.equal(value.actions.find(({ path }) => path === "apps/web/package.json").kind, "merge-json");
       assert.ok(value.actions.some(({ path }) => path === "pnpm-lock.yaml"));
@@ -796,10 +803,10 @@ test("current preparation fingerprints and canonical admission protect exact bas
   const previousDependencyContext = { ...legacyContext, retainDependencyPolicy: "glob-14.0.6-cross-spawn-7.1.0" };
   const priorTransportContext = { ...previousDependencyContext, retainObservabilityTransport: true };
   const priorNavigationContext = { ...priorTransportContext, retainDuplicateLocalizedNavigation: true };
-  const priorSessionContext = { ...priorNavigationContext, retainAnalyticsConsentSession: true };
-  const sectionContext = { ...legacyContext, retainAnalyticsConsentSession: true, retainPublicContentRouting: true };
-  const preSectionContext = { ...withStandardsView(createGenerationRenderingContext(false, false, false, undefined, false, true, true), "legacy"), retainAnalyticsConsentSession: true };
-  const predecessorContext = { ...createGenerationRenderingContext(false, false, false, undefined, true, true, true), retainAnalyticsConsentSession: true };
+  const priorSessionContext = { ...priorNavigationContext, retainedAnalyticsConsentView: "session" };
+  const sectionContext = { ...legacyContext, retainedAnalyticsConsentView: "session", retainPublicContentRouting: true };
+  const preSectionContext = { ...withStandardsView(createGenerationRenderingContext(false, false, false, undefined, false, true, true), "legacy"), retainedAnalyticsConsentView: "session" };
+  const predecessorContext = { ...createGenerationRenderingContext(false, false, false, undefined, true, true, true), retainedAnalyticsConsentView: "session" };
   const retainedContext = createGenerationRenderingContext(false, false, false, true, true, true, true);
   const subsets = {};
   const consentFiles = [

@@ -15,33 +15,47 @@ const templates = new URL("../../templates/analytics/application-environments/",
 const statePath = ".egeria/state.json";
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 
-// Independent fingerprints of the two previously emitted five-file views.
+// Independent fingerprints of the three retained five-file views from the archived fixtures.
 export const consentWitnesses = [
   { id: "analytics-runtime", path: "apps/web/src/integrations/analytics/analytics-runtime.ts",
     preSession: "sha256:3dd7170ac3d7e58bc8d6d1cee9fa91c1e7bd4fbbd89b656958f0f750a940f2d2",
-    session: "sha256:34877e6b0fe8a5b9f3c54ef1cf3f60f2edc38e49ccdf081282a09bc2bf068ebb" },
+    session: "sha256:34877e6b0fe8a5b9f3c54ef1cf3f60f2edc38e49ccdf081282a09bc2bf068ebb",
+    withdrawal: "sha256:269223bdd18e103e57ff49a3f6dcd5b8a5c33da26ca6c722646cd2251c290ad3" },
   { id: "analytics-consent-control", path: "apps/web/src/integrations/analytics/analytics-consent.tsx",
     preSession: "sha256:118bd3ff9e957d61606be15d9d26b11ccc85978aeaf21ee789f5f3dcdf153d44",
-    session: "sha256:9bfe634222501f80462e95397f5bbc6bb9f4f3a0d95f9f3da0a487a92ab0f5e0" },
+    session: "sha256:9bfe634222501f80462e95397f5bbc6bb9f4f3a0d95f9f3da0a487a92ab0f5e0",
+    withdrawal: "sha256:9bfe634222501f80462e95397f5bbc6bb9f4f3a0d95f9f3da0a487a92ab0f5e0" },
   { id: "analytics-runtime-specification", path: "apps/web/tests/unit/analytics-runtime.test.ts",
     preSession: "sha256:2d8111516009ed376a5b92d76ea27c49af5df81a437d40fac9eb318494145935",
-    session: "sha256:a7e01363fbda316107ec335d9d91f1ee6034d405feccdc35bf3b75788403bb6b" },
+    session: "sha256:a7e01363fbda316107ec335d9d91f1ee6034d405feccdc35bf3b75788403bb6b",
+    withdrawal: "sha256:d9f8fed9f9072007a61fd40142bcf9db183b68e664f6993ca20c003faaa0cbca" },
   { id: "analytics-consent-component-specification", path: "apps/web/tests/component/analytics-consent.test.tsx",
     preSession: "sha256:40eee3323e4fca5ff60675b1a1d6abd661e594e040ff54703fc1b92936d3dbe1",
-    session: "sha256:d0eac47052d66732dac31d8405793d66d82d9b4e695c670237034d910f019cdc" },
+    session: "sha256:d0eac47052d66732dac31d8405793d66d82d9b4e695c670237034d910f019cdc",
+    withdrawal: "sha256:d0eac47052d66732dac31d8405793d66d82d9b4e695c670237034d910f019cdc" },
   { id: "analytics-browser-specification", path: "apps/web/tests/e2e/analytics-consent.spec.ts",
     preSession: "sha256:ad6c1bfe450fe2c12d06ce1650495381e108eec0c1c61d996ef9594393811035",
-    session: "sha256:95865e541192d280b6de84cf4c0f71791331d8b564368f96d64a7b6179a527d5" },
+    session: "sha256:95865e541192d280b6de84cf4c0f71791331d8b564368f96d64a7b6179a527d5",
+    withdrawal: "sha256:95865e541192d280b6de84cf4c0f71791331d8b564368f96d64a7b6179a527d5" },
 ];
+
+export const consentComponentSpecification = "apps/web/tests/component/analytics-consent.test.tsx";
 
 export async function readConsentView(view) {
   const files = new Map();
   for (const witness of consentWitnesses) {
-    const changed = witness.id === "analytics-runtime" || witness.id === "analytics-runtime-specification";
-    const directory = view === "preSession" ? "" : view === "corrected" && changed ? "consent-withdrawal/" : "consent-session/";
-    const bytes = await readFile(new URL(directory + witness.path, templates));
-    if (view !== "corrected" || !changed) {
-      assert.equal("sha256:" + digest(bytes), view === "preSession" ? witness.preSession : witness.session);
+    const withdrawalDirectory = witness.withdrawal === witness.session ? "consent-session/" : "consent-withdrawal/";
+    const directories = {
+      preSession: "",
+      session: "consent-session/",
+      withdrawal: withdrawalDirectory,
+      authoredNotices: witness.path === consentComponentSpecification ? "authored-notices/" : withdrawalDirectory,
+    };
+    assert.ok(Object.hasOwn(directories, view), view);
+    const bytes = await readFile(new URL(directories[view] + witness.path, templates));
+    if (view !== "authoredNotices" || witness.path !== consentComponentSpecification) {
+      const expected = view === "authoredNotices" ? witness.withdrawal : witness[view];
+      assert.equal("sha256:" + digest(bytes), expected, witness.path);
     }
     files.set(witness.path, bytes);
   }
@@ -67,11 +81,12 @@ export function assertInstalledConsent(files, expected) {
 }
 
 // Install the exact old sources and declarations on otherwise unchanged fixture inputs.
-export async function withPriorConsentSession(files) {
+export async function withRetainedConsentView(files, view) {
+  assert.ok(["preSession", "session", "withdrawal"].includes(view), view);
   const restored = new Map(files);
   const state = JSON.parse(Buffer.from(files.get(statePath)).toString());
   const text = typeof files.get(statePath) === "string";
-  for (const [path, bytes] of await readConsentView("session")) {
+  for (const [path, bytes] of await readConsentView(view)) {
     assert.ok(files.has(path), path);
     restored.set(path, text ? bytes.toString() : new Uint8Array(bytes));
     state.managedSurfaces.find(surface => surface.path === path).fingerprint = "sha256:" + digest(bytes);
@@ -94,7 +109,7 @@ async function priorConsentFixture(testContext, identifier) {
   const dirents = await readdir(root, { recursive: true, withFileTypes: true });
   const paths = dirents.filter(entry => entry.isFile()).map(entry => relative(root, join(entry.parentPath, entry.name)).split(sep).join("/")).sort();
   const files = new Map(await Promise.all(paths.map(async path => [path, await readFile(join(root, path))])));
-  const priorConsent = await withPriorConsentSession(files);
+  const priorConsent = await withRetainedConsentView(files, "session");
   const priorNavigation = await withPriorLocalizedNavigation(priorConsent);
   const restored = await withPriorObservabilityTransport(priorNavigation);
   const archived = await readArchivedGeneratedFixture(identifier);
