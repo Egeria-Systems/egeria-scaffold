@@ -6,7 +6,7 @@ import { installedStateSchema, type InstalledState } from "../contracts/state.js
 import type { ApplicationEnvironmentRenderingContext } from "../generation/render-skeleton.js";
 import { declaredNextVersion, declaredOpenNextVersion, globModuleEntriesPatch, hasCompetingStandardsDeclaration, installedRecipeLockfileVersion, parsePackageManifest, recordedBuilderFileFingerprint } from "../generation/recipe-lockfiles.js";
 import { currentLegacyDependencyPolicy, currentNextDependencyPolicy, currentViteDependencyPolicy, nextVersionForDependencyPolicy, openNextVersionForDependencyPolicy, previousDependencyPolicy, retainedDependencyPolicy, retainedReleasedDependencyPolicy, type RetainedDependencyPolicy } from "../generation/recipe-lockfile-versions.js";
-import { analyticsConsentTemplates, healthDeliveryTemplates, observabilityTransportTemplates, resendTransportTemplates, retainedSectionTemplates, type AnalyticsConsentView } from "../generation/template-catalog.js";
+import { analyticsConsentTemplates, freshAnalyticsConsentView, healthDeliveryTemplates, observabilityTransportTemplates, resendTransportTemplates, retainedAnalyticsConsentViews, retainedSectionTemplates, type AnalyticsConsentView, type RetainedAnalyticsConsentView } from "../generation/template-catalog.js";
 import { createApplicationEnvironmentProfileRecipes } from "../profiles/profile-recipes.js";
 import { createCachingRepositoryReader } from "../repository/cache-reader.js";
 import type { RepositoryReader } from "../repository/repository-reader.js";
@@ -80,7 +80,7 @@ export function createGenerationRenderingContext(
 
 function withInstalledChoices(
   context: ApplicationEnvironmentRenderingContext,
-  priorConsentSession: boolean,
+  retainedAnalyticsConsentView: RetainedAnalyticsConsentView | undefined,
   retainDependencyPolicy: RetainedDependencyPolicy | undefined,
   retainHealthDelivery: boolean,
   retainDuplicateLocalizedNavigation: boolean,
@@ -89,7 +89,7 @@ function withInstalledChoices(
 ): ApplicationEnvironmentRenderingContext {
   return {
     ...(retainDependencyPolicy === currentNextDependencyPolicy ? withCurrentDependencyPolicy(context) : context),
-    ...(priorConsentSession ? { retainAnalyticsConsentSession: true } : {}),
+    ...(retainedAnalyticsConsentView === undefined ? {} : { retainedAnalyticsConsentView }),
     ...(retainDependencyPolicy === undefined ? {} : { retainDependencyPolicy }),
     ...(retainHealthDelivery ? { retainHealthDelivery: true } : {}),
     ...(retainDuplicateLocalizedNavigation ? { retainDuplicateLocalizedNavigation: true } : {}),
@@ -99,8 +99,8 @@ function withInstalledChoices(
 }
 
 function installedAnalyticsConsentView(project: ProjectConfiguration, state: InstalledState): AnalyticsConsentView | undefined {
-  if (!project.selectedCapabilities.includes("analytics")) return "withdrawal";
-  let views: AnalyticsConsentView[] = ["preSession", "session", "withdrawal"];
+  if (!project.selectedCapabilities.includes("analytics")) return freshAnalyticsConsentView;
+  let views: AnalyticsConsentView[] = [...retainedAnalyticsConsentViews, freshAnalyticsConsentView];
   for (const { identifier, path, fingerprints } of analyticsConsentTemplates) {
     const declarations = state.managedSurfaces.filter(surface => surface.identifier === identifier || surface.path === path);
     const [surface] = declarations;
@@ -115,14 +115,17 @@ function installedAnalyticsConsentView(project: ProjectConfiguration, state: Ins
 
 // The installed and desired bytes already bind these reconstructed choices in approval fingerprints.
 export function renderingContextForApproval(context: ApplicationEnvironmentRenderingContext) {
-  const approvalContext = { ...context };
-  delete approvalContext.retainAnalyticsConsentSession;
+  const { retainedAnalyticsConsentView, ...approvalContext } = context;
   delete approvalContext.retainDependencyPolicy;
   delete approvalContext.retainHealthDelivery;
   delete approvalContext.retainDuplicateLocalizedNavigation;
   delete approvalContext.retainObservabilityTransport;
   delete approvalContext.retainResendTransport;
-  return approvalContext;
+  // Earlier pre-session approval fingerprints also include this legacy field.
+  return {
+    ...approvalContext,
+    ...(retainedAnalyticsConsentView === "preSession" ? { retainAnalyticsConsent: true } : {}),
+  };
 }
 
 export function createCapabilityChangeRenderingContext(
@@ -137,7 +140,7 @@ export function createCapabilityChangeRenderingContext(
     target.applicationPersistence,
     target.retainAppFoundation,
     false,
-    target.preserveInstalledAnalyticsConsent ? installed.retainAnalyticsConsent : undefined,
+    undefined,
     retainsDeploymentConfiguration(installed.catalogSnapshot),
     installed.retainSections,
     installed.retainPublicContentRouting,
@@ -145,7 +148,7 @@ export function createCapabilityChangeRenderingContext(
   ), standardsViewForVersion(installed.catalogSnapshot.applicationPersistence !== undefined, installed.catalogSnapshot.standards) ?? "released");
   return withInstalledChoices(
     context,
-    target.preserveInstalledAnalyticsConsent && installed.retainAnalyticsConsentSession === true,
+    target.preserveInstalledAnalyticsConsent ? installed.retainedAnalyticsConsentView : undefined,
     installed.retainDependencyPolicy,
     installed.retainHealthDelivery === true,
     installed.retainDuplicateLocalizedNavigation === true,
@@ -397,7 +400,7 @@ export function createVerifiedProjectSnapshot(
     persistence,
     projectValue.selectedCapabilities.includes("app-foundation"),
     jobs,
-    consentView === "preSession" ? true : undefined,
+    undefined,
     deploymentView,
     retainsSectionTemplates ? true : undefined,
     publicContentRouting.routing === "retained" ? true : undefined,
@@ -420,7 +423,7 @@ export function createVerifiedProjectSnapshot(
   const resendTransport = installedResendTransportView(projectValue, stateValue);
   if (resendTransport === undefined) return invalidProjectSnapshot();
   const renderingContext = withInstalledChoices(
-    context, consentView === "session", installedPolicy, healthDelivery === "retained",
+    context, consentView === freshAnalyticsConsentView ? undefined : consentView, installedPolicy, healthDelivery === "retained",
     publicContentRouting.retainDuplicateLocalizedNavigation, observabilityTransport === "retained", resendTransport === "retained",
   );
   return { ok: true, value: { catalog: catalog.value, profiles: renderingContext.profiles, renderingContext } };
@@ -471,7 +474,7 @@ export function createApplicationEnvironmentRenderingContext(
   return {
     projectSchemaVersion: "2.0.0",
     ...(retainAppFoundation ? { retainAppFoundation: true } : {}),
-    ...(retainAnalyticsConsent ? { retainAnalyticsConsent: true } : {}),
+    ...(retainAnalyticsConsent ? { retainedAnalyticsConsentView: "preSession" } : {}),
     ...(retainSections ? { retainSections: true } : {}),
     ...(retainPublicContentRouting ? { retainPublicContentRouting: true } : {}),
     ...(applicationPersistence && retainPersistenceTarget ? { retainPersistenceTarget: true } : {}),
@@ -482,11 +485,9 @@ export function createApplicationEnvironmentRenderingContext(
 
 export function isApplicationEnvironmentRenderingContext(value: unknown): value is ApplicationEnvironmentRenderingContext {
   try {
-    const retainAnalyticsConsent = typeof value === "object" && value !== null &&
-      "retainAnalyticsConsent" in value && value.retainAnalyticsConsent === true ? true : undefined;
-    const priorSession = typeof value === "object" && value !== null &&
-      "retainAnalyticsConsentSession" in value && value.retainAnalyticsConsentSession === true;
-    if (priorSession && retainAnalyticsConsent) return false;
+    const consentChoice = typeof value === "object" && value !== null && "retainedAnalyticsConsentView" in value
+      ? value.retainedAnalyticsConsentView : undefined;
+    const retainedAnalyticsConsentView = retainedAnalyticsConsentViews.find(view => view === consentChoice);
     const retainSections = typeof value === "object" && value !== null &&
       "retainSections" in value && value.retainSections === true ? true : undefined;
     const retainPublicContentRouting = typeof value === "object" && value !== null &&
@@ -524,11 +525,11 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
             return false;
           }
           const context = withStandardsView(createApplicationEnvironmentRenderingContext(
-            persistence, retainFoundation, jobs, retainAnalyticsConsent, retainDeployment,
+            persistence, retainFoundation, jobs, undefined, retainDeployment,
             retainSections, retainPublicContentRouting, retainPersistenceTarget,
           ), standardsView);
           return serialized === stringifyCanonicalJson(withInstalledChoices(
-            context, priorSession, retainDependencyPolicy, retainHealthDelivery, retainDuplicateLocalizedNavigation,
+            context, retainedAnalyticsConsentView, retainDependencyPolicy, retainHealthDelivery, retainDuplicateLocalizedNavigation,
             retainObservabilityTransport, retainResendTransport,
           ));
         }))),
