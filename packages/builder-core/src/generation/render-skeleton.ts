@@ -40,7 +40,9 @@ import {
 import { stringifyCanonicalJson } from "../serialization/canonical-json.js";
 import {
   createTemplateCatalog,
+  freshAnalyticsConsentView,
   type AnalyticsConsentView,
+  type RetainedAnalyticsConsentView,
   type TemplateCatalogEntry,
 } from "./template-catalog.js";
 import {
@@ -81,8 +83,7 @@ export type SkeletonRenderingContext = Readonly<{
   profiles: readonly ProfileRecipe[];
   projectSchemaVersion: "2.0.0";
   retainAppFoundation?: true;
-  retainAnalyticsConsent?: true;
-  retainAnalyticsConsentSession?: true;
+  retainedAnalyticsConsentView?: RetainedAnalyticsConsentView;
   retainSections?: true;
   retainPublicContentRouting?: true;
   retainDuplicateLocalizedNavigation?: true;
@@ -548,14 +549,13 @@ const publicBuildProviderFragments = {
 } as const;
 
 export function analyticsConsentViewFor(context: ApplicationEnvironmentRenderingContext): AnalyticsConsentView {
-  if (context.retainAnalyticsConsent) return "preSession";
-  return context.retainAnalyticsConsentSession ? "session" : "withdrawal";
+  return context.retainedAnalyticsConsentView ?? freshAnalyticsConsentView;
 }
 
 export async function renderProjectTemplates(
   project: ProjectConfiguration,
   destinations?: ReadonlySet<string>,
-  consentView: AnalyticsConsentView = "withdrawal",
+  consentView: AnalyticsConsentView = freshAnalyticsConsentView,
   retainDeployment = false,
   checkedJobAttempts = false,
   retainSections?: true,

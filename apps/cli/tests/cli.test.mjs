@@ -4716,11 +4716,26 @@ testForScope("booking-and-multilingual", "the compiled CLI preserves multilingua
 });
 
 testForAnalyticsScope("analytics-app-and-install-order", "the compiled CLI preserves analytics and multilingual across both install orders and analytics re-addition", async () => {
-  const cases = ["portfolio", "site"].flatMap((profile) => [
+  const profiles = ["portfolio", "site", "app"];
+  const cases = profiles.flatMap((profile) => [
     { profile, installationOrder: ["analytics", "multilingual"] },
     { profile, installationOrder: ["multilingual", "analytics"] },
   ]);
   const finalApplicationTrees = new Map();
+  const specification = "apps/web/tests/component/analytics-consent.test.tsx";
+  const expectedSpecification = await readFile(resolve(
+    repositoryRoot, "packages/builder-core/templates/analytics/application-environments/authored-notices", specification,
+  ));
+
+  async function assertFreshSpecification(linked) {
+    const actual = await readFile(join(linked, specification));
+    assert.deepEqual(actual, expectedSpecification);
+    const state = JSON.parse(await readFile(join(linked, ".egeria/state.json"), "utf8"));
+    assert.equal(
+      state.managedSurfaces.find(({ path }) => path === specification)?.fingerprint,
+      core.fingerprintFileContent(expectedSpecification),
+    );
+  }
 
   await withSuccessfulPnpm(async (path) => {
     const environment = { PATH: path };
@@ -4750,6 +4765,7 @@ testForAnalyticsScope("analytics-app-and-install-order", "the compiled CLI prese
             await commitAll(linked, `add ${identifier} capability`);
           }
 
+          await assertFreshSpecification(linked);
           const cleanComposed = await gitRepositorySnapshot(linked);
           const composedApplicationTree = (await listTree(linked)).filter(
             ({ path }) =>
@@ -4776,6 +4792,14 @@ testForAnalyticsScope("analytics-app-and-install-order", "the compiled CLI prese
           );
           assert.deepEqual(await gitRepositorySnapshot(linked), cleanComposed);
 
+          const stale = await executeBuilt(applyAnalyticsRemoveArguments(linked), environment);
+          assert.equal(stale.exitCode, 1, stale.stdout);
+          assert.deepEqual(JSON.parse(stale.stderr), {
+            ok: false, command: "apply-remove", code: "CAPABILITY_PLAN_APPROVAL_INVALID",
+            phase: "precondition", recovery: "not-required",
+          });
+          assert.deepEqual(await gitRepositorySnapshot(linked), cleanComposed);
+
           const removal = await executeBuilt(
             applyAnalyticsRemoveArguments(linked, removalPlan.planFingerprint),
             environment,
@@ -4789,6 +4813,7 @@ testForAnalyticsScope("analytics-app-and-install-order", "the compiled CLI prese
             expectedMigrations,
             ["multilingual"],
           );
+          await assert.rejects(lstat(join(linked, specification)), { code: "ENOENT" });
           await commitAll(linked, "remove analytics capability");
 
           const readdition = await applyCompiledCapabilityAddition(
@@ -4803,6 +4828,7 @@ testForAnalyticsScope("analytics-app-and-install-order", "the compiled CLI prese
             expectedMigrations,
             ["analytics", "multilingual"],
           );
+          await assertFreshSpecification(linked);
           const finalApplicationTree = (await listTree(linked)).filter(
             ({ path }) =>
               path !== ".git" &&
@@ -4830,7 +4856,7 @@ testForAnalyticsScope("analytics-app-and-install-order", "the compiled CLI prese
     }
   });
 
-  for (const profile of ["portfolio", "site"]) {
+  for (const profile of profiles) {
     assert.deepEqual(
       finalApplicationTrees.get(`${profile}:analytics,multilingual`),
       finalApplicationTrees.get(`${profile}:multilingual,analytics`),

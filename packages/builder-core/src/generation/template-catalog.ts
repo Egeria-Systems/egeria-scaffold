@@ -254,10 +254,32 @@ const web3FormsTemplateSources = textTemplateSources([
   "contact-form-web3forms/docs/contact-form-web3forms.md",
 ]);
 
-export type AnalyticsConsentView = "preSession" | "session" | "withdrawal";
+export const retainedAnalyticsConsentViews = ["preSession", "session", "withdrawal"] as const;
+export const freshAnalyticsConsentView = "authoredNotices";
 
-function consentTemplate(identifier: string, path: string, preSession: string, session: string, withdrawal = session) {
-  return { identifier, path, fingerprints: { preSession, session, withdrawal } };
+export type RetainedAnalyticsConsentView = typeof retainedAnalyticsConsentViews[number];
+export type AnalyticsConsentView = RetainedAnalyticsConsentView | typeof freshAnalyticsConsentView;
+
+function consentTemplate(
+  identifier: string,
+  path: string,
+  preSession: string,
+  session: string,
+  withdrawal = session,
+  authoredNotices = withdrawal,
+) {
+  const withdrawalDirectory = withdrawal === session ? "consent-session/" : "consent-withdrawal/";
+  return {
+    identifier,
+    path,
+    fingerprints: { preSession, session, withdrawal, authoredNotices },
+    directories: {
+      preSession: "",
+      session: "consent-session/",
+      withdrawal: withdrawalDirectory,
+      authoredNotices: authoredNotices === withdrawal ? withdrawalDirectory : "authored-notices/",
+    },
+  };
 }
 
 // The five managed declarations together identify an installed source view.
@@ -275,7 +297,9 @@ export const analyticsConsentTemplates = [
     "sha256:d9f8fed9f9072007a61fd40142bcf9db183b68e664f6993ca20c003faaa0cbca"),
   consentTemplate("analytics-consent-component-specification", "apps/web/tests/component/analytics-consent.test.tsx",
     "sha256:40eee3323e4fca5ff60675b1a1d6abd661e594e040ff54703fc1b92936d3dbe1",
-    "sha256:d0eac47052d66732dac31d8405793d66d82d9b4e695c670237034d910f019cdc"),
+    "sha256:d0eac47052d66732dac31d8405793d66d82d9b4e695c670237034d910f019cdc",
+    "sha256:d0eac47052d66732dac31d8405793d66d82d9b4e695c670237034d910f019cdc",
+    "sha256:e4fa3ae43f8d408e7d0d7214453f6c9bec6da67a40607dbbc3f1f93f99d6476f"),
   consentTemplate("analytics-browser-specification", "apps/web/tests/e2e/analytics-consent.spec.ts",
     "sha256:ad6c1bfe450fe2c12d06ce1650495381e108eec0c1c61d996ef9594393811035",
     "sha256:95865e541192d280b6de84cf4c0f71791331d8b564368f96d64a7b6179a527d5"),
@@ -509,7 +533,7 @@ export function createTemplateCatalog(
   includeTransactionalEmail = false,
   includeWeb3Forms = false,
   includeBackgroundJobs = false,
-  consentView: AnalyticsConsentView = "withdrawal",
+  consentView: AnalyticsConsentView = freshAnalyticsConsentView,
   retainDeployment = true,
   checkedJobAttempts = false,
   retainSections?: true,
@@ -774,10 +798,9 @@ export function createTemplateCatalog(
         return { ...entry, source: `analytics/application-environments/apps/web/scripts/check-application-environment${composition === undefined ? "" : `.${composition}`}.mjs`, destinationSource: entry.source };
       }
       const consentTemplate = analyticsConsentSources.get(entry.source);
-      if (consentTemplate && consentView !== "preSession") {
-        const updated = consentView === "withdrawal" && consentTemplate.fingerprints.withdrawal !== consentTemplate.fingerprints.session;
-        const directory = updated ? "consent-withdrawal" : "consent-session";
-        return { ...entry, source: `analytics/application-environments/${directory}/${consentTemplate.path}`, destinationSource: entry.source };
+      if (consentTemplate) {
+        const directory = consentTemplate.directories[consentView];
+        return { ...entry, source: `analytics/application-environments/${directory}${consentTemplate.path}`, destinationSource: entry.source };
       }
       if ((entry.source.startsWith("analytics/") && !entry.source.startsWith("analytics/application-environments/") && !entry.source.endsWith("analytics-content-source.d.ts")) ||
         ["contact-form-web3forms/apps/web/app/layout.analytics.tsx", "contact-form-web3forms/apps/web/app/layout.multilingual-analytics.tsx"].includes(entry.source)) {

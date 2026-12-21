@@ -7,9 +7,9 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { parseDocument } from "yaml";
-import { assertInstalledConsent, consentWitnesses, readConsentView } from "./helpers/analytics-consent-view.mjs";
+import { assertInstalledConsent, consentComponentSpecification, consentWitnesses, readConsentView } from "./helpers/analytics-consent-view.mjs";
 
-import { packageVersionsFor, withCurrentDependencyPolicy, withStandardsView } from "../dist/catalog/verified-package-versions.js";
+import { packageVersionsFor, renderingContextForApproval, withCurrentDependencyPolicy, withStandardsView } from "../dist/catalog/verified-package-versions.js";
 import { createTemplateCatalog } from "../dist/generation/template-catalog.js";
 import {
   deriveTemplateDestination,
@@ -6622,10 +6622,19 @@ test("rendering context factories preserve positional choices and refuse the ret
     assert.equal(Object.hasOwn(retained, "retainDependencyPolicy"), false);
     assert.deepEqual(factory(...positionalChoices, true), retained);
     assert.equal(retained.catalogSnapshot.deploymentCloudflare, "0.10.0");
-    for (const choice of ["retainAppFoundation", "retainAnalyticsConsent", "retainSections", "retainPublicContentRouting", "retainPersistenceTarget"]) {
+    const priorContext = structuredClone(retained);
+    const renewed = withCurrentDependencyPolicy(retained);
+    assert.deepEqual(retained, priorContext);
+    assert.equal(renewed.retainDependencyPolicy, "next-16.5.2");
+    assert.equal(renewed.catalogSnapshot.deploymentCloudflare, "0.10.1");
+    assert.equal(renewed.retainedAnalyticsConsentView, "preSession");
+    for (const choice of ["retainAppFoundation", "retainSections", "retainPublicContentRouting", "retainPersistenceTarget"]) {
       assert.equal(retained[choice], true, choice);
+      assert.equal(renewed[choice], true, choice);
       assert.equal(Object.hasOwn(defaults, choice), false, choice);
     }
+    assert.equal(retained.retainedAnalyticsConsentView, "preSession");
+    assert.equal(Object.hasOwn(defaults, "retainedAnalyticsConsentView"), false);
     const withoutPersistence = factory(false, false, false, undefined, false, undefined, undefined, true);
     assert.equal(Object.hasOwn(withoutPersistence, "retainPersistenceTarget"), false);
     assert.throws(() => factory(false, false, false, "16.4.1"), {
@@ -6637,40 +6646,175 @@ test("rendering context factories preserve positional choices and refuse the ret
 test("current Next projects reconstruct each complete installed consent view", async () => {
   const core = await import("../dist/index.js");
   const { createVerifiedProjectSnapshot, isApplicationEnvironmentRenderingContext } = await import("../dist/catalog/verified-package-versions.js");
-  const freshContext = core.createApplicationEnvironmentRenderingContext();
-  const contexts = {
+  const { currentNextDependencyPolicy } = await import("../dist/generation/recipe-lockfile-versions.js");
+  const retainedContext = core.createApplicationEnvironmentRenderingContext();
+  const retainedContexts = {
     preSession: core.createApplicationEnvironmentRenderingContext(false, false, false, true),
-    session: { ...freshContext, retainAnalyticsConsentSession: true },
-    corrected: freshContext,
+    session: { ...retainedContext, retainedAnalyticsConsentView: "session" },
+    withdrawal: { ...retainedContext, retainedAnalyticsConsentView: "withdrawal" },
+    authoredNotices: retainedContext,
   };
-  assert.equal(isApplicationEnvironmentRenderingContext({ ...contexts.preSession, retainAnalyticsConsentSession: true }), false);
-  assert.equal(isApplicationEnvironmentRenderingContext({ ...freshContext, retainAnalyticsConsentSession: "unknown" }), false);
-  for (const profile of ["portfolio", "site", "app"]) {
-    for (const multilingual of [false, true]) {
-      const request = { profile, projectName: "consent-rendering", displayName: "Consent rendering",
-        packageVersions: core.verifiedCapabilityPackageVersions, ...(multilingual ? { multilingual: true } : {}) };
-      const fresh = assertSuccess(await core.renderSkeleton({ ...request, analytics: analyticsSettings }, freshContext));
-      const omitted = assertSuccess(await core.renderSkeleton(request, freshContext));
-      const freshFiles = new Map(fresh.files.map(({ path, content }) => [path, Buffer.from(content)]));
-      assert.equal(parseGeneratedJson(fresh.files, "apps/web/package.json").dependencies.next, "16.4.5");
-      for (const [view, context] of Object.entries(contexts)) {
-        const expected = await readConsentView(view);
-        const result = assertSuccess(await core.renderSkeleton({ ...request, analytics: analyticsSettings }, context));
-        const state = renderingState(core, result);
-        const snapshot = assertSuccess(createVerifiedProjectSnapshot(result.project, state));
-        assert.equal(snapshot.renderingContext.retainAnalyticsConsent, context.retainAnalyticsConsent);
-        assert.equal(snapshot.renderingContext.retainAnalyticsConsentSession, context.retainAnalyticsConsentSession);
-        assert.deepEqual(result.surfaces, fresh.surfaces);
-        assert.deepEqual(result.files.map(f => f.path), [...freshFiles.keys()]);
-        const files = new Map(result.files.map(({ path, content }) => [path, Buffer.from(content)]));
-        for (const [path, bytes] of files) assert.deepEqual(bytes, expected.get(path) ?? freshFiles.get(path), path);
-        files.set(".egeria/state.json", Buffer.from(JSON.stringify(state)));
-        assertInstalledConsent(files, expected);
-        assert.deepEqual(assertSuccess(await core.renderSkeleton(request, context)).files, omitted.files);
+  const currentContexts = Object.fromEntries(Object.entries(retainedContexts).map(
+    ([view, context]) => [view, withCurrentDependencyPolicy(context)],
+  ));
+  const withdrawal = await readConsentView("withdrawal");
+  for (const [contexts, expectedNext, expectedAdapter, expectedDeployment, expectedPolicy] of [
+    [retainedContexts, "16.4.5", "1.20.12", "0.13.0", undefined],
+    [currentContexts, "16.5.2", "1.20.20", "0.13.1", currentNextDependencyPolicy],
+  ]) {
+    const freshContext = contexts.authoredNotices;
+    for (const invalid of ["unknown", "authoredNotices", true, ["preSession", "session"]]) {
+      assert.equal(isApplicationEnvironmentRenderingContext({ ...freshContext, retainedAnalyticsConsentView: invalid }), false);
+    }
+    assert.equal(isApplicationEnvironmentRenderingContext({ ...contexts.preSession, retainAnalyticsConsentSession: true }), false);
+    const expectedApproval = { ...freshContext };
+    delete expectedApproval.retainDependencyPolicy;
+    assert.equal(expectedApproval.catalogSnapshot.deploymentCloudflare, expectedDeployment);
+    assert.deepEqual(renderingContextForApproval(contexts.preSession), { ...expectedApproval, retainAnalyticsConsent: true });
+    for (const view of ["session", "withdrawal", "authoredNotices"]) {
+      assert.deepEqual(renderingContextForApproval(contexts[view]), expectedApproval);
+    }
+    for (const profile of ["portfolio", "site", "app"]) {
+      for (const multilingual of [false, true]) {
+        const request = { profile, projectName: "consent-rendering", displayName: "Consent rendering",
+          packageVersions: core.verifiedCapabilityPackageVersions, ...(multilingual ? { multilingual: true } : {}) };
+        const fresh = assertSuccess(await core.renderSkeleton({ ...request, analytics: analyticsSettings }, freshContext));
+        const omitted = assertSuccess(await core.renderSkeleton(request, freshContext));
+        const freshFiles = new Map(fresh.files.map(({ path, content }) => [path, Buffer.from(content)]));
+        const dependencies = parseGeneratedJson(fresh.files, "apps/web/package.json").dependencies;
+        assert.equal(dependencies.next, expectedNext);
+        assert.equal(dependencies["@opennextjs/cloudflare"], expectedAdapter);
+        assert.notEqual(
+          core.fingerprintFileContent(freshFiles.get(consentComponentSpecification)),
+          core.fingerprintFileContent(withdrawal.get(consentComponentSpecification)),
+          "fresh generation must have a separate managed specification from prior withdrawal",
+        );
+        for (const [view, context] of Object.entries(contexts)) {
+          const expected = await readConsentView(view);
+          const result = assertSuccess(await core.renderSkeleton({ ...request, analytics: analyticsSettings }, context));
+          const state = renderingState(core, result);
+          const snapshot = assertSuccess(createVerifiedProjectSnapshot(result.project, state));
+          assert.equal(snapshot.renderingContext.retainedAnalyticsConsentView, context.retainedAnalyticsConsentView);
+          assert.equal(snapshot.renderingContext.retainDependencyPolicy, expectedPolicy);
+          assert.equal(snapshot.renderingContext.catalogSnapshot.deploymentCloudflare, expectedDeployment);
+          assert.deepEqual(result.surfaces, fresh.surfaces);
+          assert.deepEqual(result.files.map(f => f.path), [...freshFiles.keys()]);
+          const files = new Map(result.files.map(({ path, content }) => [path, Buffer.from(content)]));
+          for (const [path, bytes] of files) assert.deepEqual(bytes, expected.get(path) ?? freshFiles.get(path), path);
+          files.set(".egeria/state.json", Buffer.from(JSON.stringify(state)));
+          assertInstalledConsent(files, expected);
+          assert.deepEqual(assertSuccess(await core.renderSkeleton(request, context)).files, omitted.files);
+        }
+        assert.ok(consentWitnesses.every(w => omitted.files.every(f => f.path !== w.path)));
       }
-      assert.ok(consentWitnesses.every(w => omitted.files.every(f => f.path !== w.path)));
     }
   }
+});
+
+test("installed consent views preserve the selected Semver workspace and lock pair", async () => {
+  const core = await import("../dist/index.js");
+  const { createVerifiedProjectSnapshot, isApplicationEnvironmentRenderingContext } = await import("../dist/catalog/verified-package-versions.js");
+  const { currentLegacyDependencyPolicy, currentNextDependencyPolicy, currentViteDependencyPolicy, retainedReleasedDependencyPolicy } = await import("../dist/generation/recipe-lockfile-versions.js");
+  const { createRecipeLockfileUrl, resolveRenderedRecipeLockfileVersion } = await import("../dist/generation/recipe-lockfiles.js");
+  const retainedContext = core.createApplicationEnvironmentRenderingContext();
+  const fixtureRoot = new URL("../../../fixtures/generated/site-public-integrations-0.13.0-next-16.5.2-multilingual-0.1.1-consent-session/", import.meta.url);
+  const fixtureState = JSON.parse(await readFile(new URL(".egeria/state.json", fixtureRoot), "utf8"));
+  const lockSurface = fixtureState.managedSurfaces.find(({ path }) => path === "pnpm-lock.yaml");
+  const installed = new Map();
+
+  for (const [name, standardsView, policy, expectedNext, expectedAdapter, expectedDeployment, expectedWorkspace, expectedLockfile, view] of [
+    ["semverReleased", "released", undefined, "16.4.5", "1.20.12", "0.13.0", "sha256:d097d110b44bec686458044948803c214fe2e93bdd8d07d0f31e655037bf50a8", "pnpm-lock.standards-0.3.0.yaml", "authoredNotices"],
+    ["precedingReleased", "released", retainedReleasedDependencyPolicy, "16.4.5", "1.20.12", "0.13.0", "sha256:baa7d94a88e5323d66d2c18c436998ef460a5aa4198e15442ad66dba03a11f8a", "pnpm-lock.standards-0.3.0-semver-6.3.1-7.8.5.yaml", "withdrawal"],
+    ["semverLegacyAuthored", "legacy", currentLegacyDependencyPolicy, "16.4.5", "1.20.12", "0.13.0", "sha256:d097d110b44bec686458044948803c214fe2e93bdd8d07d0f31e655037bf50a8", "pnpm-lock.standards-0.1.0-semver-6.3.2-7.8.6.yaml", "authoredNotices"],
+    ["semverLegacyPreSession", "legacy", currentLegacyDependencyPolicy, "16.4.5", "1.20.12", "0.13.0", "sha256:d097d110b44bec686458044948803c214fe2e93bdd8d07d0f31e655037bf50a8", "pnpm-lock.standards-0.1.0-semver-6.3.2-7.8.6.yaml", "preSession"],
+    ["viteReleasedSession", "released", currentViteDependencyPolicy, "16.4.5", "1.20.12", "0.13.0", "sha256:8c62153f4d7430007c41edfbc44ec62ea4a956005ab7998b89a88cd4d073e5ba", "pnpm-lock.standards-0.3.0-vite-8.2.6.yaml", "session"],
+    ["viteLegacyPreSession", "legacy", currentViteDependencyPolicy, "16.4.5", "1.20.12", "0.13.0", "sha256:8c62153f4d7430007c41edfbc44ec62ea4a956005ab7998b89a88cd4d073e5ba", "pnpm-lock.standards-0.1.0-vite-8.2.6.yaml", "preSession"],
+    ["nextReleasedAuthored", "released", currentNextDependencyPolicy, "16.5.2", "1.20.20", "0.13.1", "sha256:fcec036dc18f4434cbac3c67cab447c5ea77fbbd51abffe6f280436bb75b3cdd", "pnpm-lock.standards-0.3.0.yaml", "authoredNotices"],
+    ["nextLegacyWithdrawal", "legacy", currentNextDependencyPolicy, "16.5.2", "1.20.20", "0.13.1", "sha256:fcec036dc18f4434cbac3c67cab447c5ea77fbbd51abffe6f280436bb75b3cdd", "pnpm-lock.standards-0.1.0.yaml", "withdrawal"],
+  ]) {
+    const retainedView = view === "authoredNotices" ? undefined : view;
+    const baseContext = withStandardsView(retainedContext, standardsView);
+    const dependencyContext = policy === currentNextDependencyPolicy ? withCurrentDependencyPolicy(baseContext)
+      : { ...baseContext, ...(policy === undefined ? {} : { retainDependencyPolicy: policy }) };
+    const context = {
+      ...dependencyContext,
+      ...(retainedView === undefined ? {} : { retainedAnalyticsConsentView: retainedView }),
+    };
+    const request = { profile: "site", projectName: "consent-policy", displayName: "Consent Policy",
+      packageVersions: packageVersionsFor(context.catalogSnapshot), analytics: analyticsSettings, multilingual: true };
+    const rendered = assertSuccess(await core.renderSkeleton(request, context));
+    const files = new Map(rendered.files.map(({ path, content }) => [path, Buffer.from(content)]));
+    const dependencies = parseGeneratedJson(rendered.files, "apps/web/package.json").dependencies;
+    assert.equal(dependencies.next, expectedNext);
+    assert.equal(dependencies["@opennextjs/cloudflare"], expectedAdapter);
+    if (view === "authoredNotices") {
+      assert.equal(core.fingerprintFileContent(files.get(consentComponentSpecification)),
+        "sha256:e4fa3ae43f8d408e7d0d7214453f6c9bec6da67a40607dbbc3f1f93f99d6476f", "fresh authored notice spec");
+    }
+    assert.equal(core.fingerprintFileContent(files.get("pnpm-workspace.yaml")), expectedWorkspace, expectedLockfile);
+    const lockRoot = new URL("../lockfiles/web-recipe-site-0.13.0-next-" + expectedNext + "/", import.meta.url);
+    const expectedLock = await readFile(new URL(expectedLockfile, lockRoot));
+    assert.deepEqual(await readFile(createRecipeLockfileUrl(resolveRenderedRecipeLockfileVersion(rendered))), expectedLock);
+    const lock = { ...lockSurface, fingerprint: core.fingerprintFileContent(expectedLock) };
+    const state = renderingState(core, rendered);
+    state.managedSurfaces.push(lock);
+    files.set(".egeria/state.json", Buffer.from(JSON.stringify(state)));
+    assertInstalledConsent(files, await readConsentView(view));
+
+    const snapshot = assertSuccess(createVerifiedProjectSnapshot(rendered.project, state));
+    assert.equal(snapshot.renderingContext.retainedAnalyticsConsentView, retainedView);
+    assert.equal(snapshot.renderingContext.retainDependencyPolicy, policy);
+    assert.equal(snapshot.renderingContext.catalogSnapshot.deploymentCloudflare, expectedDeployment);
+    for (const path of ["apps/web/src/configuration/public-build.ts", "apps/web/src/configuration/document-metadata.ts"]) {
+      assert.ok(files.has(path), path);
+    }
+    const reconstructed = assertSuccess(await core.renderSkeleton(request, snapshot.renderingContext));
+    assert.deepEqual(reconstructed.files, rendered.files);
+    assert.deepEqual(await readFile(createRecipeLockfileUrl(resolveRenderedRecipeLockfileVersion(reconstructed))), expectedLock);
+    installed.set(name, { project: rendered.project, state, lock });
+  }
+
+  for (const [left, right] of [
+    ["semverReleased", "precedingReleased"],
+    ["nextReleasedAuthored", "viteReleasedSession"],
+    ["nextReleasedAuthored", "nextLegacyWithdrawal"],
+  ]) {
+    for (const [input, other] of [[installed.get(left), installed.get(right)], [installed.get(right), installed.get(left)]]) {
+      const managedSurfaces = input.state.managedSurfaces.map(surface => surface === input.lock ? other.lock : surface);
+      const refused = createVerifiedProjectSnapshot(input.project, { ...input.state, managedSurfaces });
+      assert.equal(refused.issues?.[0]?.code, "PROJECT_INSPECTION_INVALID");
+    }
+  }
+
+  const current = installed.get("nextReleasedAuthored");
+  const retained = installed.get("viteReleasedSession");
+  for (const [input, other] of [[current, retained], [retained, current]]) {
+    for (const identifier of ["builder-web-package-next", "deployment-cloudflare-package"]) {
+      const opposite = other.state.managedSurfaces.find(surface => surface.identifier === identifier);
+      const managedSurfaces = input.state.managedSurfaces.map(surface => surface.identifier === identifier
+        ? { ...surface, fingerprint: opposite.fingerprint } : surface);
+      assert.equal(createVerifiedProjectSnapshot(input.project, { ...input.state, managedSurfaces }).issues?.[0]?.code, "PROJECT_INSPECTION_INVALID");
+    }
+    const opposite = other.state.installedCapabilities.find(capability => capability.identifier === "deployment-cloudflare");
+    const installedCapabilities = input.state.installedCapabilities.map(capability => capability.identifier === "deployment-cloudflare"
+      ? { ...capability, version: opposite.version } : capability);
+    assert.equal(createVerifiedProjectSnapshot(input.project, { ...input.state, installedCapabilities }).issues?.[0]?.code, "PROJECT_INSPECTION_INVALID");
+  }
+  assert.equal(isApplicationEnvironmentRenderingContext({
+    ...retainedContext, retainDependencyPolicy: currentLegacyDependencyPolicy, retainedAnalyticsConsentView: "withdrawal",
+  }), false);
+  assert.equal(isApplicationEnvironmentRenderingContext({
+    ...withStandardsView(retainedContext, "legacy"), retainDependencyPolicy: retainedReleasedDependencyPolicy,
+    retainedAnalyticsConsentView: "preSession",
+  }), false);
+  assert.equal(isApplicationEnvironmentRenderingContext({
+    ...retainedContext, retainDependencyPolicy: currentNextDependencyPolicy, retainedAnalyticsConsentView: "withdrawal",
+  }), false);
+  const currentWithoutPolicy = { ...withCurrentDependencyPolicy(retainedContext) };
+  delete currentWithoutPolicy.retainDependencyPolicy;
+  assert.equal(isApplicationEnvironmentRenderingContext({
+    ...currentWithoutPolicy, retainedAnalyticsConsentView: "withdrawal",
+  }), false);
 });
 
 test("installed consent refuses unknown, incoherent and misowned declarations", async t => {
@@ -6701,10 +6845,18 @@ test("installed consent refuses unknown, incoherent and misowned declarations", 
   }
   refuse(others);
   refuse([...prior, runtime]);
-  const corrected = await readConsentView("corrected");
+  const withdrawal = await readConsentView("withdrawal");
   for (const id of ["analytics-runtime", "analytics-runtime-specification"]) {
-    refuse(prior.map(s => s.identifier === id ? { ...s, fingerprint: core.fingerprintFileContent(corrected.get(s.path)) } : s));
+    refuse(prior.map(s => s.identifier === id ? { ...s, fingerprint: core.fingerprintFileContent(withdrawal.get(s.path)) } : s));
   }
+  const freshSpec = state.managedSurfaces.find(s => s.path === consentComponentSpecification);
+  refuse(prior.map(s => s.path === consentComponentSpecification ? freshSpec : s));
+  assert.equal(createVerifiedProjectSnapshot(
+    { ...rendered.project, ejectedAreas: [consentComponentSpecification] }, state,
+  ).issues?.[0]?.code, "PROJECT_INSPECTION_INVALID");
+  assert.equal(createVerifiedProjectSnapshot(
+    rendered.project, { ...state, ejections: [consentComponentSpecification] },
+  ).issues?.[0]?.code, "PROJECT_INSPECTION_INVALID");
 });
 
 test("environment analytics rendering composes every profile with selection-only controls and owned configuration", async () => {

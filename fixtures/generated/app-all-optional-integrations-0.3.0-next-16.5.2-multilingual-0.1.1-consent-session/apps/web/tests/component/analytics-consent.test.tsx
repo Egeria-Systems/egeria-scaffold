@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, getDefaultNormalizer, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -6,6 +6,7 @@ import { AnalyticsConsent } from "../../src/integrations/analytics/analytics-con
 import {
   parseAnalyticsContent,
   readAnalyticsContent,
+  type AnalyticsContent,
   type AnalyticsLocale,
 } from "../../src/integrations/analytics/analytics-content";
 import {
@@ -750,28 +751,39 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllEnvs());
 
+const normalizeNoticeText = getDefaultNormalizer();
+
+function expectCollectionNotice(complementary: HTMLElement, content: AnalyticsContent, visible: boolean) {
+  const notice = normalizeNoticeText(content.collectionDisabledNotice);
+  const matches = within(complementary).queryAllByText(notice, { selector: "p:not([role])" });
+  // The summary can legitimately use the same project-authored wording.
+  const summaryMatches = normalizeNoticeText(content.summary) === notice ? 1 : 0;
+
+  expect(matches).toHaveLength(summaryMatches + (visible ? 1 : 0));
+  for (const paragraph of matches) expect(paragraph).toBeVisible();
+}
+
 describe("analytics collection availability", () => {
-  it.each([
-    ["en-CA", "Analytics collection is currently disabled."],
-    ["fr-CA", "La collecte de données analytiques est actuellement désactivée."],
-  ] as const)("keeps %s choices usable while the compiled collection flag is off", async (locale, notice) => {
+  const locales = ["en-CA", "fr-CA"] as const;
+
+  it.each(locales)("keeps %s choices usable while the compiled collection flag is off", async (locale) => {
     vi.stubEnv("NEXT_PUBLIC_ANALYTICS_ENABLED", "false");
     const user = userEvent.setup();
-    const { content, runtime } = await renderConsent(locale);
-    expect(screen.getByText(notice)).toBeVisible();
+    const { complementary, content, runtime } = await renderConsent(locale);
+    expectCollectionNotice(complementary, content, true);
     await user.click(screen.getByRole("button", { name: content.allowAllLabel }));
     expect(runtime.save).toHaveBeenCalledWith(allGranted);
     expect(screen.getByRole("button", { name: content.manageChoicesLabel })).toBeEnabled();
   });
 
-  it("explains disabled collection when a selected local destination is absent", async () => {
+  it.each(locales)("explains disabled collection in %s when a selected local destination is absent", async (locale) => {
     vi.stubEnv("NEXT_PUBLIC_CLARITY_PROJECT_ID", "");
-    await renderConsent();
-    expect(screen.getByText("Analytics collection is currently disabled.")).toBeVisible();
+    const { complementary, content } = await renderConsent(locale);
+    expectCollectionNotice(complementary, content, true);
   });
 
-  it("omits the disabled notice when enabled inputs are complete", async () => {
-    await renderConsent();
-    expect(screen.queryByText("Analytics collection is currently disabled.")).not.toBeInTheDocument();
+  it.each(locales)("omits the %s disabled notice when enabled inputs are complete", async (locale) => {
+    const { complementary, content } = await renderConsent(locale);
+    expectCollectionNotice(complementary, content, false);
   });
 });
