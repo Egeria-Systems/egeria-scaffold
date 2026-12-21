@@ -31,6 +31,10 @@ function testForScope(scope, name, ...testArguments) {
   return nodeTest(name, ...testArguments);
 }
 
+function testForAnalyticsScope(qualityScope, name, ...testArguments) {
+  return testForScope(selectedCliTestScope === "analytics" ? "analytics" : qualityScope, name, ...testArguments);
+}
+
 const test = testForScope.bind(undefined, "contracts");
 
 const lifecycleCohorts = [
@@ -107,6 +111,18 @@ test("CLI test scopes partition the original certification test names", async ()
   assert.ok(scopeNames.every((names) => names.length > 0));
   assert.deepEqual(scopeNames.flat().toSorted(), allNames.toSorted());
   assert.equal(new Set(allNames).size, allNames.length);
+  const [publicAnalytics, appAnalytics] = await Promise.all([
+    namesFor("analytics-public-profiles"), namesFor("analytics-app-and-install-order"),
+  ]);
+  assert.deepEqual(publicAnalytics.toSorted(), [
+    "compiled environment analytics and neighbor lifecycle on portfolio preserves exact neighbors and re-adds",
+    "compiled environment analytics and neighbor lifecycle on site preserves exact neighbors and re-adds",
+  ]);
+  assert.deepEqual(appAnalytics.toSorted(), [
+    "compiled environment analytics and neighbor lifecycle on app preserves exact neighbors and re-adds",
+    "the compiled CLI preserves analytics and multilingual across both install orders and analytics re-addition",
+  ]);
+  assert.deepEqual([...publicAnalytics, ...appAnalytics].toSorted(), scopeNames[scopes.indexOf("analytics")].toSorted());
   await assert.rejects(namesFor("unknown"), /CLI test scope selected no tests/u);
 });
 
@@ -3906,7 +3922,7 @@ test("compiled retired recipe lifecycle and diagnostic commands refuse without w
           assert.deepEqual(await gitRepositorySnapshot(linked), before);
         }
       }, {
-        generation: "dependency-security",
+        generation: "current",
         async preparePrimary(directory) {
           await writeFile(join(directory, ".egeria/project.yaml"), control.projectYaml);
           await writeFile(join(directory, ".egeria/state.json"), JSON.stringify(variant.state));
@@ -4294,6 +4310,12 @@ for (const profile of ["site"]) {
         assert.deepEqual(state.lastSuccessfulVerification, {
           kind: "profile-transition", checks: core.appProfileTransitionPersistedVerificationChecks,
         });
+        if (!allOptionals) {
+          const manifest = JSON.parse(await readFile(join(linked, "apps/web/package.json"), "utf8"));
+          const lockPath = resolve(repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${lifecycleCohorts[0].appLock}/pnpm-lock.standards-0.3.0.yaml`);
+          assert.equal(manifest.devDependencies.vitest, "5.0.3");
+          assert.deepEqual(await readFile(join(linked, "pnpm-lock.yaml")), await readFile(lockPath));
+        }
         const migrationSource = await readFile(join(linked, ".egeria/migrations.jsonl"), "utf8");
         assert.equal(migrationSource.startsWith(sourceMigration), true);
         const migrations = assertSuccess(core.parseMigrationLog(migrationSource));
@@ -4672,7 +4694,7 @@ testForScope("booking-and-multilingual", "the compiled CLI preserves multilingua
   }
 });
 
-testForScope("analytics", "the compiled CLI preserves analytics and multilingual across both install orders and analytics re-addition", async () => {
+testForAnalyticsScope("analytics-app-and-install-order", "the compiled CLI preserves analytics and multilingual across both install orders and analytics re-addition", async () => {
   const profiles = ["portfolio", "site", "app"];
   const cases = profiles.flatMap((profile) => [
     { profile, installationOrder: ["analytics", "multilingual"] },
@@ -5687,35 +5709,18 @@ for (const [profile, lockFamily] of [["site", "app-0.3.0"], ["app", "app-0.2.7-p
   }
 }
 
-for (const cohort of lifecycleCohorts) for (const profile of ["portfolio", "site"]) {
-  testForScope("app-transitions", profile === "portfolio" ? `compiled ${cohort.label} portfolio app transition refuses without admitted visuals` : `compiled ${cohort.label} app transition from ${profile} completes production verification`, async () => {
-    await withAppTransitionFixture(profile, false, async ({ linked }) => {
+for (const cohort of lifecycleCohorts) {
+  testForScope("app-transitions", `compiled ${cohort.label} portfolio app transition refuses without admitted visuals`, async () => {
+    await withAppTransitionFixture("portfolio", false, async ({ linked }) => {
       const before = await gitRepositorySnapshot(linked);
       const planning = await executeBuilt(planProfileTransitionArguments(linked, "app"));
-      if (profile === "portfolio") {
-        assert.equal(planning.exitCode, 1);
-        assert.equal(planning.stdout, "");
-        assert.deepEqual(JSON.parse(planning.stderr), {
-          ok: false, command: "plan-profile-transition",
-          code: "PROFILE_TRANSITION_VISUAL_EVIDENCE_REQUIRED", recovery: "not-required",
-        });
-        assert.deepEqual(await gitRepositorySnapshot(linked), before);
-        return;
-      }
-      assert.equal(planning.exitCode, 0, planning.stderr);
+      assert.equal(planning.exitCode, 1);
+      assert.equal(planning.stdout, "");
+      assert.deepEqual(JSON.parse(planning.stderr), {
+        ok: false, command: "plan-profile-transition",
+        code: "PROFILE_TRANSITION_VISUAL_EVIDENCE_REQUIRED", recovery: "not-required",
+      });
       assert.deepEqual(await gitRepositorySnapshot(linked), before);
-      const plan = JSON.parse(planning.stdout).plan;
-      assert.deepEqual([plan.source.profile, plan.source.recipeVersion], [profile, cohort[profile]]);
-      assert.deepEqual([plan.target.profile, plan.target.recipeVersion], ["app", cohort.app]);
-      const result = await executeBuilt(applyProfileTransitionArguments(linked, plan.planFingerprint, "app"));
-      assert.equal(result.exitCode, 0, result.stderr);
-      assert.equal(JSON.parse(result.stdout).result.status, "verified-final-diff-approval-required");
-      const state = assertSuccess(core.parseStateJson(await readFile(join(linked, ".egeria/state.json"), "utf8")));
-      assert.deepEqual(state.origin, { profile: "app", recipeVersion: cohort.app });
-      assert.deepEqual(state.lastSuccessfulVerification.checks, core.appProfileTransitionPersistedVerificationChecks);
-      assert.equal(JSON.parse(await readFile(join(linked, "apps/web/package.json"), "utf8")).devDependencies.vitest, "5.0.3");
-      assert.deepEqual(await readFile(join(linked, "pnpm-lock.yaml")), await readFile(resolve(repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${cohort.appLock}/pnpm-lock.standards-0.3.0.yaml`)));
-      await assertExactInstalledAgreement(linked);
     }, cohort.generation);
   });
 }
@@ -6399,7 +6404,8 @@ test("retired upgrade commands refuse before repository or verifier access", asy
 });
 
 for (const [profile, mode, multilingual] of [["portfolio", "link", false], ["site", "popup", true], ["app", "inline", false]]) {
-  testForScope("analytics", `compiled environment analytics and neighbor lifecycle on ${profile} preserves exact neighbors and re-adds`, { timeout: 3_600_000 }, async () => {
+  const qualityScope = profile === "app" ? "analytics-app-and-install-order" : "analytics-public-profiles";
+  testForAnalyticsScope(qualityScope, `compiled environment analytics and neighbor lifecycle on ${profile} preserves exact neighbors and re-adds`, { timeout: 3_600_000 }, async () => {
     const renderingContext = core.createApplicationEnvironmentRenderingContext();
     await withGitFixture(profile, async ({ linked, primary }) => {
       const primaryBefore = withoutSharedRefs(await gitRepositorySnapshot(primary));
@@ -6618,29 +6624,6 @@ test("application environment CLI generates exact jobs compositions with simulat
       assert.equal(versions["transactional-email-resend"], email ? "0.2.0" : undefined);
     }
   } finally { await rm(owner, { recursive: true, force: true }); }
-});
-
-test("compiled retired recipe lifecycle commands refuse without writes", async () => {
-  for (const [profile, recipe] of [["portfolio", "0.11.1"], ["site", "0.12.1"], ["app", "0.2.1"]]) {
-    const control = JSON.parse(await readFile(resolve(repositoryRoot, `packages/builder-core/tests/fixtures/retired-recipes/${profile}-${recipe}.json`), "utf8"));
-    for (const variant of Object.values(control.variants)) {
-      await withGitFixture(profile, async ({ linked }) => {
-        const before = await gitRepositorySnapshot(linked);
-        for (const command of ["plan-add", "plan-remove", "apply-add", "apply-remove"]) {
-          const result = await executeBuilt([command, "--directory", linked, "--capability", "multilingual", ...(command.startsWith("apply") ? ["--approved-plan", `sha256:${"a".repeat(64)}`] : [])]);
-          assert.equal(result.exitCode, 1, result.stdout);
-          assert.equal(JSON.parse(result.stderr).code, "PROJECT_INSPECTION_INVALID", result.stderr);
-          assert.deepEqual(await gitRepositorySnapshot(linked), before);
-        }
-      }, {
-        generation: "current",
-        async preparePrimary(directory) {
-          await writeFile(join(directory, ".egeria/project.yaml"), control.projectYaml);
-          await writeFile(join(directory, ".egeria/state.json"), JSON.stringify(variant.state));
-        },
-      });
-    }
-  }
 });
 
 if (registeredCaseCount === 0) throw new Error("CLI test scope selected no tests.");

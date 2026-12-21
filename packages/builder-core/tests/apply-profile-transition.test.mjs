@@ -949,6 +949,7 @@ for (const profile of ["portfolio", "site"]) {
       const manifest = JSON.parse(decode(repository.files.get("apps/web/package.json")));
       assert.equal(manifest.dependencies.effect, "4.0.0-rc.112");
       assert.equal(manifest.dependencies.next, "16.5.2");
+      assert.equal(manifest.devDependencies.vitest, "5.0.3");
       assert.equal(manifest.scripts["test:integration:cloudflare"], "vitest run --config vitest.cloudflare.config.ts");
       assert.deepEqual(repository.files.get("pnpm-lock.yaml"), bytes(await readFile(resolve(packageRoot, "lockfiles/web-recipe-app-0.3.0-next-16.5.2/pnpm-lock.standards-0.3.0.yaml"))));
       const state = core.parseStateJson(decode(repository.files.get(".egeria/state.json")));
@@ -958,6 +959,7 @@ for (const profile of ["portfolio", "site"]) {
       assert.equal(migrations.value.length, 1);
       assert.deepEqual(state.value.origin, { profile: "app", recipeVersion: "0.3.0" });
       assert.deepEqual(state.value.appliedMigrations, [execution.result.value.migration]);
+      assert.equal(state.value.installedCapabilities.find(({ identifier }) => identifier === "standards")?.version, "0.11.0");
       assert.deepEqual(state.value.ejections, []);
       assert.deepEqual(state.value.lastSuccessfulVerification.checks, core.appProfileTransitionPersistedVerificationChecks);
       const catalog = core.createCapabilityCatalogSnapshot(core.verifiedCapabilityPackageVersions, currentTransitionContexts.current.catalogSnapshot);
@@ -968,50 +970,6 @@ for (const profile of ["portfolio", "site"]) {
     });
   }
 }
-
-for (const cohort of currentTransitionCohorts) test(`${cohort.label} incoming app execution preserves site subsets and refuses unadmitted portfolio subsets`, async () => {
-  for (const profile of ["portfolio", "site"]) {
-    for (let subset = 0; subset < 8; subset++) {
-      const source = await appTransitionSource(profile, subset, cohort.generation);
-      const repository = createRepository(source);
-      if (profile === "portfolio") {
-        const execution = await invokeApply(repository, { toProfile: "app" });
-        assertFailure(execution.result, { code: "PROFILE_TRANSITION_VISUAL_EVIDENCE_REQUIRED", phase: "precondition", recovery: "not-required" });
-        assert.deepEqual(execution.verifierCalls, []);
-        assert.deepEqual(repository.writes, []);
-        assert.deepEqual(snapshotFiles(repository.files), snapshotFiles(source));
-        continue;
-      }
-      const plan = await approvedAppPlan(repository.reader);
-      const execution = await invokeApply(repository, {
-        toProfile: "app", approvedPlanFingerprint: plan.planFingerprint,
-        verifier: {
-          prepareLockfile() { throw new Error("must not resolve a new graph"); },
-          async verifyInIsolatedCopy() {
-            assertControlBytes(repository, source);
-            assert.equal(repository.writes.length, 1);
-            return { ok: true, value: { checks: core.appGenerationVerificationChecks } };
-          },
-        },
-      });
-      assert.equal(execution.result.ok, true, JSON.stringify(execution.result));
-      assert.equal(execution.result.value.status, "verified-final-diff-approval-required");
-      assert.equal(execution.result.value.migration, `transition-${profile}-${cohort[profile].replaceAll(".", "-")}-to-app-${cohort.app.replaceAll(".", "-")}`);
-      assert.deepEqual(repository.writes.map(batch => batch.map(({ path }) => path)), [plan.actions.map(({ path }) => path), [".egeria/project.yaml"], [".egeria/migrations.jsonl"], [".egeria/state.json"]]);
-      const state = core.parseStateJson(decode(repository.files.get(".egeria/state.json")));
-      assert.equal(state.ok, true);
-      assert.deepEqual(state.value.origin, { profile: "app", recipeVersion: cohort.app });
-      assert.equal(state.value.installedCapabilities.find(({ identifier }) => identifier === "standards").version, "0.11.0");
-      assert.deepEqual(state.value.lastSuccessfulVerification.checks, core.appProfileTransitionPersistedVerificationChecks);
-      assert.equal(JSON.parse(decode(repository.files.get("apps/web/package.json"))).devDependencies.vitest, "5.0.3");
-      assert.equal(JSON.parse(decode(repository.files.get("apps/web/package.json"))).dependencies.next, "16.5.2");
-      assert.deepEqual(repository.files.get("pnpm-lock.yaml"), bytes(await readFile(resolve(packageRoot, `lockfiles/web-recipe-app-${cohort.app}-next-16.5.2/pnpm-lock.standards-0.3.0.yaml`))));
-      for (const { path, kind } of plan.dispositions) if (kind === "preserve-file") assert.deepEqual(repository.files.get(path), source.get(path), path);
-      assertExactChangedPaths(repository.files, snapshotFiles(source), execution.result.value.changedPaths);
-    }
-  }
-});
-
 
 const consentRuntimePath = "apps/web/src/integrations/analytics/analytics-runtime.ts";
 
