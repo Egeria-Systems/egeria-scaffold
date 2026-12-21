@@ -17,7 +17,7 @@ import test from "node:test";
 import { parse } from "yaml";
 import { localizedFixtureGit, localizedNavigationPaths, readArchivedGeneratedFixture, withPriorLocalizedNavigation } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
 import { createFileSystemCapabilityAdditionWriter } from "../dist/lifecycle/capability-addition-writer.js";
-import { assertInstalledConsent, assertPriorContactApproval, readConsentView, withPriorConsentSession } from "./helpers/analytics-consent-view.mjs";
+import { assertInstalledConsent, assertPriorContactApproval, readConsentView, withRetainedConsentView } from "./helpers/analytics-consent-view.mjs";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const core = await import(pathToFileURL(resolve(packageRoot, "dist/index.js")));
@@ -1523,20 +1523,29 @@ test("a first analytics installation requires approval of the corrected desired 
   const applied = await core.applyCapabilityAddition({ ...execution, approvedPlanFingerprint: plan.value.planFingerprint });
   assert.equal(applied.ok, true, JSON.stringify(applied));
   assert.equal(verifications, 1);
-  assertInstalledConsent(await loadTextEntries(directory), await readConsentView("corrected"));
+  assertInstalledConsent(await loadTextEntries(directory), await readConsentView("authoredNotices"));
 });
 
 test("retired and mixed Next declarations refuse analytics neighbors before inventory, verification or writes", async () => {
   const fresh = await environmentContactEntries("site", { analytics: environmentAnalyticsSelection, booking: "link" });
-  for (const source of [fresh, await withPriorConsentSession(fresh)]) {
-    for (const [declared, installed] of [["16.4.1", "16.4.1"], ["16.4.1", "16.5.2"], ["16.5.2", "16.4.1"], ["16.5.2", "16.4.5"], ["16.4.5", "16.5.2"]]) {
+  const declarationPairs = [
+    ["next", "builder-web-package-next", "16.4.1", "16.4.1"],
+    ["next", "builder-web-package-next", "16.4.1", "16.5.2"],
+    ["next", "builder-web-package-next", "16.5.2", "16.4.1"],
+    ["next", "builder-web-package-next", "16.5.2", "16.4.5"],
+    ["next", "builder-web-package-next", "16.4.5", "16.5.2"],
+    ["@opennextjs/cloudflare", "deployment-cloudflare-package", "1.20.12", "1.20.20"],
+    ["@opennextjs/cloudflare", "deployment-cloudflare-package", "1.20.20", "1.20.12"],
+  ];
+  for (const source of [fresh, await withRetainedConsentView(fresh, "session")]) {
+    for (const [dependency, managedIdentifier, declared, installed] of declarationPairs) {
       const repository = createRepository(source);
       const packagePath = "apps/web/package.json";
       const manifest = JSON.parse(source.get(packagePath));
-      manifest.dependencies.next = declared;
+      manifest.dependencies[dependency] = declared;
       repository.files.set(packagePath, JSON.stringify(manifest));
       const state = JSON.parse(source.get(".egeria/state.json"));
-      state.managedSurfaces.find(s => s.identifier === "builder-web-package-next").fingerprint = core.fingerprintJsonValue(installed);
+      state.managedSurfaces.find(s => s.identifier === managedIdentifier).fingerprint = core.fingerprintJsonValue(installed);
       repository.files.set(".egeria/state.json", JSON.stringify(state));
       let effects = 0;
       const unexpected = async () => { effects++; throw new Error("precondition must precede this adapter"); };
@@ -1718,42 +1727,58 @@ test("neighboring addition preserves coherent localized pairs and refuses both c
   }
 });
 
-const consentRuntimePath = "apps/web/src/integrations/analytics/analytics-runtime.ts";
-
 test("adding a neighbor preserves installed consent and adding consent selects current bytes", async () => {
-  const archive = await readFile(resolve(packageRoot, "templates/analytics/application-environments", consentRuntimePath), "utf8");
-  for (const retainDeployment of [false, true]) {
-    for (const initial of ["preSession", "session", "corrected", "absent"]) {
-      const addingAnalytics = initial === "absent";
-      const generated = await environmentContactEntries("site", {
-        retainDeployment, retainConsent: initial === "preSession" ? true : undefined,
-        ...(addingAnalytics ? {} : { analytics: environmentAnalyticsSelection }),
-      });
-      const entries = initial === "session" ? await withPriorConsentSession(generated) : generated;
-      const repository = createRepository(entries);
-      const common = { reader: repository.reader, git, capability: addingAnalytics ? "analytics" : "multilingual",
-        ...(addingAnalytics ? { settings: environmentAnalyticsSelection } : {}) };
-      const planned = await core.planCapabilityAddition(common);
-      assert.equal(planned.ok, true, JSON.stringify(planned));
-      const verified = await core.applyCapabilityAddition({ ...common, root, writer: repository.writer,
-        approvedPlanFingerprint: planned.value.planFingerprint, inspectWorktree: async () => git,
-        inspectCreateTargets: async () => ({ ok: true }), inspectExpectedChanges: async () => ({ ok: true }),
-        verifier: { async verifyInIsolatedCopy() {
-          assert.equal(repository.files.get(".egeria/state.json"), entries.get(".egeria/state.json"));
-          return { ok: true, value: { checks: core.ordinaryGenerationVerificationChecks } };
-        } },
-      });
-      assert.equal(verified.ok, true, JSON.stringify(verified));
-      const text = repository.files.get(consentRuntimePath);
-      assert.equal(text === archive, initial === "preSession");
-      assertInstalledConsent(repository.files, await readConsentView(addingAnalytics ? "corrected" : initial));
-      if (!addingAnalytics) assert.equal(text, entries.get(consentRuntimePath));
-      assert.equal(repository.files.get("pnpm-lock.yaml"), entries.get("pnpm-lock.yaml"));
-      const state = JSON.parse(repository.files.get(".egeria/state.json"));
-      assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version, retainDeployment ? "0.9.1" : "0.13.1");
-      assert.equal(repository.files.has("apps/web/src/configuration/public-build.ts"), !retainDeployment);
-      assert.equal(state.managedSurfaces.find(({ path }) => path === consentRuntimePath).fingerprint,
-        core.fingerprintFileContent(new TextEncoder().encode(text)));
+  const authoredNotices = await readConsentView("authoredNotices");
+  for (const profile of ["site", "app"]) {
+    const checks = profile === "app" ? core.appGenerationVerificationChecks : core.ordinaryGenerationVerificationChecks;
+    for (const retainDeployment of [false, true]) {
+      const fresh = await environmentContactEntries(profile, { retainDeployment, analytics: environmentAnalyticsSelection });
+      const withoutAnalytics = await environmentContactEntries(profile, { retainDeployment });
+      for (const view of ["preSession", "session", "withdrawal", "authoredNotices", "absent"]) {
+        const addingAnalytics = view === "absent";
+        const entries = addingAnalytics ? withoutAnalytics
+          : view === "authoredNotices" ? fresh : await withRetainedConsentView(fresh, view);
+        const expected = addingAnalytics ? authoredNotices : await readConsentView(view);
+        if (!addingAnalytics) assertInstalledConsent(entries, expected);
+        const repository = createRepository(entries);
+        const common = {
+          reader: repository.reader, git,
+          ...(addingAnalytics
+            ? { capability: "analytics", settings: environmentAnalyticsSelection }
+            : { capability: "booking-calendly", settings: { mode: "popup" } }),
+        };
+        const planned = await core.planCapabilityAddition(common);
+        assert.equal(planned.ok, true, JSON.stringify(planned));
+        if (!addingAnalytics) assert.ok(planned.value.actions.every(({ path }) => !expected.has(path)));
+        let verifications = 0;
+        const applied = await core.applyCapabilityAddition({
+          ...common, root, writer: repository.writer,
+          approvedPlanFingerprint: planned.value.planFingerprint, inspectWorktree: async () => git,
+          inspectCreateTargets: async () => ({ ok: true }), inspectExpectedChanges: async () => ({ ok: true }),
+          verifier: { async verifyInIsolatedCopy() {
+            verifications++;
+            assert.equal(repository.files.get(".egeria/state.json"), entries.get(".egeria/state.json"));
+            return { ok: true, value: { checks } };
+          } },
+        });
+        assert.equal(applied.ok, true, JSON.stringify(applied));
+        assert.equal(verifications, 1);
+        assertInstalledConsent(repository.files, expected);
+        assert.equal(repository.files.get("pnpm-lock.yaml"), entries.get("pnpm-lock.yaml"));
+        assert.equal(repository.files.get("pnpm-workspace.yaml"), entries.get("pnpm-workspace.yaml"));
+        const { dependencies } = JSON.parse(repository.files.get("apps/web/package.json"));
+        assert.equal(dependencies.next, "16.5.2");
+        assert.equal(dependencies["@opennextjs/cloudflare"], "1.20.20");
+        const state = JSON.parse(repository.files.get(".egeria/state.json"));
+        const sourceState = JSON.parse(entries.get(".egeria/state.json"));
+        for (const identifier of ["builder-workspace-configuration", "builder-dependency-lockfile", "builder-web-package-next", "deployment-cloudflare-package"]) {
+          assert.deepEqual(state.managedSurfaces.find(surface => surface.identifier === identifier),
+            sourceState.managedSurfaces.find(surface => surface.identifier === identifier), identifier);
+        }
+        assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version, retainDeployment ? "0.9.1" : "0.13.1");
+        assert.equal(repository.files.has("apps/web/src/configuration/public-build.ts"), !retainDeployment);
+        assert.equal(repository.files.has("apps/web/src/configuration/document-metadata.ts"), !retainDeployment);
+      }
     }
   }
 });

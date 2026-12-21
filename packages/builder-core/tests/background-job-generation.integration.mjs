@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
+import { cleanupOwnedDirectory, createOwnedTemporaryDirectory } from "../dist/generation/source-tree-safety.js";
 import { derivePnpmToolEnvironment } from "../dist/generation/verify-generated-project.js";
 import { createApplicationEnvironmentRenderingContext, createFileSystemRepositoryReader, createPnpmGeneratedProjectVerifier, generateProject, inferRepository, readVerifiedProjectSnapshot } from "../dist/index.js";
 import { generatedJobGroups } from "./helpers/generated-jobs-cases.mjs";
@@ -64,67 +65,71 @@ async function verifyLocalQueuePreparation(source, owner) {
 }
 
 const jobsCases = generatedJobGroups.flatMap(({ cases }) => cases);
-for (const { name, request } of jobsCases.filter(({ kind }) => kind === "runtime")) {
-  const { profile } = request;
-  test(name, async context => {
-    const owner = await mkdtemp(join(tmpdir(), "egeria-jobs-generation-"));
+for (const { name, request, kind, selection, explicitContext } of jobsCases) {
+  const preparesTargets = kind === "environment";
+  test(name, preparesTargets ? { timeout: 90 * 60 * 1000 } : {}, async context => {
+    const owner = await mkdtemp(join(tmpdir(), preparesTargets ? "egeria-environment-jobs-generation-" : "egeria-jobs-generation-"));
+    if (preparesTargets) context.diagnostic(`Retained environment jobs owner: ${owner}`);
     let verified = false;
     try {
       const result = await generateProject({
         request,
         destination: join(owner, "project"),
+        ...(explicitContext ? {
+          renderingContext: createApplicationEnvironmentRenderingContext(selection.applicationPersistence === true, false, true),
+        } : {}),
         verifier: createPnpmGeneratedProjectVerifier({ pnpmExecutable: "pnpm" }),
       });
       assert.equal(result.ok, true, JSON.stringify(result));
-      assert.ok(result.value.state.lastSuccessfulVerification.checks.includes("worker-integration"));
-      const reader = createFileSystemRepositoryReader(result.value.destination);
+      const { destination, state } = result.value;
+      assert.equal(state.lastSuccessfulVerification.kind, "generation");
+      assert.ok(state.lastSuccessfulVerification.checks.includes("worker-integration"));
+      assert.equal(state.lastSuccessfulVerification.checks.includes("binding-integration"), selection.applicationPersistence === true);
+      const versions = Object.fromEntries(state.installedCapabilities.map(({ identifier, version }) => [identifier, version]));
+      assert.equal(versions["background-job-delivery"], "0.4.0");
+      assert.equal(versions["app-foundation"], "0.3.0");
+      assert.equal(versions["application-persistence"], selection.applicationPersistence ? "0.2.0" : undefined);
+      assert.equal(versions["transactional-email-resend"], selection.transactionalEmailResend ? "0.2.0" : undefined);
+      assert.equal(versions.multilingual, selection.multilingual ? "0.1.1" : undefined);
+      const reader = createFileSystemRepositoryReader(destination);
       const snapshot = await readVerifiedProjectSnapshot(reader);
       assert.equal(snapshot.ok, true, JSON.stringify(snapshot));
       const inference = await inferRepository({ reader: snapshot.value.reader, catalog: snapshot.value.catalog });
       assert.equal(inference.state.kind, "valid");
       assert.ok(inference.capabilities.every(({ category }) => category === "confirmed"), JSON.stringify(inference.capabilities));
-      assert.ok(inference.surfaces.every(({ status }) => ["confirmed", "application-owned"].includes(status)), JSON.stringify(inference.surfaces.filter(({status})=>!["confirmed","application-owned"].includes(status))));
-      assert.equal(result.value.state.installedCapabilities.some(({identifier})=>identifier==="application-persistence"), profile === "app");
-      if (profile === "portfolio") await verifyLocalQueuePreparation(result.value.destination, owner);
+      const unexpectedSurfaces = inference.surfaces.filter(({ status }) => status !== "confirmed" && status !== "application-owned");
+      assert.deepEqual(unexpectedSurfaces, []);
+
+      if (preparesTargets) {
+        const fixture = await createJobCompositionFixture({ generatedRoot: destination, parent: owner, selection });
+        if (request.profile === "portfolio") {
+          await context.test("portfolio queue preparation uses a pristine copy", async () => {
+            const preparation = await createOwnedTemporaryDirectory(owner, "queue-preparation-");
+            assert.ok(preparation.ok, `Queue preparation directory creation failed (${preparation.reason})`);
+            await verifyLocalQueuePreparation(destination, preparation.value.path);
+            await assertCompositionSourcePreserved(fixture);
+            assert.equal(await cleanupOwnedDirectory(preparation.value), true, "Queue preparation directory cleanup failed");
+          });
+        }
+        const { verifyApplicationEnvironmentProject } = await import("../../../scripts/verify-generated-skeletons.mjs");
+        let verification;
+        try {
+          verification = await verifyApplicationEnvironmentProject(fixture.root);
+        } catch (error) {
+          if (error.verificationFailure !== undefined) context.diagnostic(JSON.stringify(error.verificationFailure));
+          throw error;
+        }
+        await assertCompositionSourcePreserved(fixture);
+        assert.deepEqual(verification.targets.map(({ target }) => target), ["development", "staging", "production"]);
+        await writeFile(join(owner, "prepared-target-evidence.json"), JSON.stringify(verification, null, 2));
+      }
       verified = true;
     } finally {
-      if (verified) await rm(owner, { recursive: true, force: true });
-      else context.diagnostic(`Retained failed jobs generation owner: ${owner}`);
+      if (!preparesTargets) {
+        if (verified) await rm(owner, { recursive: true, force: true });
+        else context.diagnostic(`Retained failed jobs generation owner: ${owner}`);
+      }
     }
-  });
-}
-
-
-for (const { name, request, selection } of jobsCases.filter(({ kind }) => kind === "environment")) {
-  test(name, { timeout: 90 * 60 * 1000 }, async context => {
-    const owner = await mkdtemp(join(tmpdir(), "egeria-environment-jobs-generation-"));
-    context.diagnostic(`Retained environment jobs owner: ${owner}`);
-    const renderingContext = createApplicationEnvironmentRenderingContext(selection.applicationPersistence === true, false, true);
-    const result = await generateProject({
-      request,
-      destination: join(owner, "project"), renderingContext,
-      verifier: createPnpmGeneratedProjectVerifier({ pnpmExecutable: "pnpm" }),
-    });
-    assert.equal(result.ok, true, JSON.stringify(result));
-    const versions = Object.fromEntries(result.value.state.installedCapabilities.map(({ identifier, version }) => [identifier, version]));
-    assert.equal(versions["background-job-delivery"], "0.4.0");
-    assert.equal(versions["app-foundation"], "0.3.0");
-    assert.equal(versions["application-persistence"], selection.applicationPersistence ? "0.2.0" : undefined);
-    assert.equal(versions["transactional-email-resend"], selection.transactionalEmailResend ? "0.2.0" : undefined);
-    // The generation receipt belongs to the unchanged generated source. The
-    // application-owned extension is authored before its own prepared builds.
-    const fixture = await createJobCompositionFixture({ generatedRoot: result.value.destination, parent: owner, selection });
-    const { verifyApplicationEnvironmentProject } = await import("../../../scripts/verify-generated-skeletons.mjs");
-    let verification;
-    try {
-      verification = await verifyApplicationEnvironmentProject(fixture.root);
-    } catch (error) {
-      if (error.verificationFailure !== undefined) context.diagnostic(JSON.stringify(error.verificationFailure));
-      throw error;
-    }
-    assert.deepEqual(verification.targets.map(({ target }) => target), ["development", "staging", "production"]);
-    await assertCompositionSourcePreserved(fixture);
-    await writeFile(join(owner, "prepared-target-evidence.json"), JSON.stringify(verification, null, 2));
   });
 }
 

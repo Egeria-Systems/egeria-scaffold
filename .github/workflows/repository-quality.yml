@@ -24,6 +24,8 @@ jobs:
       generated-jobs-matrix: ${{ steps.classify.outputs.generated-jobs-matrix }}
       compatibility-proof: ${{ steps.classify.outputs.compatibility-proof }}
       documentation-only: ${{ steps.classify.outputs.documentation-only }}
+      builder-core-required: ${{ steps.classify.outputs.builder-core-required }}
+      cli-contracts-required: ${{ steps.classify.outputs.cli-contracts-required }}
     steps:
       - name: Check out repository history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -163,15 +165,89 @@ jobs:
             scope_error="true"
           fi
 
+          changed_consumer="broad"
+          if [[ "$scope_error" == "false" && "$EVENT_NAME" == "pull_request" && "$PULL_REQUEST_DRAFT" == "false" ]]; then
+            if ! changed_consumer="$(node --input-type=module - "$BASE_SHA" "$HEAD_SHA" <<'NODE'
+          import { execFileSync } from "node:child_process";
+          const [base, head] = process.argv.slice(2);
+          let paths;
+          try {
+            const raw = execFileSync("git", ["diff", "--name-only", "--no-renames", "-z", "--end-of-options", base, head, "--"], {
+              stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1024 * 1024, timeout: 30_000,
+            });
+            paths = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw).split("\0");
+          } catch {
+            process.exit(1);
+          }
+          if (paths.pop() !== "" || paths.some(path => path.split("/").some(part => part === "" || part === "." || part === ".."))) {
+            process.exit(1);
+          }
+          const clarityFiles = new Set([
+            "scripts/clarity-staging.mjs",
+            "scripts/clarity-staging-preflight-diagnostic.mjs",
+            "scripts/clarity-tag-destination-diagnostic.mjs",
+            "docs/governance/shared-test-deployment.md",
+            "tests/capability-certification/clarity-staging.test.mjs",
+            "tests/capability-certification/clarity-staging-preflight-diagnostic.test.mjs",
+            "tests/capability-certification/fixtures/analytics-provider/clarity-provider.spec.ts",
+            "tests/capability-certification/fixtures/analytics-provider/clarity-tag-destinations.ts",
+            "tests/constitution/live-test-readiness.test.mjs",
+          ]);
+          const coreTestRoot = "packages/builder-core/tests/";
+          const isTopLevelCoreTest = path => {
+            const filename = path.slice(coreTestRoot.length);
+            return path.startsWith(coreTestRoot) && filename.endsWith(".test.mjs")
+              && !filename.includes("/") && !filename.startsWith(".");
+          };
+          let consumer = "broad";
+          if (paths.length > 0 && paths.every(path => clarityFiles.has(path))) consumer = "clarity";
+          else if (paths.length > 0 && paths.every(isTopLevelCoreTest)) consumer = "core-tests";
+          else if (paths.length === 1 && paths[0] === "apps/cli/tests/cli.test.mjs") consumer = "cli-tests";
+          console.log(consumer);
+          NODE
+          )"; then
+              changed_consumer=""
+            fi
+            case "$changed_consumer" in
+              broad|clarity|core-tests|cli-tests) ;;
+              *)
+                printf '%s\n' 'Changed paths could not be classified. Running full quality scope.' >&2
+                changed_consumer="broad"
+                scope_error="true"
+                ;;
+            esac
+          fi
+
           if [[ "$scope_error" == "true" ]]; then
             generated_projects="true"
             compatibility_proof="true"
             documentation_only="false"
           fi
 
+          builder_core_required="true"
+          cli_contracts_required="true"
+          if [[ "$documentation_only" == "true" ]]; then
+            builder_core_required="false"
+            cli_contracts_required="false"
+          fi
+          case "$changed_consumer" in
+            clarity)
+              builder_core_required="false"
+              cli_contracts_required="false"
+              ;;
+            core-tests)
+              cli_contracts_required="false"
+              ;;
+            cli-tests)
+              builder_core_required="false"
+              ;;
+          esac
+
           printf 'generated-projects=%s\n' "$generated_projects" >> "$GITHUB_OUTPUT"
           printf 'compatibility-proof=%s\n' "$compatibility_proof" >> "$GITHUB_OUTPUT"
           printf 'documentation-only=%s\n' "$documentation_only" >> "$GITHUB_OUTPUT"
+          printf 'builder-core-required=%s\n' "$builder_core_required" >> "$GITHUB_OUTPUT"
+          printf 'cli-contracts-required=%s\n' "$cli_contracts_required" >> "$GITHUB_OUTPUT"
 
           if [[ "$generated_projects" == "false" || ( "$EVENT_NAME" == "pull_request" && "$PULL_REQUEST_DRAFT" == "true" ) ]]; then
             printf '%s\n' 'generated-jobs-required=false' 'generated-jobs-matrix={"include":[]}' >> "$GITHUB_OUTPUT"
@@ -220,11 +296,11 @@ jobs:
         run: pnpm run build:builder
 
       - name: Test builder core
-        if: needs.scope.outputs.documentation-only != 'true'
+        if: needs.scope.outputs.builder-core-required != 'false'
         run: node --test packages/builder-core/tests/*.test.mjs
 
       - name: Test CLI contracts
-        if: needs.scope.outputs.documentation-only != 'true'
+        if: needs.scope.outputs.cli-contracts-required != 'false'
         env:
           EGERIA_CLI_TEST_SCOPE: contracts
         run: node --test apps/cli/tests/cli.test.mjs
@@ -265,7 +341,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        group: [analytics, contact, booking-and-multilingual, app-transitions, foundation-optionals]
+        group: [contact, analytics-public-profiles, foundation-optionals, analytics-app-and-install-order, app-transitions, booking-and-multilingual]
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -549,7 +625,7 @@ jobs:
           GIT_CONFIG_COUNT: "1"
           GIT_CONFIG_KEY_0: safe.directory
           GIT_CONFIG_VALUE_0: ${{ github.workspace }}
-        run: sh packages/builder-core/templates/common/application-environments/apps/web/scripts/prepare-ci-git.sh node --test --test-name-pattern="^compiled project generation matches every committed fixture identifier$" tests/generated-fixtures/determinism.test.mjs
+        run: sh packages/builder-core/templates/common/application-environments/apps/web/scripts/prepare-ci-git.sh node --test --test-name-pattern="^(compiled project generation matches every committed fixture identifier|generated app enforces the installed released provider boundaries)$" tests/generated-fixtures/determinism.test.mjs
 
       - name: Retain native Git prerequisite evidence
         if: always() && steps.git_prerequisite.outputs.directory != ''

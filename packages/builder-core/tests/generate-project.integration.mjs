@@ -5,7 +5,9 @@ import { cp, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, write
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { parse } from "yaml";
 
 import {
   createFileSystemRepositoryReader,
@@ -1206,6 +1208,68 @@ const environmentAnalyticsSelection = {
   providers: { cloudflareWebAnalytics: true, googleAnalytics4: true, microsoftClarity: { audience: "not-directed-to-minors" } },
   operationalIntegrations: { googleSearchConsole: true, lookerStudio: { connector: "google-analytics-4" } },
 };
+
+test("compiled projects verify authored analytics notices", { timeout: 45 * 60 * 1000 }, async context => {
+  const authoredNotices = {
+    "en-CA": "Analytics measurements are paused for this project.",
+    "fr-CA": "La mesure d’audience est suspendue pour ce projet\u202f!",
+  };
+  const cli = fileURLToPath(new URL("../../../apps/cli/dist/index.js", import.meta.url));
+
+  async function writeNotice(project, locale, notice) {
+    const path = join(project, "apps/web/content", locale, "analytics.yaml");
+    const content = await readFile(path, "utf8");
+    const noticeEntry = /^collectionDisabledNotice: [^\n]*$/gmu;
+    assert.equal([...content.matchAll(noticeEntry)].length, 1, path);
+    const updated = content.replace(noticeEntry, () => `collectionDisabledNotice: ${JSON.stringify(notice)}`);
+    assert.deepEqual(parse(updated), { ...parse(content), collectionDisabledNotice: notice });
+    await writeFile(path, updated);
+  }
+
+  for (const profile of ["site", "app"]) {
+    await context.test(profile, async row => {
+      const owner = await realpath(await mkdtemp(join(tmpdir(), `egeria-authored-analytics-${profile}-`)));
+      row.diagnostic(`Retained authored analytics evidence: ${owner}`);
+      const project = join(owner, "project");
+      const support = await prepareLiveSupport(join(owner, "support"));
+      const { environment } = support;
+      const generated = await execFileAsync(process.execPath, [
+        cli, "create", "--profile", profile, "--name", `authored-analytics-${profile}`,
+        "--display-name", "Authored Analytics Notices", "--directory", project, "--multilingual",
+        "--cloudflare-web-analytics", "--google-analytics-4", "--microsoft-clarity",
+        "--microsoft-clarity-audience", "not-directed-to-minors",
+      ], { cwd: owner, env: environment, encoding: "utf8", timeout: 20 * 60 * 1000 });
+      await writeFile(join(owner, "create.json"), generated.stdout);
+      assert.equal(JSON.parse(generated.stdout).ok, true);
+      const state = JSON.parse(await readFile(join(project, ".egeria/state.json"), "utf8"));
+      assert.ok(state.lastSuccessfulVerification.checks.includes("component-tests"));
+      if (profile === "app") assert.ok(state.lastSuccessfulVerification.checks.includes("worker-integration"));
+
+      await runPnpm(["install", "--frozen-lockfile", "--store-dir", support.store], { cwd: project, env: environment });
+      await writeFile(join(owner, "authored-notices.json"), JSON.stringify(authoredNotices, null, 2) + "\n");
+      for (const [locale, notice] of Object.entries(authoredNotices)) await writeNotice(project, locale, notice);
+
+      async function verifyComponents(label, selection = []) {
+        const log = join(owner, `${label}.log`);
+        const result = await runPnpm([
+          "--dir", "apps/web", "run", "test:component", "--reporter=verbose", ...selection,
+        ], { cwd: project, env: environment }).then(
+          completed => ({ ...completed, code: 0 }),
+          failed => ({ stdout: failed.stdout ?? "", stderr: failed.stderr ?? "", code: failed.code }),
+        );
+        await writeFile(log, result.stdout + result.stderr);
+        assert.equal(result.code, 0, `Generated ${profile} ${label} component check failed. See ${log}.`);
+      }
+
+      await verifyComponents("authored-notices");
+      if (profile === "site") {
+        const english = parse(await readFile(join(project, "apps/web/content/en-CA/analytics.yaml"), "utf8"));
+        await writeNotice(project, "en-CA", english.summary);
+        await verifyComponents("notice-matches-summary", ["--testNamePattern", "analytics collection availability"]);
+      }
+    });
+  }
+});
 
 for (const [name, profile, contact, booking, multilingual, searchOnly] of [
   ["composed-site", "site", true, "popup", true, false],
