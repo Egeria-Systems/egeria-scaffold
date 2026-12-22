@@ -20,6 +20,14 @@ Before implementation:
 4. Record dated pre-acceptance evidence under the Git-ignored private local `docs/implementation-evidence/` directory, distinguishing verified facts, assumptions, limitations, and deferred proof. A separately approved, content-safe final receipt may become a tracked registry input only through an exact path exception that leaves every other private artifact ignored.
 5. Present direct contradictions and genuinely blocking uncertainties in one consolidated batch. Resolve ordinary details from official sources and accepted practice without expanding scope.
 
+### Dependency renewal preparation
+
+For a dependency renewal, identify known applicable advisories and affected root/proof, fresh generated and retained installed dependency families in the existing preparation evidence. Include release constraints, coupled package pins and adapter compatibility. Propose compatible coupled corrections when packages must move together. Keep urgent fixes eligible independently of unrelated updates.
+
+Use the existing verification selection to move already-due graph and inventory checks, fresh and installed catalog assertions, release intent and applicable security checks to their first stable authorized inputs. Use applicable prior receipts and the existing [dependency audit reader](../../scripts/lib/dependency-audit.mjs) for its admitted generated graphs. When either Next.js or its OpenNext adapter changes, schedule a representative built Worker check at the first stable authorized inputs for the exact candidate pair, with a successful health response as the expected result. A compatible peer range or a refused setup leaves Worker startup unproved.
+
+Before reserving a long verification run, confirm the early evidence and the successful Worker health response when applicable, or record what remains unproved and the decision on proceeding with the approved comparison. Reconcile known imminent overlapping integration with its owner by comparing changed files, generated identities and affected verification producers. Use the accepted base when eligible, or record which obligations may need renewal. Blocking security or compatibility findings keep affected acceptance open. Preserve failed attempts and continue safe independent obligations under existing authority. Perform all remaining due checks, including per-fixture security and runtime checks, under the [verification selection rule](#selecting-verification-and-its-timing).
+
 ### Direct-predecessor gate
 
 Every implementation or certification plan must name its direct predecessor, or `none` for the first item, and that predecessor's acceptance artifact. Before implementation, require the artifact to record explicit approval, verify its accepted revision is an ancestor of `HEAD`, and run every applicable machine admission or closure check.
@@ -43,6 +51,10 @@ No incomplete profile, temporary selectable identity combination, inferred certi
 ## Gate 2: implementation-plan approval
 
 Write an exact-file, test-driven plan under the Git-ignored private local `docs/superpowers/plans/` directory. It must define interfaces, RED/GREEN checks, focused commit boundaries, the frozen comparison, bounded `@ponytail-review` scope and rerun condition, reviewers, final verification, review-packet contents, deferred work, and recovery.
+
+When preparation identifies a likely test-only correction, the exact-file plan may request a bounded recovery in advance. Name the triggering observation, permitted existing files, allowed change, independently expected result, preserved assertions, required evidence and renewed checks and reviews, attempt or time bound, and expiry. Perform the correction only with a matching explicit grant and preserve the original failure. An unlisted path, new file, changed public behavior, relaxed assertion, expired or exhausted grant, or additional external effect requires a separate decision. Preserve the applicable simplification and verified-final-diff approval gates.
+
+For an agreed delivery-time pilot, freeze the eligible change class, baseline matching factors and evaluation window in the existing plan before consulting outcomes. Use existing timestamps from selection through verified-final-diff approval, retaining waits, retries, unsuccessful and still-open work. Record integration, applicable certification and downstream quality outcomes separately. One example can establish feasibility, and a delivery improvement claim requires comparable evidence across cases.
 
 ### Selecting verification and its timing
 
