@@ -83,20 +83,34 @@ async function snapshotTree(root, includeModes = false) {
   return snapshot.sort((left, right) => codePointCompare(left.path, right.path));
 }
 
-async function runCli(arguments_) {
-  const { stdout, stderr } = await execFileAsync(
-    process.execPath,
-    [cliEntry, ...arguments_],
-    {
-      cwd: repositoryRoot,
-      encoding: "utf8",
-      env: childEnvironment,
-      maxBuffer: maximumOutputBytes,
-      shell: false,
-      timeout: commandTimeoutMilliseconds,
-      windowsHide: true,
-    },
-  );
+async function runCli(arguments_, creation) {
+  const observe = process.env.EGERIA_KERNEL_WAIT_TIMINGS === "1" && arguments_[0] === "create" &&
+    ["fixture-create", "provider-create"].includes(creation);
+  const started = observe ? performance.now() : undefined;
+  let succeeded = false;
+  let execution;
+  try {
+    execution = await execFileAsync(
+      process.execPath,
+      [cliEntry, ...arguments_],
+      {
+        cwd: repositoryRoot,
+        encoding: "utf8",
+        env: childEnvironment,
+        maxBuffer: maximumOutputBytes,
+        shell: false,
+        timeout: commandTimeoutMilliseconds,
+        windowsHide: true,
+      },
+    );
+    succeeded = true;
+  } finally {
+    if (observe) {
+      console.log("EGERIA_KERNEL_WAIT " + creation + " ordinary " +
+        (succeeded ? "success" : "refused-or-failed") + " " + Math.round(performance.now() - started));
+    }
+  }
+  const { stdout, stderr } = execution;
   assert.equal(stderr, "");
   const lines = stdout.trimEnd().split("\n");
   assert.equal(lines.length, 1, stdout);
@@ -290,7 +304,7 @@ test("compiled project generation matches every committed fixture identifier", a
               ...fixtureCase.createArguments,
               "--directory",
               destination,
-            ]);
+            ], "fixture-create");
             assert.deepEqual(created, {
               ok: true,
               command: "create",
@@ -486,7 +500,7 @@ test("generated app enforces the installed released provider boundaries", async 
   try {
     for (const root of roots) {
       await assert.rejects(lstat(root), { code: "ENOENT" });
-      assert.deepEqual(await runCli(["create", ...contract.createArguments, "--directory", root]), {
+      assert.deepEqual(await runCli(["create", ...contract.createArguments, "--directory", root], "provider-create"), {
         ok: true,
         command: "create",
         destination: await realpath(root),
