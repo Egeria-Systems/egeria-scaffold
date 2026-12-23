@@ -141,6 +141,152 @@ function renderingState(core, rendered) {
   };
 }
 
+test("installed routing specifications select exact historical or current template bytes", async (context) => {
+  const core = await import("../dist/index.js");
+  const { createCapabilityChangeRenderingContext, isApplicationEnvironmentRenderingContext } =
+    await import("../dist/catalog/verified-package-versions.js");
+  const { readArchivedGeneratedFixture } = await import("../../../tests/helpers/installed-fixture-ancestor.mjs");
+  const path = "apps/web/tests/e2e/site-routing.spec.ts";
+  const displayName = 'Acme "Studio" Montréal \\ $&';
+  const expectedSpecification = async (multilingual, retained, name) => {
+    const source = multilingual ? "multilingual/application-environments/" : "site/application-environments/";
+    const directory = retained ? "retained-routing-specification/" : "";
+    const mode = multilingual ? "site/" : "";
+    const template = await readFile(new URL(`../templates/${source}${directory}${mode}${path}.template`, import.meta.url), "utf8");
+    return Buffer.from(template.replace("{{displayNameJson}}", () => JSON.stringify(name)));
+  };
+  const stateWithFingerprint = (state, fingerprint) => ({
+    ...state,
+    managedSurfaces: state.managedSurfaces.map(surface => surface.path === path ? { ...surface, fingerprint } : surface),
+  });
+  const readerFor = (rendered, state, content, project = rendered.project) => core.createInMemoryRepositoryReader({
+    ".egeria/project.yaml": core.serializeProjectYaml(project),
+    ".egeria/state.json": core.serializeStateJson(state),
+    "apps/web/package.json": indexFiles(rendered.files).get("apps/web/package.json"),
+    ...(content === undefined ? {} : { [path]: content.toString("utf8") }),
+  });
+  const fileBytes = rendered => Buffer.from(rendered.files.find(file => file.path === path).content);
+  const otherFiles = rendered => snapshotBytes(rendered.files.filter(file => file.path !== path));
+  const requestFor = (profile, multilingual) => ({
+    profile, projectName: "route-verification-example", displayName,
+    packageVersions: core.verifiedCapabilityPackageVersions,
+    ...(multilingual ? { multilingual: true } : {}),
+  });
+  let missingArchiveReader;
+  for (const profile of ["site", "app"]) {
+    for (const multilingual of [false, true]) {
+      const request = requestFor(profile, multilingual);
+      const fresh = assertSuccess(await core.renderSkeleton(request));
+      const current = await expectedSpecification(multilingual, false, displayName);
+      const historical = await expectedSpecification(multilingual, true, displayName);
+      assert.deepEqual(fileBytes(fresh), current);
+      assert.notDeepEqual(current, historical);
+      const currentState = renderingState(core, fresh);
+      const currentSurface = currentState.managedSurfaces.find(surface => surface.path === path);
+      assert.deepEqual(currentSurface, {
+        identifier: "site-routing-browser-test", path,
+        owner: { kind: "capability", identifier: "site-routing" }, ownership: "application-owned",
+        fingerprintTarget: { kind: "file" }, mergeStrategy: "replace-file", fingerprint: core.fingerprintFileContent(current),
+      });
+      const historicalState = stateWithFingerprint(currentState, core.fingerprintFileContent(historical));
+      const historicalReader = readerFor(fresh, historicalState, historical);
+      missingArchiveReader ??= historicalReader;
+      const installed = assertSuccess(await core.readVerifiedProjectSnapshot(historicalReader));
+      assert.equal(installed.renderingContext.retainRoutingSpecification, true, `${profile} must select the exact recorded historical routing specification`);
+      const restored = assertSuccess(await core.renderSkeleton(request, installed.renderingContext));
+      assert.deepEqual(fileBytes(restored), historical);
+      assert.deepEqual(otherFiles(restored), otherFiles(fresh));
+      assert.equal(renderingState(core, restored).managedSurfaces.find(surface => surface.path === path).fingerprint,
+        core.fingerprintFileContent(historical));
+      const target = createCapabilityChangeRenderingContext(installed.renderingContext, {
+        applicationPersistence: false, retainAppFoundation: false, preserveInstalledAnalyticsConsent: true,
+      });
+      assert.equal(target.retainRoutingSpecification, true);
+      assert.equal(withCurrentDependencyPolicy(target).retainRoutingSpecification, true);
+      const opposite = assertSuccess(await core.renderSkeleton(requestFor(profile, !multilingual), target));
+      assert.deepEqual(fileBytes(opposite), await expectedSpecification(!multilingual, true, displayName));
+      const currentSnapshot = assertSuccess(await core.readVerifiedProjectSnapshot(readerFor(fresh, currentState, current)));
+      assert.equal(currentSnapshot.renderingContext.retainRoutingSpecification, undefined);
+      const oppositeCurrent = assertSuccess(await core.renderSkeleton(requestFor(profile, !multilingual), currentSnapshot.renderingContext));
+      assert.deepEqual(fileBytes(oppositeCurrent), await expectedSpecification(!multilingual, false, displayName));
+      const edited = Buffer.from("// adopter-owned routing verification\n");
+      const unrelated = stateWithFingerprint(currentState, core.fingerprintFileContent(edited));
+      const otherDeclarations = historicalState.managedSurfaces.filter(surface => surface.path !== path);
+      const wrongOwner = { ...currentSurface, owner: { kind: "builder-kernel" }, fingerprint: core.fingerprintFileContent(historical) };
+      const duplicatePath = { ...currentSurface, identifier: "other-routing-specification" };
+      for (const [label, state, physical] of [
+        ["current recorded bytes with old physical file", currentState, historical],
+        ["arbitrary recorded hash with old physical file", unrelated, historical],
+        ["edited recorded bytes", unrelated, edited],
+        ["missing declaration", { ...historicalState, managedSurfaces: otherDeclarations }, historical],
+        ["wrong owner", { ...historicalState, managedSurfaces: [...otherDeclarations, wrongOwner] }, historical],
+        ["competing declaration", { ...historicalState, managedSurfaces: [...historicalState.managedSurfaces, duplicatePath] }, historical],
+      ]) {
+        const result = assertSuccess(await core.readVerifiedProjectSnapshot(readerFor(fresh, state, physical)));
+        assert.equal(result.renderingContext.retainRoutingSpecification, undefined, label);
+      }
+      // The recorded old view is independent of present-day application-owned edits or missing files.
+      // The planner still owns actual-byte and availability decisions.
+      for (const physical of [edited, undefined]) {
+        const result = assertSuccess(await core.readVerifiedProjectSnapshot(readerFor(fresh, historicalState, physical)));
+        assert.equal(result.renderingContext.retainRoutingSpecification, true);
+      }
+      const ejected = { ...historicalState, ejections: [path], managedSurfaces: historicalState.managedSurfaces.map(surface =>
+        surface.path === path ? { ...surface, ownership: "ejected" } : surface) };
+      const ejectedResult = assertSuccess(await core.readVerifiedProjectSnapshot(readerFor(fresh, ejected, historical,
+        { ...fresh.project, ejectedAreas: [path] })));
+      assert.equal(ejectedResult.renderingContext.retainRoutingSpecification, undefined);
+      assert.deepEqual(renderingContextForApproval(installed.renderingContext), renderingContextForApproval(currentSnapshot.renderingContext));
+      for (const invalid of [false, "retained", 1]) {
+        assert.equal(isApplicationEnvironmentRenderingContext({ ...target, retainRoutingSpecification: invalid }), false);
+      }
+    }
+  }
+
+  const portfolioRequest = requestFor("portfolio", true);
+  const portfolio = assertSuccess(await core.renderSkeleton(portfolioRequest));
+  const portfolioContext = withCurrentDependencyPolicy(core.createGenerationRenderingContext());
+  assert.deepEqual(snapshotBytes(assertSuccess(await core.renderSkeleton(portfolioRequest,
+    { ...portfolioContext, retainRoutingSpecification: true })).files), snapshotBytes(portfolio.files));
+  assert.equal(portfolio.files.some(file => file.path === path), false);
+
+  const consentContext = withCurrentDependencyPolicy(core.createGenerationRenderingContext(false, false, false, true));
+  const consentRequest = { ...requestFor("site", true), analytics: analyticsSettings };
+  const consent = assertSuccess(await core.renderSkeleton(consentRequest, consentContext));
+  const consentState = stateWithFingerprint(renderingState(core, consent),
+    core.fingerprintFileContent(await expectedSpecification(true, true, displayName)));
+  const consentInstalled = assertSuccess(await core.readVerifiedProjectSnapshot(readerFor(consent, consentState, undefined)));
+  assert.equal(consentInstalled.renderingContext.retainedAnalyticsConsentView, "preSession");
+  assert.equal(consentInstalled.renderingContext.retainRoutingSpecification, true);
+  for (const preserveInstalledAnalyticsConsent of [false, true]) {
+    const target = createCapabilityChangeRenderingContext(consentInstalled.renderingContext, {
+      applicationPersistence: false, retainAppFoundation: false, preserveInstalledAnalyticsConsent,
+    });
+    assert.equal(target.retainRoutingSpecification, true);
+    assert.equal(target.retainedAnalyticsConsentView, preserveInstalledAnalyticsConsent ? "preSession" : undefined);
+    assert.equal(renderingContextForApproval(target).retainAnalyticsConsent, preserveInstalledAnalyticsConsent ? true : undefined);
+    assert.equal(Object.hasOwn(renderingContextForApproval(target), "retainRoutingSpecification"), false);
+  }
+
+  for (const identifier of ["site", "app", "site-multilingual", "site-public-integrations", "app-all-optional-integrations"]) {
+    const archived = await readArchivedGeneratedFixture(identifier);
+    const project = assertSuccess(core.parseProjectYaml(Buffer.from(archived.get(".egeria/project.yaml")).toString("utf8")));
+    const state = assertSuccess(core.parseStateJson(Buffer.from(archived.get(".egeria/state.json")).toString("utf8")));
+    const expected = await expectedSpecification(project.selectedCapabilities.includes("multilingual"), true, project.project.displayName);
+    assert.deepEqual(Buffer.from(archived.get(path)), expected, identifier);
+    assert.equal(state.managedSurfaces.find(surface => surface.path === path).fingerprint, core.fingerprintFileContent(expected));
+  }
+
+  // A separate compiled package with no packaged archive must fail through the normal installed reader.
+  const scratch = await mkdtemp(join(tmpdir(), "egeria-routing-template-unavailable-"));
+  context.after(() => rm(scratch, { recursive: true, force: true }));
+  for (const entry of ["dist", "package.json"]) await cp(new URL(`../${entry}`, import.meta.url), join(scratch, entry), { recursive: true });
+  await symlink(fileURLToPath(new URL("../node_modules", import.meta.url)), join(scratch, "node_modules"), "dir");
+  const isolated = await import(pathToFileURL(join(scratch, "dist/catalog/verified-package-versions.js")).href);
+  const missing = await isolated.readVerifiedProjectSnapshot(missingArchiveReader);
+  assertFailure(missing, "TEMPLATE_READ_FAILED", scratch);
+});
+
 test("persistence target views preserve installed bytes independently of public routing", async () => {
   const core = await import("../dist/index.js");
   const { readArchivedGeneratedFixture } = await import("../../../tests/helpers/installed-fixture-ancestor.mjs");
@@ -193,8 +339,14 @@ test("persistence target views preserve installed bytes independently of public 
   assert.equal(createHash("sha256").update(fresh.files.find(file => file.path === globPatch).content).digest("hex"),
     "d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca");
   const standardsPaths = new Set(["apps/web/eslint.config.mjs", "apps/web/package.json", "apps/web/scripts/check-application-boundaries.mjs"]);
+  const routingPath = "apps/web/tests/e2e/site-routing.spec.ts";
+  const priorRoutingSpecification = Buffer.from(archivedFiles.get(routingPath));
+  const currentRoutingSpecification = await readFile(new URL("../templates/site/application-environments/apps/web/tests/e2e/site-routing.spec.ts.template", import.meta.url));
+  assert.deepEqual(Buffer.from(installed.files.find(file => file.path === routingPath).content), priorRoutingSpecification);
+  assert.deepEqual(Buffer.from(fresh.files.find(file => file.path === routingPath).content), currentRoutingSpecification);
+  assert.notDeepEqual(currentRoutingSpecification, priorRoutingSpecification);
   const sharedFiles = ({ files }) => snapshotBytes(files.filter(({ path }) =>
-    path !== workspacePath && path !== globPatch && !standardsPaths.has(path) && !persistencePaths.has(path) && !healthPaths.has(path) && !transportPaths.has(path)));
+    path !== workspacePath && path !== globPatch && path !== routingPath && !standardsPaths.has(path) && !persistencePaths.has(path) && !healthPaths.has(path) && !transportPaths.has(path)));
   assert.deepEqual(sharedFiles(fresh), sharedFiles(installed));
 
   const mappingPath = "apps/web/src/configuration/application-database.ts";
@@ -2070,9 +2222,9 @@ test("multilingual selection renders deterministic locale-prefixed portfolio and
       englishCatalog.error.retryLabel,
     );
     if (profile === "site") {
-      assert.match(
+      assert.equal(
         files.get("apps/web/tests/e2e/site-routing.spec.ts"),
-        /\/fr-CA\/about/u,
+        await readFile(new URL("../templates/multilingual/application-environments/site/apps/web/tests/e2e/site-routing.spec.ts.template", import.meta.url), "utf8"),
       );
     }
   }

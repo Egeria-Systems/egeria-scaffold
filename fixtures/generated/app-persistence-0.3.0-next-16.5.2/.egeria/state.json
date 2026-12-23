@@ -1900,7 +1900,7 @@
       "path": "apps/web/app/about/page.tsx"
     },
     {
-      "fingerprint": "sha256:560fb3433e58030f97aa809a98bfdc7f083b31bd033fc1bcd95fd698d81f7f27",
+      "fingerprint": "sha256:e0224df881b674c23ce9f848ad228a767e187620886f8af85d6f80dbe85bae22",
       "fingerprintTarget": {
         "kind": "file"
       },

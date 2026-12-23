@@ -4114,6 +4114,53 @@ function executeBuilt(arguments_, environment = {}) {
     executeNode([resolve(packageRoot, "dist/index.js"), ...arguments_], environment));
 }
 
+const routingSpecificationPath = "apps/web/tests/e2e/site-routing.spec.ts";
+
+async function expectedRoutingSpecification(project, retained) {
+  const multilingual = project.selectedCapabilities.includes("multilingual");
+  const source = multilingual ? "multilingual/application-environments/" : "site/application-environments/";
+  const directory = retained ? "retained-routing-specification/" : "";
+  const mode = multilingual ? "site/" : "";
+  const template = await readFile(resolve(repositoryRoot, "packages/builder-core/templates", `${source}${directory}${mode}${routingSpecificationPath}.template`), "utf8");
+  return Buffer.from(template.replace("{{displayNameJson}}", () => JSON.stringify(project.project.displayName)));
+}
+
+async function writeRoutingSpecificationFingerprint(root, fingerprint) {
+  const statePath = join(root, ".egeria/state.json");
+  const state = assertSuccess(core.parseStateJson(await readFile(statePath, "utf8")));
+  await writeFile(statePath, core.serializeStateJson({
+    ...state, managedSurfaces: state.managedSurfaces.map(surface => surface.path === routingSpecificationPath
+      ? { ...surface, fingerprint } : surface),
+  }));
+}
+
+async function installRoutingSpecificationView(root, retained) {
+  const project = assertSuccess(core.parseProjectYaml(await readFile(join(root, ".egeria/project.yaml"), "utf8")));
+  const bytes = await expectedRoutingSpecification(project, retained);
+  await writeFile(join(root, routingSpecificationPath), bytes);
+  await writeRoutingSpecificationFingerprint(root, core.fingerprintFileContent(bytes));
+}
+
+async function readRoutingSpecification(root) {
+  const state = assertSuccess(core.parseStateJson(await readFile(join(root, ".egeria/state.json"), "utf8")));
+  const surface = state.managedSurfaces.find(surface => surface.path === routingSpecificationPath);
+  assert.ok(surface);
+  return { bytes: await readFile(join(root, routingSpecificationPath)), surface };
+}
+
+async function assertRoutingSpecificationView(root, retained) {
+  const project = assertSuccess(core.parseProjectYaml(await readFile(join(root, ".egeria/project.yaml"), "utf8")));
+  const actual = await readRoutingSpecification(root);
+  const expected = await expectedRoutingSpecification(project, retained);
+  assert.deepEqual(actual.bytes, expected);
+  assert.deepEqual(actual.surface, {
+    identifier: "site-routing-browser-test", path: routingSpecificationPath,
+    owner: { kind: "capability", identifier: "site-routing" }, ownership: "application-owned",
+    fingerprintTarget: { kind: "file" }, mergeStrategy: "replace-file", fingerprint: core.fingerprintFileContent(expected),
+  });
+  return actual;
+}
+
 async function applyCompiledCapabilityAddition(root, identifier, environment = {}) {
   const project = assertSuccess(core.parseProjectYaml(await readFile(
     join(root, ".egeria/project.yaml"), "utf8",
@@ -4270,6 +4317,12 @@ for (const profile of ["site"]) {
   for (const allOptionals of [false, true]) {
     testForScope("app-transitions", `compiled app transition from ${profile} with ${allOptionals ? "all optionals" : "no optionals"} preserves content through production verification`, async () => {
       await withAppTransitionFixture(profile, allOptionals, async ({ linked, primary }) => {
+        // Keep the earlier installed routing specification in the ordinary monolingual transition.
+        if (!allOptionals) {
+          await installRoutingSpecificationView(linked, true);
+          await commitAll(linked, "retain installed routing specification");
+        }
+        const sourceRouting = await assertRoutingSpecificationView(linked, !allOptionals);
         const before = await gitRepositorySnapshot(linked);
         const primaryBefore = await gitRepositorySnapshot(primary);
         const gitBefore = await listTree(join(primary, ".git"));
@@ -4327,6 +4380,7 @@ for (const profile of ["site"]) {
         assert.equal(project.selectedCapabilities.includes("multilingual"), allOptionals);
         const state = assertSuccess(core.parseStateJson(await readFile(join(linked, ".egeria/state.json"), "utf8")));
         assert.deepEqual(state.origin, { profile: "app", recipeVersion: "0.3.0" });
+        assert.deepEqual(await assertRoutingSpecificationView(linked, !allOptionals), sourceRouting);
         assert.deepEqual(state.appliedMigrations, [migration]);
         assert.deepEqual(state.lastSuccessfulVerification, {
           kind: "profile-transition", checks: core.appProfileTransitionPersistedVerificationChecks,
@@ -4713,6 +4767,187 @@ testForScope("booking-and-multilingual", "the compiled CLI preserves multilingua
       `${profile} final application trees must converge across install orders`,
     );
   }
+});
+
+testForScope("booking-and-multilingual", "compiled multilingual operations preserve installed routing specification views", async () => {
+  const cases = [
+    { fixture: "site", multilingual: false }, { fixture: "app", multilingual: false },
+    { fixture: "site-multilingual", multilingual: true }, { fixture: "app-all-optional-integrations", multilingual: true },
+  ];
+  const changedQualityPath = "apps/web/tests/e2e/site-quality.spec.ts";
+  const consentPath = "apps/web/tests/component/analytics-consent.test.tsx";
+  const controlledEnvironment = path => ({ PATH: path, TMPDIR: tmpdir(), TMP: tmpdir(), TEMP: tmpdir() });
+
+  await withSuccessfulPnpm(async path => {
+    const environment = controlledEnvironment(path);
+    const applyMultilingualRemoval = async root => {
+      const project = assertSuccess(core.parseProjectYaml(await readFile(join(root, ".egeria/project.yaml"), "utf8")));
+      const before = await gitRepositorySnapshot(root);
+      const planning = await executeBuilt(planMultilingualRemoveArguments(root));
+      assert.equal(planning.exitCode, 0, planning.stderr);
+      assert.equal(planning.stderr, "");
+      const plan = JSON.parse(planning.stdout).plan;
+      assert.deepEqual(plan.capability, { identifier: "multilingual", version: "0.1.1" });
+      assert.match(plan.planFingerprint, /^sha256:[a-f0-9]{64}$/u);
+      assert.deepEqual(await gitRepositorySnapshot(root), before);
+      const execution = await executeBuilt(applyMultilingualRemoveArguments(root, plan.planFingerprint), environment);
+      assert.equal(execution.exitCode, 0, execution.stderr);
+      assert.equal(execution.stderr, "");
+      assert.deepEqual(JSON.parse(execution.stdout), {
+        ok: true, command: "apply-remove", result: {
+          status: "verified-final-diff-approval-required", baseRevision: Buffer.from(before.head).toString("utf8").trim(),
+          capability: { identifier: "multilingual", version: "0.1.1" }, migration: "remove-multilingual-0-1-1",
+          changedPaths: [...plan.actions.map(({ path }) => path), ".egeria/state.json", ".egeria/migrations.jsonl"].sort(),
+          preservedPaths: [], verificationChecks: project.originProfile === "app"
+            ? core.appCapabilityRemovalVerificationChecks : core.capabilityRemovalVerificationChecks,
+        },
+      });
+      return plan;
+    };
+    const exerciseMode = async ({ linked, primary }, retained, initialMultilingual) => {
+      const primaryBefore = await gitRepositorySnapshot(primary);
+      const original = await assertRoutingSpecificationView(linked, retained);
+      const originalProject = assertSuccess(core.parseProjectYaml(await readFile(join(linked, ".egeria/project.yaml"), "utf8")));
+      const originalState = assertSuccess(core.parseStateJson(await readFile(join(linked, ".egeria/state.json"), "utf8")));
+      const migrations = [...originalState.appliedMigrations];
+      const optionals = ["analytics", "booking-calendly", "multilingual"].filter(identifier => originalProject.selectedCapabilities.includes(identifier));
+      const consent = optionals.includes("analytics") ? await readFile(join(linked, consentPath)) : undefined;
+      const consentSurface = originalState.managedSurfaces.find(surface => surface.path === consentPath);
+      const quality = await readFile(join(linked, changedQualityPath));
+      const qualitySurface = originalState.managedSurfaces.find(surface => surface.path === changedQualityPath);
+      if (retained && originalProject.originProfile === "site" && !optionals.includes("booking-calendly")) {
+        await applyCompiledCapabilityAddition(linked, "booking-calendly", environment);
+        migrations.push("add-booking-calendly-0-2-0");
+        optionals.push("booking-calendly");
+        assert.deepEqual(await readRoutingSpecification(linked), original);
+        await commitAll(linked, "add booking without replacing routing specification");
+      }
+      for (const add of [!initialMultilingual, initialMultilingual]) {
+        if (add) {
+          const { plan } = await applyCompiledCapabilityAddition(linked, "multilingual", environment);
+          assert.ok(plan.actions.some(action => action.path === routingSpecificationPath && action.kind === "replace-file"));
+          migrations.push("add-multilingual-0-1-1");
+          optionals.push("multilingual");
+        } else {
+          const plan = await applyMultilingualRemoval(linked);
+          assert.ok(plan.actions.some(action => action.path === routingSpecificationPath && action.kind === "replace-file"));
+          migrations.push("remove-multilingual-0-1-1");
+          optionals.splice(optionals.indexOf("multilingual"), 1);
+        }
+        await assertCapabilityLifecycleState(linked, migrations, optionals);
+        await assertRoutingSpecificationView(linked, retained);
+        assert.deepEqual(await readFile(join(linked, changedQualityPath)), quality);
+        const state = assertSuccess(core.parseStateJson(await readFile(join(linked, ".egeria/state.json"), "utf8")));
+        assert.deepEqual(state.managedSurfaces.find(surface => surface.path === changedQualityPath), qualitySurface);
+        if (consent !== undefined) {
+          assert.deepEqual(await readFile(join(linked, consentPath)), consent);
+          assert.deepEqual(state.managedSurfaces.find(surface => surface.path === consentPath), consentSurface);
+        }
+        await commitAll(linked, add ? "add multilingual with installed routing view" : "remove multilingual with installed routing view");
+      }
+      assert.deepEqual(await readRoutingSpecification(linked), original);
+      assert.deepEqual(withoutSharedRefs(await gitRepositorySnapshot(primary)), withoutSharedRefs(primaryBefore));
+    };
+
+    for (const { fixture, multilingual } of cases) {
+      for (const retained of [true, false]) {
+        await withGitFixture(fixture, roots => exerciseMode(roots, retained, multilingual), {
+          async preparePrimary(root) {
+            await installRoutingSpecificationView(root, retained);
+            if (fixture === "site" && retained) {
+              const file = join(root, changedQualityPath);
+              await writeFile(file, `${await readFile(file, "utf8")}\n// Adopter-owned quality check.\n`);
+            }
+          },
+        });
+      }
+    }
+    // The archived helper independently checks the complete prior fixture digest.
+    for (const { fixture, multilingual } of [cases[1], cases[2]]) {
+      await withGitFixture(fixture, roots => exerciseMode(roots, true, multilingual), { archivedFixture: true });
+    }
+
+    for (const { fixture, multilingual } of [cases[0], cases[2]]) {
+      await withGitFixture(fixture, async ({ linked, primary }) => {
+        const primaryBefore = await gitRepositorySnapshot(primary);
+        const original = await readRoutingSpecification(linked);
+        await applyCompiledCapabilityAddition(linked, "booking-calendly", environment);
+        assert.deepEqual(await readRoutingSpecification(linked), original);
+        await commitAll(linked, "preserve edited routing specification during unrelated addition");
+        const before = await gitRepositorySnapshot(linked);
+        const refusal = await executeBuilt(multilingual ? planMultilingualRemoveArguments(linked) : planMultilingualAddArguments(linked));
+        assert.equal(refusal.exitCode, 1, refusal.stdout);
+        assert.equal(JSON.parse(refusal.stderr).code, "PROJECT_DRIFT_DETECTED");
+        assert.deepEqual(await gitRepositorySnapshot(linked), before);
+        assert.deepEqual(withoutSharedRefs(await gitRepositorySnapshot(primary)), withoutSharedRefs(primaryBefore));
+      }, {
+        async preparePrimary(root) {
+          await installRoutingSpecificationView(root, true);
+          const file = join(root, routingSpecificationPath);
+          await writeFile(file, `${await readFile(file, "utf8")}\n// Adopter-owned routing assertion.\n`);
+        },
+      });
+    }
+  });
+});
+
+testForScope("booking-and-multilingual", "compiled multilingual addition rejects misrecorded routing specification fingerprints without writes", async (context) => {
+  for (const fixture of ["site", "app"]) {
+    for (const recordedView of ["unknown", "opposite-mode"]) {
+      await context.test(fixture + " rejects the " + recordedView + " recorded fingerprint", async () => {
+        await withGitFixture(fixture, async ({ linked, primary }) => {
+          const project = assertSuccess(core.parseProjectYaml(await readFile(join(linked, ".egeria/project.yaml"), "utf8")));
+          const original = await readRoutingSpecification(linked);
+          assert.deepEqual(original.bytes, await expectedRoutingSpecification(project, false));
+          assert.notEqual(original.surface.fingerprint, core.fingerprintFileContent(original.bytes));
+          const before = await gitRepositorySnapshot(linked);
+          const primaryBefore = await gitRepositorySnapshot(primary);
+          const refusal = await executeBuilt(planMultilingualAddArguments(linked));
+          assert.deepEqual(await gitRepositorySnapshot(linked), before);
+          assert.deepEqual(await gitRepositorySnapshot(primary), primaryBefore);
+          assert.equal(refusal.exitCode, 1);
+          assert.equal(refusal.stdout, "");
+          assert.equal(JSON.parse(refusal.stderr).code, "PROJECT_DRIFT_DETECTED");
+        }, {
+          async preparePrimary(root) {
+            await installRoutingSpecificationView(root, false);
+            const project = assertSuccess(core.parseProjectYaml(await readFile(join(root, ".egeria/project.yaml"), "utf8")));
+            const wrongMode = { ...project, selectedCapabilities: [...project.selectedCapabilities, "multilingual"] };
+            const fingerprint = recordedView === "unknown"
+              ? "sha256:" + "0".repeat(64)
+              : core.fingerprintFileContent(await expectedRoutingSpecification(wrongMode, false));
+            await writeRoutingSpecificationFingerprint(root, fingerprint);
+          },
+        });
+      });
+    }
+  }
+});
+
+testForScope("booking-and-multilingual", "compiled unrelated additions preserve edited routing with an unknown recorded fingerprint", async () => {
+  const unknownFingerprint = "sha256:" + "0".repeat(64);
+  await withSuccessfulPnpm(async path => {
+    const environment = { PATH: path, TMPDIR: tmpdir(), TMP: tmpdir(), TEMP: tmpdir() };
+    for (const fixture of ["site", "app"]) {
+      await withGitFixture(fixture, async ({ linked, primary }) => {
+        const original = await readRoutingSpecification(linked);
+        assert.equal(original.surface.fingerprint, unknownFingerprint);
+        const primaryBefore = await gitRepositorySnapshot(primary);
+        const { plan } = await applyCompiledCapabilityAddition(linked, "booking-calendly", environment);
+        assert.equal(plan.actions.some(action => action.path === routingSpecificationPath), false);
+        await assertCapabilityLifecycleState(linked, ["add-booking-calendly-0-2-0"], ["booking-calendly"]);
+        assert.deepEqual(await readRoutingSpecification(linked), original);
+        assert.deepEqual(await gitRepositorySnapshot(primary), primaryBefore);
+      }, {
+        async preparePrimary(root) {
+          await installRoutingSpecificationView(root, false);
+          const file = join(root, routingSpecificationPath);
+          await writeFile(file, (await readFile(file, "utf8")) + "\n// Adopter-owned routing assertion.\n");
+          await writeRoutingSpecificationFingerprint(root, unknownFingerprint);
+        },
+      });
+    }
+  });
 });
 
 testForAnalyticsScope("analytics-app-and-install-order", "the compiled CLI preserves analytics and multilingual across both install orders and analytics re-addition", async () => {
@@ -5474,6 +5709,49 @@ testForScope("booking-and-multilingual", "compiled removal preserves modified an
       branch: "apply-remove-preservation-test",
     },
   );
+});
+
+testForScope("booking-and-multilingual", "compiled multilingual routing failure retains the transformed counterpart and old receipts", async () => {
+  const options = { preparePrimary: root => installRoutingSpecificationView(root, true) };
+  await withGitFixture("site", async ({ linked, primary }) => {
+    const before = await gitRepositorySnapshot(linked);
+    const primaryBefore = await gitRepositorySnapshot(primary);
+    const inspection = await core.inspectGitWorktree({ root: linked });
+    assert.equal(inspection.ok, true);
+    const controls = await Promise.all(["state.json", "migrations.jsonl"].map(name => readFile(join(linked, ".egeria", name))));
+    const project = assertSuccess(core.parseProjectYaml(await readFile(join(linked, ".egeria/project.yaml"), "utf8")));
+    const planning = await executeBuilt(planMultilingualAddArguments(linked));
+    assert.equal(planning.exitCode, 0, planning.stderr);
+    const plan = JSON.parse(planning.stdout).result;
+    assert.deepEqual(await gitRepositorySnapshot(linked), before);
+    await withFailingPnpm(async path => {
+      const environment = { PATH: path, TMPDIR: tmpdir(), TMP: tmpdir(), TEMP: tmpdir() };
+      const stale = await executeBuilt(applyMultilingualAddArguments(linked, `sha256:${"f".repeat(64)}`), environment);
+      assert.equal(stale.exitCode, 1, stale.stdout);
+      assert.equal(JSON.parse(stale.stderr).code, "CAPABILITY_PLAN_APPROVAL_INVALID");
+      assert.deepEqual(await gitRepositorySnapshot(linked), before);
+      const failure = await executeBuilt(applyMultilingualAddArguments(linked, plan.planFingerprint), environment);
+      assert.equal(failure.exitCode, 1, failure.stdout);
+      assert.deepEqual(JSON.parse(failure.stderr), {
+        ok: false, command: "apply-add", code: "CAPABILITY_VERIFICATION_FAILED", phase: "verify", recovery: "inspect-worktree",
+      });
+    });
+    const targetProject = { ...project, selectedCapabilities: [...project.selectedCapabilities, "multilingual"] };
+    assert.deepEqual(await readFile(join(linked, routingSpecificationPath)), await expectedRoutingSpecification(targetProject, true));
+    assert.deepEqual(await Promise.all(["state.json", "migrations.jsonl"].map(name => readFile(join(linked, ".egeria", name)))), controls);
+    assert.deepEqual(await core.inspectGitExpectedChanges({ root: linked, identity: inspection.identity, expectedPaths: plan.actions.map(action => action.path) }), { ok: true });
+    assert.deepEqual(await gitRepositorySnapshot(primary), primaryBefore);
+  }, options);
+
+  await withSuccessfulPnpm(async path => {
+    await withGitFixture("site", async ({ linked, primary }) => {
+      const primaryBefore = await gitRepositorySnapshot(primary);
+      await applyCompiledCapabilityAddition(linked, "multilingual", { PATH: path, TMPDIR: tmpdir(), TMP: tmpdir(), TEMP: tmpdir() });
+      await assertCapabilityLifecycleState(linked, ["add-multilingual-0-1-1"], ["multilingual"]);
+      await assertRoutingSpecificationView(linked, true);
+      assert.deepEqual(await gitRepositorySnapshot(primary), primaryBefore);
+    }, options);
+  });
 });
 
 testForScope("booking-and-multilingual", "compiled removal verification failure retains a representative transformation and old receipts", async () => {
@@ -6489,6 +6767,13 @@ test("retired upgrade commands refuse before repository or verifier access", asy
   }
 });
 
+const environmentAnalyticsOptions = ["--cloudflare-web-analytics", "--google-analytics-4", "--microsoft-clarity", "--microsoft-clarity-audience", "not-directed-to-minors", "--google-search-console", "--looker-studio"];
+const environmentAnalyticsSelection = {
+  consent: { policy: "explicit-opt-in" },
+  providers: { cloudflareWebAnalytics: true, googleAnalytics4: true, microsoftClarity: { audience: "not-directed-to-minors" } },
+  operationalIntegrations: { googleSearchConsole: true, lookerStudio: { connector: "google-analytics-4" } },
+};
+
 for (const [profile, mode, multilingual] of [["portfolio", "link", false], ["site", "popup", true], ["app", "inline", false]]) {
   const qualityScope = profile === "app" ? "analytics-app-and-install-order" : "analytics-public-profiles";
   testForAnalyticsScope(qualityScope, `compiled environment analytics and neighbor lifecycle on ${profile} preserves exact neighbors and re-adds`, { timeout: 3_600_000 }, async () => {
@@ -6555,13 +6840,6 @@ for (const [profile, mode, multilingual] of [["portfolio", "link", false], ["sit
     }, { generation: "current", multilingual, ...(profile === "portfolio" ? {} : { bookingCalendly: { mode } }), analytics: environmentAnalyticsSelection, contactFormWeb3Forms: profile === "site", renderingContext });
   });
 }
-
-const environmentAnalyticsOptions = ["--cloudflare-web-analytics", "--google-analytics-4", "--microsoft-clarity", "--microsoft-clarity-audience", "not-directed-to-minors", "--google-search-console", "--looker-studio"];
-const environmentAnalyticsSelection = {
-  consent: { policy: "explicit-opt-in" },
-  providers: { cloudflareWebAnalytics: true, googleAnalytics4: true, microsoftClarity: { audience: "not-directed-to-minors" } },
-  operationalIntegrations: { googleSearchConsole: true, lookerStudio: { connector: "google-analytics-4" } },
-};
 
 test("environment analytics CLI admits exact selection-only lifecycle and rejects destination switches before adapters", async () => {
   for (const kind of ["plan-add", "apply-add", "plan-remove", "apply-remove"]) {

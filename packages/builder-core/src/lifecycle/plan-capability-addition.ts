@@ -37,6 +37,7 @@ import {
   type ApplicationEnvironmentRenderingContext,
 } from "../generation/render-skeleton.js";
 import { createBuilderStateSurfaces } from "../generation/builder-state-surfaces.js";
+import { routingSpecificationPath } from "../generation/template-catalog.js";
 import type { RepositoryReader } from "../repository/repository-reader.js";
 import { serializeProjectYaml } from "../state/codecs.js";
 import { stringifyCanonicalJson } from "../serialization/canonical-json.js";
@@ -444,6 +445,7 @@ async function deriveActions(input: Readonly<{
   reader: RepositoryReader;
   current: RenderedSkeleton;
   desired: RenderedSkeleton;
+  installedSurfaces: readonly InstalledSurface[];
 }>): Promise<PlanningResult<readonly CapabilityAdditionAction[]>> {
   const differences = changedFiles(input.current, input.desired);
 
@@ -489,6 +491,18 @@ async function deriveActions(input: Readonly<{
     if ((pair.current.path === "apps/web/.dev.vars.example") && current.kind === "file" && current.content !== expected) continue;
     if (current.kind !== "file" || current.content !== expected) {
       return planningFailure("PROJECT_DRIFT_DETECTED");
+    }
+
+    if (pair.current.path === routingSpecificationPath) {
+      const installed = input.installedSurfaces.find(
+        (surface) =>
+          surface.path === routingSpecificationPath &&
+          surface.ownership === "application-owned" &&
+          surface.fingerprintTarget.kind === "file",
+      );
+      if (installed?.fingerprint !== fingerprintFileContent(pair.current.content)) {
+        return planningFailure("PROJECT_DRIFT_DETECTED");
+      }
     }
 
     const ownership = actionOwnership(input.desired, pair.desired.path);
@@ -664,7 +678,7 @@ async function planCapabilityAdditionUnchecked(input: Readonly<{
     reader: input.reader, current: currentResult.value, desired: desiredResult.value,
   });
   if (!prepared.ok) return planningFailure("PROJECT_DRIFT_DETECTED");
-  const actionResult = await deriveActions({ reader: input.reader, ...prepared.value });
+  const actionResult = await deriveActions({ reader: input.reader, installedSurfaces: state.managedSurfaces, ...prepared.value });
 
   if (!actionResult.ok) {
     return actionResult;

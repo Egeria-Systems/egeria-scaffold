@@ -2102,7 +2102,7 @@
       "path": "apps/web/app/about/page.tsx"
     },
     {
-      "fingerprint": "sha256:00ec000420c7b0a26d898ef7dfb6cb4591abdf90d245c54e9fefdea65ff2d6df",
+      "fingerprint": "sha256:e0224df881b674c23ce9f848ad228a767e187620886f8af85d6f80dbe85bae22",
       "fingerprintTarget": {
         "kind": "file"
       },

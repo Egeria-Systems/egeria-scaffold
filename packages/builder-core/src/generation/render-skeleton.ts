@@ -41,6 +41,7 @@ import { stringifyCanonicalJson } from "../serialization/canonical-json.js";
 import {
   createTemplateCatalog,
   freshAnalyticsConsentView,
+  retainedRoutingSpecificationTemplate,
   type AnalyticsConsentView,
   type RetainedAnalyticsConsentView,
   type TemplateCatalogEntry,
@@ -92,12 +93,14 @@ export type SkeletonRenderingContext = Readonly<{
   retainHealthDelivery?: true;
   retainObservabilityTransport?: true;
   retainResendTransport?: true;
+  retainRoutingSpecification?: true;
 }>;
 
 export type ApplicationEnvironmentRenderingContext = SkeletonRenderingContext;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
+const templateRoot = new URL("../../templates/", import.meta.url);
 
 function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
@@ -559,6 +562,23 @@ export function analyticsConsentViewFor(context: ApplicationEnvironmentRendering
   return context.retainedAnalyticsConsentView ?? freshAnalyticsConsentView;
 }
 
+function projectIdentityTokens(project: ProjectConfiguration): TemplateTokens {
+  return {
+    projectName: project.project.name,
+    displayNameJson: JSON.stringify(project.project.displayName),
+    workerName: project.project.name,
+  };
+}
+
+export function renderRetainedRoutingSpecification(project: ProjectConfiguration): Promise<ValidationResult<GeneratedFile>> {
+  return renderTemplateCatalogEntry(
+    retainedRoutingSpecificationTemplate(project.selectedCapabilities.includes("multilingual")),
+    0,
+    templateRoot,
+    projectIdentityTokens(project),
+  );
+}
+
 export async function renderProjectTemplates(
   project: ProjectConfiguration,
   destinations?: ReadonlySet<string>,
@@ -574,6 +594,7 @@ export async function renderProjectTemplates(
   retainObservabilityTransport?: true,
   retainResendTransport?: true,
   releasedStandards = false,
+  retainRoutingSpecification?: true,
 ): Promise<ValidationResult<GeneratedFile[]>> {
   const selected = project.selectedCapabilities;
   const analytics = project.capabilitySettings.analytics;
@@ -604,6 +625,7 @@ export async function renderProjectTemplates(
     retainObservabilityTransport,
     retainResendTransport,
     releasedStandards,
+    retainRoutingSpecification,
   );
   if (!templateCatalogResult.ok) {
     return templateCatalogResult;
@@ -615,9 +637,7 @@ export async function renderProjectTemplates(
     ...(analytics === undefined ? [] : [publicBuildProviderFragments.analytics]),
   ];
   const tokens: TemplateTokens = {
-    projectName: project.project.name,
-    displayNameJson: JSON.stringify(project.project.displayName),
-    workerName: project.project.name,
+    ...projectIdentityTokens(project),
     workerEntryJson: JSON.stringify(jobsSelected ? "worker.mjs" : ".open-next/worker.js"),
     publicNextBuildIdConfiguration: checkedJobAttempts ? [
       "  generateBuildId: async () => {",
@@ -639,7 +659,6 @@ export async function renderProjectTemplates(
       calendlyModeJson: JSON.stringify(booking.mode),
     }),
   };
-  const templateRoot = new URL("../../templates/", import.meta.url);
   const files: GeneratedFile[] = [];
 
   for (const [index, entry] of templateCatalogResult.value.entries()) {
@@ -782,7 +801,8 @@ export async function renderSkeleton(
     renderingContext.catalogSnapshot.backgroundJobDelivery === backgroundJobDeliveryVersions.current,
     renderingContext.retainSections, renderingContext.retainPublicContentRouting, renderingContext.retainPersistenceTarget,
     renderingContext.retainDependencyPolicy, renderingContext.retainHealthDelivery, renderingContext.retainDuplicateLocalizedNavigation,
-    renderingContext.retainObservabilityTransport, renderingContext.retainResendTransport, standardsView === "released");
+    renderingContext.retainObservabilityTransport, renderingContext.retainResendTransport, standardsView === "released",
+    renderingContext.retainRoutingSpecification);
   if (!templates.ok) return templates;
   const files = templates.value;
   {

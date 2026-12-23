@@ -6,12 +6,12 @@ import { installedStateSchema, type InstalledState } from "../contracts/state.js
 import type { ApplicationEnvironmentRenderingContext } from "../generation/render-skeleton.js";
 import { declaredNextVersion, declaredOpenNextVersion, globModuleEntriesPatch, hasCompetingStandardsDeclaration, installedRecipeLockfileVersion, parsePackageManifest, recordedBuilderFileFingerprint } from "../generation/recipe-lockfiles.js";
 import { currentLegacyDependencyPolicy, currentNextDependencyPolicy, currentNextVersion, currentParse5DependencyPolicy, currentViteDependencyPolicy, nextVersionForDependencyPolicy, openNextVersionForDependencyPolicy, previousDependencyPolicy, retainedDependencyPolicy, retainedReleasedDependencyPolicy, type RetainedDependencyPolicy } from "../generation/recipe-lockfile-versions.js";
-import { analyticsConsentTemplates, freshAnalyticsConsentView, healthDeliveryTemplates, observabilityTransportTemplates, resendTransportTemplates, retainedAnalyticsConsentViews, retainedSectionTemplates, type AnalyticsConsentView, type RetainedAnalyticsConsentView } from "../generation/template-catalog.js";
+import { analyticsConsentTemplates, freshAnalyticsConsentView, healthDeliveryTemplates, observabilityTransportTemplates, resendTransportTemplates, retainedAnalyticsConsentViews, retainedSectionTemplates, routingSpecificationPath, type AnalyticsConsentView, type RetainedAnalyticsConsentView } from "../generation/template-catalog.js";
 import { createApplicationEnvironmentProfileRecipes } from "../profiles/profile-recipes.js";
 import { createCachingRepositoryReader } from "../repository/cache-reader.js";
 import type { RepositoryReader } from "../repository/repository-reader.js";
 import { createInstalledManifest } from "../manifest/create-installed-manifest.js";
-import { fingerprintJsonValue } from "../ownership/fingerprint.js";
+import { fingerprintFileContent, fingerprintJsonValue } from "../ownership/fingerprint.js";
 import { resolveCapabilities } from "../resolution/resolve-capabilities.js";
 import { stringifyCanonicalJson } from "../serialization/canonical-json.js";
 import { parseProjectYaml, parseStateJson } from "../state/codecs.js";
@@ -86,6 +86,7 @@ function withInstalledChoices(
   retainDuplicateLocalizedNavigation: boolean,
   retainObservabilityTransport: boolean,
   retainResendTransport: boolean,
+  retainRoutingSpecification = false,
 ): ApplicationEnvironmentRenderingContext {
   return {
     ...(nextVersionForDependencyPolicy(retainDependencyPolicy) === currentNextVersion ? withCurrentDependencyPolicy(context) : context),
@@ -95,6 +96,7 @@ function withInstalledChoices(
     ...(retainDuplicateLocalizedNavigation ? { retainDuplicateLocalizedNavigation: true } : {}),
     ...(retainObservabilityTransport ? { retainObservabilityTransport: true } : {}),
     ...(retainResendTransport ? { retainResendTransport: true } : {}),
+    ...(retainRoutingSpecification ? { retainRoutingSpecification: true } : {}),
   };
 }
 
@@ -121,6 +123,7 @@ export function renderingContextForApproval(context: ApplicationEnvironmentRende
   delete approvalContext.retainDuplicateLocalizedNavigation;
   delete approvalContext.retainObservabilityTransport;
   delete approvalContext.retainResendTransport;
+  delete approvalContext.retainRoutingSpecification;
   // Earlier pre-session approval fingerprints also include this legacy field.
   return {
     ...approvalContext,
@@ -154,6 +157,7 @@ export function createCapabilityChangeRenderingContext(
     installed.retainDuplicateLocalizedNavigation === true,
     installed.retainObservabilityTransport === true,
     installed.retainResendTransport === true,
+    installed.retainRoutingSpecification === true,
   );
 }
 
@@ -455,6 +459,24 @@ export async function readVerifiedProjectSnapshot(
   } catch {
     return invalidProjectSnapshot();
   }
+  const routingFingerprint = project.value.originProfile !== "portfolio" &&
+    project.value.selectedCapabilities.includes("site-routing") &&
+    !project.value.ejectedAreas.includes(routingSpecificationPath) && !state.value.ejections.includes(routingSpecificationPath)
+    ? recordedSourceFingerprint(state.value, "site-routing", "site-routing-browser-test", routingSpecificationPath, "application-owned")
+    : undefined;
+  if (routingFingerprint !== undefined) {
+    // The renderer imports this catalog; defer the dependency to installed source reconstruction.
+    const { renderRetainedRoutingSpecification } = await import("../generation/render-skeleton.js");
+    const historical = await renderRetainedRoutingSpecification(project.value);
+    if (!historical.ok) return historical;
+    if (fingerprintFileContent(historical.value.content) === routingFingerprint) {
+      return { ok: true, value: {
+        ...snapshot.value,
+        renderingContext: { ...snapshot.value.renderingContext, retainRoutingSpecification: true },
+        reader,
+      } };
+    }
+  }
   return { ok: true, value: { ...snapshot.value, reader } };
 }
 
@@ -510,6 +532,8 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
       "retainObservabilityTransport" in value && value.retainObservabilityTransport === true;
     const retainResendTransport = typeof value === "object" && value !== null &&
       "retainResendTransport" in value && value.retainResendTransport === true;
+    const retainRoutingSpecification = typeof value === "object" && value !== null &&
+      "retainRoutingSpecification" in value && value.retainRoutingSpecification === true;
     const snapshot = typeof value === "object" && value !== null && "catalogSnapshot" in value ? value.catalogSnapshot : undefined;
     const standardsVersion = typeof snapshot === "object" && snapshot !== null && "standards" in snapshot ? snapshot.standards : undefined;
     const serialized = stringifyCanonicalJson(value);
@@ -531,7 +555,7 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
           ), standardsView);
           return serialized === stringifyCanonicalJson(withInstalledChoices(
             context, retainedAnalyticsConsentView, retainDependencyPolicy, retainHealthDelivery, retainDuplicateLocalizedNavigation,
-            retainObservabilityTransport, retainResendTransport,
+            retainObservabilityTransport, retainResendTransport, retainRoutingSpecification,
           ));
         }))),
     );

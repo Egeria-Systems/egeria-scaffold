@@ -28,7 +28,7 @@ const currentTransitionContexts = { current: withCurrentDependencyPolicy(createG
 const currentSiteAppMigration = `transition-site-${currentTransitionCohorts[0].site.replaceAll(".", "-")}-to-app-${currentTransitionCohorts[0].app.replaceAll(".", "-")}`;
 
 import { parseDocument } from "yaml";
-import { localizedFixtureGit, localizedNavigationPaths, observabilityTransportPaths, readArchivedGeneratedFixture, withPriorLocalizedNavigation, withPriorObservabilityTransport, withPriorSiteDependencyPolicy } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
+import { localizedFixtureGit, localizedNavigationPaths, observabilityTransportPaths, readArchivedGeneratedFixture, withPriorLocalizedNavigation, withPriorObservabilityTransport, withPriorRoutingSpecification, withPriorSiteDependencyPolicy } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
 import { createBuilderStateSurfaces } from "../dist/generation/builder-state-surfaces.js";
 import { fingerprintJsonValue } from "../dist/ownership/fingerprint.js";
 import {
@@ -768,10 +768,13 @@ test("site transition replays both installed localized approvals and the current
   const current = await loadEntries(resolve(packageRoot,
     "../../fixtures/generated/site-multilingual-0.13.0-next-16.5.2-multilingual-0.1.1"));
   const previousDependencies = await withPriorSiteDependencyPolicy(current);
+  const archived = await readArchivedGeneratedFixture("site-multilingual");
+  const earlier = withPriorRoutingSpecification(
+    await withPriorLocalizedNavigation(await withPriorObservabilityTransport(previousDependencies)), archived,
+  );
   const sources = [
-    [await readArchivedGeneratedFixture("site-multilingual"), "sha256:633e79e0c7b47fafefcc94110b3344b7a0aa15ba1fe12aba50d0abe15c12b5ac"],
-    [await withPriorLocalizedNavigation(await withPriorObservabilityTransport(previousDependencies)),
-      "sha256:304ddcd12ebdefa1899a949091ae589274b2e225b5a85879ba6e5ede9ed6b4a1"],
+    [archived, "sha256:633e79e0c7b47fafefcc94110b3344b7a0aa15ba1fe12aba50d0abe15c12b5ac"],
+    [earlier, "sha256:304ddcd12ebdefa1899a949091ae589274b2e225b5a85879ba6e5ede9ed6b4a1"],
   ];
   const catalogs = ["en-CA", "fr-CA"].map(locale => `apps/web/content/${locale}/localized-content.yaml`);
   for (const [source, previousApproval] of [...sources, [current, sources[1][1]]]) {
