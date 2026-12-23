@@ -415,7 +415,7 @@
       "path": "apps/web/.env.example"
     },
     {
-      "fingerprint": "sha256:c29e4312ae4c548da162201530e54964b03d05df11aa2f8b2abdac2644caf33b",
+      "fingerprint": "sha256:63f64cc56f9328e52e743c190b5f774df826fbf5d73c86ee0af56c6c26895036",
       "fingerprintTarget": {
         "kind": "file"
       },
@@ -891,7 +891,7 @@
       "path": "apps/web/package.json"
     },
     {
-      "fingerprint": "sha256:9df0f314d57fda4bd728361d13f216ca8c6c436da8d14ca8722968a730b12be8",
+      "fingerprint": "sha256:1c0d7d24fc7965fb52ba611ec8ec77ca588cb2aca2a5e6d6385966f9eb4f6892",
       "fingerprintTarget": {
         "kind": "file"
       },

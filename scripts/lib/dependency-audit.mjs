@@ -560,6 +560,116 @@ const knownGraphs = [
       "optionalDependencies": 256,
       "totalDependencies": 980
     }
+  },
+  {
+    "id": "portfolio-standards-0.3.0-next-16.5.2-parse5-8.1.1-minimatch-11.0.10",
+    "lockSha256": "ce1ccc1f949ca07340055e9b077948e81c0c2ccbcc39a6ed054d8a7c7c42352a",
+    "workspacePolicySha256": "6bb661ff77d7a4f7e6d332b29e74be2b48f936e12a9d2ca1953d3271e726c55b",
+    "dependencyCounts": {
+      "dependencies": 340,
+      "devDependencies": 466,
+      "optionalDependencies": 223,
+      "totalDependencies": 946
+    }
+  },
+  {
+    "id": "site-standards-0.3.0-next-16.5.2-parse5-8.1.1-minimatch-11.0.10",
+    "lockSha256": "587695087c76888c8a7f8b0ab37acae54cc2672035cb293305301c580f591885",
+    "workspacePolicySha256": "3fd482858ee28ca1565b827e2a4d1af14dfb29d15e2fd983829685fa9088d99c",
+    "dependencyCounts": {
+      "dependencies": 340,
+      "devDependencies": 466,
+      "optionalDependencies": 223,
+      "totalDependencies": 946
+    }
+  },
+  {
+    "id": "app-standards-0.3.0-next-16.5.2-parse5-8.1.1-minimatch-11.0.10",
+    "lockSha256": "3874d51be12fe452b7ca88a82f65735f030855a36288949eafcf698d18d93d4d",
+    "workspacePolicySha256": "d9b199d4e980e1ad150b90816d83d522b94262836ab7c90355497b99e882a233",
+    "dependencyCounts": {
+      "dependencies": 344,
+      "devDependencies": 466,
+      "optionalDependencies": 231,
+      "totalDependencies": 958
+    }
+  },
+  {
+    "id": "portfolio-email-standards-0.3.0-next-16.5.2-parse5-8.1.1-minimatch-11.0.10",
+    "lockSha256": "63f64cc56f9328e52e743c190b5f774df826fbf5d73c86ee0af56c6c26895036",
+    "workspacePolicySha256": "1c0d7d24fc7965fb52ba611ec8ec77ca588cb2aca2a5e6d6385966f9eb4f6892",
+    "dependencyCounts": {
+      "dependencies": 344,
+      "devDependencies": 466,
+      "optionalDependencies": 231,
+      "totalDependencies": 958
+    }
+  },
+  {
+    "id": "app-persistence-standards-0.3.0-next-16.5.2-parse5-8.1.1-minimatch-11.0.10",
+    "lockSha256": "5c80213ea0c5c0bbee903ff4c947bc9c7726a8620c596130e9a32622929a10e4",
+    "workspacePolicySha256": "e0628ec246a0f9d41508c48e2a2e8daccffb7ae486684b5a4fe77f2bfb2176fb",
+    "dependencyCounts": {
+      "dependencies": 345,
+      "devDependencies": 498,
+      "optionalDependencies": 256,
+      "totalDependencies": 991
+    }
+  },
+  {
+    "id": "portfolio-standards-0.1.0-next-16.5.2-parse5-8.1.1-minimatch-11.0.10",
+    "lockSha256": "e3e5d34d8d292cfb8cdd86487dbdced7bc4f62261a32ab518847391e6179e3f7",
+    "workspacePolicySha256": "6bb661ff77d7a4f7e6d332b29e74be2b48f936e12a9d2ca1953d3271e726c55b",
+    "dependencyCounts": {
+      "dependencies": 340,
+      "devDependencies": 455,
+      "optionalDependencies": 223,
+      "totalDependencies": 935
+    }
+  },
+  {
+    "id": "site-standards-0.1.0-next-16.5.2-parse5-8.1.1-minimatch-11.0.10",
+    "lockSha256": "33fececb1b6ed74c6173c122d89c8701ccbd44c3d23f20ddab6fda1ce8bc5eb8",
+    "workspacePolicySha256": "3fd482858ee28ca1565b827e2a4d1af14dfb29d15e2fd983829685fa9088d99c",
+    "dependencyCounts": {
+      "dependencies": 340,
+      "devDependencies": 455,
+      "optionalDependencies": 223,
+      "totalDependencies": 935
+    }
+  },
+  {
+    "id": "app-standards-0.1.0-next-16.5.2-parse5-8.1.1-minimatch-11.0.10",
+    "lockSha256": "89aa3163cb9e8ef45501732d56159edee9c29dc1f33d3893d01a2bd8518eb79c",
+    "workspacePolicySha256": "d9b199d4e980e1ad150b90816d83d522b94262836ab7c90355497b99e882a233",
+    "dependencyCounts": {
+      "dependencies": 344,
+      "devDependencies": 455,
+      "optionalDependencies": 231,
+      "totalDependencies": 947
+    }
+  },
+  {
+    "id": "portfolio-email-standards-0.1.0-next-16.5.2-parse5-8.1.1-minimatch-11.0.10",
+    "lockSha256": "44c85be9572560bd5dae8c31039f45505cea4ff530ea7a2137083e7fa0b15530",
+    "workspacePolicySha256": "1c0d7d24fc7965fb52ba611ec8ec77ca588cb2aca2a5e6d6385966f9eb4f6892",
+    "dependencyCounts": {
+      "dependencies": 344,
+      "devDependencies": 455,
+      "optionalDependencies": 231,
+      "totalDependencies": 947
+    }
+  },
+  {
+    "id": "app-persistence-standards-0.1.0-next-16.5.2-parse5-8.1.1-minimatch-11.0.10",
+    "lockSha256": "8c35cd247e448312544429fc5ef7e79057caabcdc5c4a29356420e9310e2e1a0",
+    "workspacePolicySha256": "e0628ec246a0f9d41508c48e2a2e8daccffb7ae486684b5a4fe77f2bfb2176fb",
+    "dependencyCounts": {
+      "dependencies": 345,
+      "devDependencies": 487,
+      "optionalDependencies": 256,
+      "totalDependencies": 980
+    }
   }
 ];
 const severities = ["info", "low", "moderate", "high", "critical"];

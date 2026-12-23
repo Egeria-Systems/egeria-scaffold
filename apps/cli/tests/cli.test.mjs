@@ -4333,7 +4333,7 @@ for (const profile of ["site"]) {
         });
         if (!allOptionals) {
           const manifest = JSON.parse(await readFile(join(linked, "apps/web/package.json"), "utf8"));
-          const lockPath = resolve(repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${lifecycleCohorts[0].appLock}/pnpm-lock.standards-0.3.0.yaml`);
+          const lockPath = resolve(repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${lifecycleCohorts[0].appLock}/pnpm-lock.standards-0.3.0-parse5-8.1.1-minimatch-11.0.10.yaml`);
           assert.equal(manifest.devDependencies.vitest, "5.0.3");
           assert.deepEqual(await readFile(join(linked, "pnpm-lock.yaml")), await readFile(lockPath));
         }
@@ -5685,12 +5685,17 @@ test("compiled doctor refuses competing Standards declarations alongside the own
 for (const [profile, lockFamily] of [["site", "app-0.3.0"], ["app", "app-0.2.7-persistence"]]) {
   for (const [version, descriptor, seed, archivedFixture] of [
     ["0.1.0", profile === "site" ? "0.9.0" : "0.10.0", "pnpm-lock.glob-14.0.3-cross-spawn-7.0.6.yaml", true],
-    ["0.3.0", profile === "site" ? "0.11.0" : "0.12.0", "pnpm-lock.standards-0.3.0.yaml", false],
+    ["0.3.0", profile === "site" ? "0.11.0" : "0.12.0", "pnpm-lock.standards-0.3.0-parse5-8.1.1-minimatch-11.0.10.yaml", false],
   ]) {
     testForScope("app-transitions", `compiled ${profile} lifecycle preserves Standards family ${version} with production verification`, { timeout: 20 * 60_000 }, async () => {
       const manifestPath = "apps/web/package.json";
-      await withGitFixture(profile, async ({ linked }) => {
+      const policies = profile === "site" && version === "0.3.0" ? [false, true] : [false];
+      for (const previousNextPolicy of policies) await withGitFixture(profile, async ({ linked }) => {
         const before = await gitRepositorySnapshot(linked);
+        if (previousNextPolicy) {
+          const snapshot = assertSuccess(await core.readVerifiedProjectSnapshot(core.createFileSystemRepositoryReader(linked)));
+          assert.equal(snapshot.renderingContext.retainDependencyPolicy, "next-16.5.2");
+        }
         const adding = profile === "app";
         const operation = adding ? "add" : "profile-transition";
         const flags = ["--directory", linked, ...(adding ? ["--capability", "application-persistence"] : ["--to-profile", "app"])];
@@ -5713,12 +5718,71 @@ for (const [profile, lockFamily] of [["site", "app-0.3.0"], ["app", "app-0.2.7-p
         assert.equal(manifest.scripts.typecheck, expectedCheck);
         const state = assertSuccess(core.parseStateJson(await readFile(join(linked, ".egeria/state.json"), "utf8")));
         assert.equal(state.installedCapabilities.find(value => value.identifier === "standards")?.version, descriptor);
-        const seedPath = resolve(repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${lockFamily}-next-${archivedFixture ? "16.4.5" : "16.5.2"}`, seed);
-        assert.deepEqual(await readFile(join(linked, "pnpm-lock.yaml")), await readFile(seedPath));
+        const expectedSeed = previousNextPolicy ? "pnpm-lock.standards-0.3.0.yaml" : seed;
+        const seedPath = resolve(repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${lockFamily}-next-${archivedFixture ? "16.4.5" : "16.5.2"}`, expectedSeed);
+        const lock = await readFile(join(linked, "pnpm-lock.yaml"));
+        assert.deepEqual(lock, await readFile(seedPath));
+        if (previousNextPolicy) {
+          assert.equal(core.fingerprintFileContent(lock), "sha256:d05f6aea1f05dd740374f82ef5e0445e1c39345f2f3aef56f1cae2254eddca29");
+          assert.equal(core.fingerprintFileContent(await readFile(join(linked, "pnpm-workspace.yaml"))), "sha256:9b0063929dc958e1c09a7679522563bba6a7906f446519a9e252320a37dd2bb9");
+          assert.equal(state.lastSuccessfulVerification.kind, "profile-transition");
+          assert.deepEqual(state.lastSuccessfulVerification.checks, core.appProfileTransitionPersistedVerificationChecks);
+          const persisted = await gitRepositorySnapshot(linked);
+          for (const command of ["infer", "doctor", "diff"]) {
+            const output = await executeBuilt([command, "--directory", linked]);
+            assert.equal(output.exitCode, 0, output.stderr);
+            const { ok, result } = JSON.parse(output.stdout);
+            assert.equal(ok, true, command);
+            if (command === "infer") {
+              assert.equal(result.state.kind, "valid");
+              assert.deepEqual(result.capabilities.filter(({ category }) => category === "confirmed").map(({ identifier }) => identifier).sort(),
+                state.installedCapabilities.map(({ identifier }) => identifier).sort());
+            } else if (command === "doctor") {
+              assert.deepEqual(result, { healthy: true, diagnostics: [] });
+            } else {
+              assert.equal(result.equal, true);
+            }
+            assert.deepEqual(await gitRepositorySnapshot(linked), persisted);
+          }
+        } else if (!archivedFixture) {
+          const expectedWorkspace = adding ? "sha256:e0628ec246a0f9d41508c48e2a2e8daccffb7ae486684b5a4fe77f2bfb2176fb"
+            : "sha256:d9b199d4e980e1ad150b90816d83d522b94262836ab7c90355497b99e882a233";
+          assert.equal(core.fingerprintFileContent(await readFile(join(linked, "pnpm-workspace.yaml"))), expectedWorkspace);
+          assert.equal(state.managedSurfaces.find(surface => surface.path === "pnpm-workspace.yaml").fingerprint, expectedWorkspace);
+        }
         await assertExactInstalledAgreement(linked);
       }, {
         archivedFixture,
         async preparePrimary(root) {
+          if (previousNextPolicy) {
+            const ancestor = "f12ced62894e1884ef78a0b2433a78db8ab5abd7";
+            const fixtureRoot = "fixtures/generated/site-0.13.0-next-16.5.2";
+            const listing = new TextDecoder().decode(await executeGit(repositoryRoot, ["ls-tree", "-r", "-z", ancestor, "--", fixtureRoot], true));
+            const records = listing.split("\0").filter(Boolean).map(entry => {
+              const [metadata, path] = entry.split("\t");
+              assert.match(metadata, /^100644 blob [a-f0-9]{40}$/u);
+              assert.ok(path.startsWith(fixtureRoot + "/"));
+              return path.slice(fixtureRoot.length + 1);
+            }).sort();
+            assert.equal(records.length, 99);
+            assert.deepEqual((await listTree(root)).filter(({ kind }) => kind === "file").map(({ path }) => path).sort(), records);
+            const inventory = [];
+            for (const path of records) {
+              const absolute = join(root, path);
+              const source = Buffer.from(await executeGit(repositoryRoot, ["show", `${ancestor}:${fixtureRoot}/${path}`], true));
+              const stats = await lstat(absolute);
+              assert.equal(stats.isFile() && (stats.mode & 0o111) === 0, true, path);
+              if (!(await readFile(absolute)).equals(source)) await writeFile(absolute, source);
+              assert.deepEqual(await readFile(absolute), source, path);
+              inventory.push({ path, fingerprint: core.fingerprintFileContent(source).slice("sha256:".length) });
+            }
+            assert.equal(core.fingerprintFileContent(Buffer.from(JSON.stringify(inventory))), "sha256:7948628ad4d9a3adffcf316edc4bd9352f31ffb2202b2a6ab265e4c5b91a4304");
+            for (const [path, fingerprint] of [
+              ["pnpm-workspace.yaml", "sha256:fcec036dc18f4434cbac3c67cab447c5ea77fbbd51abffe6f280436bb75b3cdd"],
+              ["pnpm-lock.yaml", "sha256:0e1dd754eedc8e8dc9a64bfbf706397e3d8192a6a648f1c071595d88b1f661f1"],
+              [".egeria/state.json", "sha256:152d92d948506207f41bd8f68c15e312376a4aae89efb54333ca95f9603cf7f6"],
+            ]) assert.equal(core.fingerprintFileContent(await readFile(join(root, path))), fingerprint, path);
+          }
           const path = join(root, manifestPath);
           const manifest = JSON.parse(await readFile(path, "utf8"));
           manifest.description = "Application-owned local lifecycle witness";
@@ -5935,7 +5999,7 @@ for (const cohort of lifecycleCohorts) for (const profile of ["portfolio", "site
         }
         const foundationLock = profile === "portfolio" ? cohort.portfolioFoundationLock : cohort.siteFoundationLock;
         assert.deepEqual(await readFile(join(linked, "pnpm-lock.yaml")), await readFile(resolve(
-          repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${foundationLock}/pnpm-lock.standards-0.3.0.yaml`,
+          repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${foundationLock}/pnpm-lock.standards-0.3.0-parse5-8.1.1-minimatch-11.0.10.yaml`,
         )));
         await commitAll(linked, `${operation} transactional email`);
         const diagnosis = await executeBuilt(["doctor", "--directory", linked]);

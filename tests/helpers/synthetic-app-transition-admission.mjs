@@ -17,7 +17,7 @@ const compiledPaths = [
   "packages/builder-core/dist/serialization/canonical-json.js",
 ];
 const lockPath = (key, file = "pnpm-lock.yaml") => `packages/builder-core/lockfiles/web-recipe-${key}/${file}`;
-const releasedLockPath = key => lockPath(`${key}-next-16.5.2`, "pnpm-lock.standards-0.3.0.yaml");
+const releasedLockPath = key => lockPath(`${key}-next-16.5.2`, "pnpm-lock.standards-0.3.0-parse5-8.1.1-minimatch-11.0.10.yaml");
 const currentLockPaths = new Map([
   "portfolio-0.12.0", "site-0.13.0", "app-0.3.0",
   "portfolio-0.11.7-foundation", "app-0.2.7", "app-0.2.7-persistence",

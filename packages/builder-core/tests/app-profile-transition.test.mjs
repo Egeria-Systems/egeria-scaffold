@@ -14,7 +14,7 @@ const currentTransitionContexts = {
 };
 const nextReleasedDependencies = {
   context: withCurrentDependencyPolicy(currentTransitionContexts.current),
-  lockfile: "pnpm-lock.standards-0.3.0.yaml",
+  lockfile: "pnpm-lock.standards-0.3.0-parse5-8.1.1-minimatch-11.0.10.yaml",
 };
 
 import { deflateSync } from "node:zlib";
@@ -22,7 +22,7 @@ import { parseDocument, stringify } from "yaml";
 import * as core from "../dist/index.js";
 import { consentComponentSpecification, readConsentView } from "./helpers/analytics-consent-view.mjs";
 import { createBuilderStateSurfaces } from "../dist/generation/builder-state-surfaces.js";
-import { currentNextDependencyPolicy } from "../dist/generation/recipe-lockfile-versions.js";
+import { currentNextDependencyPolicy, currentParse5DependencyPolicy } from "../dist/generation/recipe-lockfile-versions.js";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const bookingCalendly = { mode: "popup" };
@@ -37,10 +37,14 @@ async function fixture(profile, subset = 0, project = { projectName: "transition
   const request = {
     profile, ...project, ...(subset & 1 ? { bookingCalendly } : {}), ...(subset & 2 ? { multilingual: true } : {}), ...(subset & 4 ? { analytics } : {})
   };
-  const released = retainDependencyPolicy === currentNextDependencyPolicy ? nextReleasedDependencies : {
-    context: currentTransitionContexts[generation], lockfile: "pnpm-lock.standards-0.3.0.yaml",
-  };
-  const retainsLegacyDependencies = retainDependencyPolicy !== undefined && retainDependencyPolicy !== currentNextDependencyPolicy;
+  const usesCurrentNext = retainDependencyPolicy === currentNextDependencyPolicy || retainDependencyPolicy === currentParse5DependencyPolicy;
+  const released = retainDependencyPolicy === currentParse5DependencyPolicy ? nextReleasedDependencies
+    : retainDependencyPolicy === currentNextDependencyPolicy ? {
+      context: { ...nextReleasedDependencies.context, retainDependencyPolicy: currentNextDependencyPolicy }, lockfile: "pnpm-lock.standards-0.3.0.yaml",
+    } : {
+      context: currentTransitionContexts[generation], lockfile: "pnpm-lock.standards-0.3.0.yaml",
+    };
+  const retainsLegacyDependencies = retainDependencyPolicy !== undefined && !usesCurrentNext;
   const context = retainsLegacyDependencies ? {
     ...withStandardsView(released.context, "legacy"), retainDependencyPolicy,
   } : released.context;
@@ -55,7 +59,7 @@ async function fixture(profile, subset = 0, project = { projectName: "transition
     assert.match(decoder.decode(files.get("pnpm-workspace.yaml")), /"eslint@9\.39\.5>cross-spawn": "7\.1\.0"/u);
   }
   const recipe = currentTransitionCohorts.find(cohort => cohort.generation === generation)[profile];
-  files.set("pnpm-lock.yaml", new Uint8Array(await readFile(new URL(`../lockfiles/web-recipe-${profile}-${recipe}-next-${retainDependencyPolicy === currentNextDependencyPolicy ? "16.5.2" : "16.4.5"}/${lockfile}`, import.meta.url))));
+  files.set("pnpm-lock.yaml", new Uint8Array(await readFile(new URL(`../lockfiles/web-recipe-${profile}-${recipe}-next-${usesCurrentNext ? "16.5.2" : "16.4.5"}/${lockfile}`, import.meta.url))));
   files.set(".egeria/project.yaml", encoder.encode(core.serializeProjectYaml(rendered.value.project)));
   files.set(".egeria/migrations.jsonl", encoder.encode(""));
   const surfaces = core.materializeInstalledSurfaces({ files, surfaces: [...rendered.value.surfaces, ...createBuilderStateSurfaces()] });
@@ -753,7 +757,7 @@ test("the default planner reads only the current destinations of reviewed promot
   try { ({ planProfileTransition: planner } = await import(plannerUrl)); }
   finally { hooks.deregister(); }
 
-  const source = await fixture("portfolio", 0, policy.appTransitionVisualProject, "current", currentNextDependencyPolicy);
+  const source = await fixture("portfolio", 0, policy.appTransitionVisualProject, "current", currentParse5DependencyPolicy);
   const before = await plan(source, undefined, planner);
   assert.equal(before.issues?.[0]?.code, "PROFILE_TRANSITION_VISUAL_EVIDENCE_REQUIRED");
   const adapters = {
