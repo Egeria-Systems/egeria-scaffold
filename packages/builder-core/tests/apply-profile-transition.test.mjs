@@ -19,7 +19,7 @@ import { promisify } from "node:util";
 import test from "node:test";
 import { assertInstalledConsent, consentWitnesses, readConsentView, withRetainedConsentView } from "./helpers/analytics-consent-view.mjs";
 import { createGenerationRenderingContext, packageVersionsFor, withCurrentDependencyPolicy } from "../dist/catalog/verified-package-versions.js";
-import { currentLegacyDependencyPolicy, currentNextDependencyPolicy, retainedReleasedDependencyPolicy } from "../dist/generation/recipe-lockfile-versions.js";
+import { currentLegacyDependencyPolicy, currentNextDependencyPolicy, currentParse5DependencyPolicy, retainedReleasedDependencyPolicy } from "../dist/generation/recipe-lockfile-versions.js";
 import { createRecipeLockfileUrl, resolveRenderedRecipeLockfileVersion } from "../dist/generation/recipe-lockfiles.js";
 const currentTransitionCohorts = [
   { label: "Current", generation: "current", portfolio: "0.12.0", site: "0.13.0", app: "0.3.0" },
@@ -673,10 +673,10 @@ test("archived site approval refuses changed state bytes and a fresh dependency 
     assert.deepEqual(repository.writes, []);
     assertUnchanged(repository, snapshotFiles(source));
     if (source === fresh) {
-      assert.equal(core.fingerprintFileContent(source.get("pnpm-lock.yaml")), "sha256:0e1dd754eedc8e8dc9a64bfbf706397e3d8192a6a648f1c071595d88b1f661f1");
+      assert.equal(core.fingerprintFileContent(source.get("pnpm-lock.yaml")), "sha256:587695087c76888c8a7f8b0ab37acae54cc2672035cb293305301c580f591885");
       const applied = await invokeApply(repository, { toProfile: "app", approvedPlanFingerprint: replanned.planFingerprint });
       assert.equal(applied.result.ok, true, JSON.stringify(applied.result));
-      assert.equal(core.fingerprintFileContent(repository.files.get("pnpm-lock.yaml")), "sha256:d05f6aea1f05dd740374f82ef5e0445e1c39345f2f3aef56f1cae2254eddca29");
+      assert.equal(core.fingerprintFileContent(repository.files.get("pnpm-lock.yaml")), "sha256:3874d51be12fe452b7ca88a82f65735f030855a36288949eafcf698d18d93d4d");
     }
   }
 });
@@ -951,7 +951,7 @@ for (const profile of ["portfolio", "site"]) {
       assert.equal(manifest.dependencies.next, "16.5.2");
       assert.equal(manifest.devDependencies.vitest, "5.0.3");
       assert.equal(manifest.scripts["test:integration:cloudflare"], "vitest run --config vitest.cloudflare.config.ts");
-      assert.deepEqual(repository.files.get("pnpm-lock.yaml"), bytes(await readFile(resolve(packageRoot, "lockfiles/web-recipe-app-0.3.0-next-16.5.2/pnpm-lock.standards-0.3.0.yaml"))));
+      assert.deepEqual(repository.files.get("pnpm-lock.yaml"), bytes(await readFile(resolve(packageRoot, "lockfiles/web-recipe-app-0.3.0-next-16.5.2/pnpm-lock.standards-0.3.0-parse5-8.1.1-minimatch-11.0.10.yaml"))));
       const state = core.parseStateJson(decode(repository.files.get(".egeria/state.json")));
       const migrations = core.parseMigrationLog(decode(repository.files.get(".egeria/migrations.jsonl")));
       assert.equal(state.ok, true, JSON.stringify(state));
@@ -975,6 +975,8 @@ const consentRuntimePath = "apps/web/src/integrations/analytics/analytics-runtim
 
 test("site-to-app preserves its installed deployment, consent bytes and Next graph", async () => {
   for (const [retainDeployment, dependencyPolicy, expectedLockfile, expectedSourceWorkspace, expectedWorkspace] of [
+    [false, currentParse5DependencyPolicy, "pnpm-lock.standards-0.3.0-parse5-8.1.1-minimatch-11.0.10.yaml", "sha256:3fd482858ee28ca1565b827e2a4d1af14dfb29d15e2fd983829685fa9088d99c", "sha256:d9b199d4e980e1ad150b90816d83d522b94262836ab7c90355497b99e882a233"],
+    [true, currentParse5DependencyPolicy, "pnpm-lock.standards-0.1.0-parse5-8.1.1-minimatch-11.0.10.yaml", "sha256:3fd482858ee28ca1565b827e2a4d1af14dfb29d15e2fd983829685fa9088d99c", "sha256:d9b199d4e980e1ad150b90816d83d522b94262836ab7c90355497b99e882a233"],
     [false, currentNextDependencyPolicy, "pnpm-lock.standards-0.3.0.yaml", "sha256:fcec036dc18f4434cbac3c67cab447c5ea77fbbd51abffe6f280436bb75b3cdd", "sha256:9b0063929dc958e1c09a7679522563bba6a7906f446519a9e252320a37dd2bb9"],
     [true, currentNextDependencyPolicy, "pnpm-lock.standards-0.1.0.yaml", "sha256:fcec036dc18f4434cbac3c67cab447c5ea77fbbd51abffe6f280436bb75b3cdd", "sha256:9b0063929dc958e1c09a7679522563bba6a7906f446519a9e252320a37dd2bb9"],
     [false, "vite-8.2.6", "pnpm-lock.standards-0.3.0-vite-8.2.6.yaml", "sha256:8c62153f4d7430007c41edfbc44ec62ea4a956005ab7998b89a88cd4d073e5ba", "sha256:3fd3d609479e563c2d4c89d8d68116fdf26ceea513aa6668b94e227e2f54d5db"],
@@ -984,10 +986,11 @@ test("site-to-app preserves its installed deployment, consent bytes and Next gra
     [true, currentLegacyDependencyPolicy, "pnpm-lock.standards-0.1.0-semver-6.3.2-7.8.6.yaml", "sha256:d097d110b44bec686458044948803c214fe2e93bdd8d07d0f31e655037bf50a8", "sha256:16499b0f4ab01c9a51a3a6fd36fae1aa49af25039a0cda1350a17ce959a2bedf"],
   ]) {
     const retainedContext = createGenerationRenderingContext(false, false, false, undefined, retainDeployment);
-    const context = dependencyPolicy === currentNextDependencyPolicy ? withCurrentDependencyPolicy(retainedContext)
+    const usesCurrentNext = dependencyPolicy === currentNextDependencyPolicy || dependencyPolicy === currentParse5DependencyPolicy;
+    const context = usesCurrentNext ? { ...withCurrentDependencyPolicy(retainedContext), retainDependencyPolicy: dependencyPolicy }
       : { ...retainedContext, ...(dependencyPolicy === undefined ? {} : { retainDependencyPolicy: dependencyPolicy }) };
     const generated = await appTransitionSource("site", 6, "current", context);
-    const expectedNext = dependencyPolicy === currentNextDependencyPolicy ? "16.5.2" : "16.4.5";
+    const expectedNext = usesCurrentNext ? "16.5.2" : "16.4.5";
     const sourceLock = bytes(await readFile(resolve(packageRoot, "lockfiles/web-recipe-site-0.13.0-next-" + expectedNext + "/" + expectedLockfile)));
     assert.deepEqual(generated.get("pnpm-lock.yaml"), sourceLock);
     assert.equal(core.fingerprintFileContent(generated.get("pnpm-workspace.yaml")), expectedSourceWorkspace);
@@ -1016,9 +1019,8 @@ test("site-to-app preserves its installed deployment, consent bytes and Next gra
       assert.deepEqual(repository.files.get(uiPath), source.get(uiPath));
       const dependencies = JSON.parse(decode(repository.files.get("apps/web/package.json"))).dependencies;
       const next = dependencies.next;
-      const fresh = dependencyPolicy === currentNextDependencyPolicy;
-      assert.equal(next, fresh ? "16.5.2" : "16.4.5");
-      assert.equal(dependencies["@opennextjs/cloudflare"], fresh ? "1.20.20" : "1.20.12");
+      assert.equal(next, expectedNext);
+      assert.equal(dependencies["@opennextjs/cloudflare"], usesCurrentNext ? "1.20.20" : "1.20.12");
       assert.deepEqual(repository.files.get("pnpm-lock.yaml"), bytes(await readFile(resolve(packageRoot,
         `lockfiles/web-recipe-app-0.3.0-next-${next}/${expectedLockfile}`))));
       assert.equal(core.fingerprintFileContent(repository.files.get("pnpm-workspace.yaml")), expectedWorkspace);
@@ -1027,7 +1029,7 @@ test("site-to-app preserves its installed deployment, consent bytes and Next gra
         assert.deepEqual(repository.files.get(surfacePath), source.get(surfacePath), surfacePath);
       }
       assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version,
-        retainDeployment ? (fresh ? "0.9.1" : "0.9.0") : (fresh ? "0.13.1" : "0.13.0"));
+        retainDeployment ? (usesCurrentNext ? "0.9.1" : "0.9.0") : (usesCurrentNext ? "0.13.1" : "0.13.0"));
       assert.deepEqual(state.managedSurfaces.find(({ path }) => path === consentRuntimePath),
         oldState.managedSurfaces.find(({ path }) => path === consentRuntimePath));
       for (const identifier of ["builder-web-package-next", "deployment-cloudflare-package"]) {

@@ -3,7 +3,7 @@ import { backgroundJobFiles } from "../catalog/capability-catalog.js";
 import type { ContractIssue, ValidationResult } from "../contracts/result.js";
 import type { ProfileIdentifier } from "../contracts/profile.js";
 import { globModuleEntriesPatch } from "./recipe-lockfiles.js";
-import { currentLegacyDependencyPolicy, currentNextDependencyPolicy, currentViteDependencyPolicy, previousDependencyPolicy, retainedReleasedDependencyPolicy, type RetainedDependencyPolicy } from "./recipe-lockfile-versions.js";
+import { currentLegacyDependencyPolicy, currentNextVersion, currentViteDependencyPolicy, nextVersionForDependencyPolicy, previousDependencyPolicy, retainedReleasedDependencyPolicy, type RetainedDependencyPolicy } from "./recipe-lockfile-versions.js";
 import { deriveTemplateDestination } from "./render-template.js";
 
 export type TemplateCatalogEntry = Readonly<{
@@ -553,7 +553,7 @@ export function createTemplateCatalog(
   const productionSite = app || profile === "site";
   const releasedStandardsSource = "common/application-environments/released-standards/";
   const usesCurrentWorkspace = retainDependencyPolicy === currentLegacyDependencyPolicy ||
-    retainDependencyPolicy === currentViteDependencyPolicy || retainDependencyPolicy === currentNextDependencyPolicy ||
+    retainDependencyPolicy === currentViteDependencyPolicy || nextVersionForDependencyPolicy(retainDependencyPolicy) === currentNextVersion ||
     (releasedStandards && retainDependencyPolicy === undefined);
   const workspaceDirectory = retainDependencyPolicy === true
     ? "retained-transitives/"

@@ -1099,7 +1099,7 @@ test("filesystem addition writer preserves live files across commit races and st
 for (const [standards, deployment, packageVersion, lockfile, entries] of [
   ["0.10.0", "0.10.0", "0.1.0", "pnpm-lock.glob-14.0.3-cross-spawn-7.0.6.yaml", async () =>
     new Map([...await readArchivedGeneratedFixture("app")].map(([path, data]) => [path, Buffer.from(data).toString("utf8")]))],
-  ["0.12.0", "0.14.1", "0.3.0", "pnpm-lock.standards-0.3.0.yaml", () => fixtureEntries("app")],
+  ["0.12.0", "0.14.1", "0.3.0", "pnpm-lock.standards-0.3.0-parse5-8.1.1-minimatch-11.0.10.yaml", () => fixtureEntries("app")],
 ]) test(`application persistence addition preserves the installed Standards family at ${packageVersion}`, async () => {
   const repository = createRepository(await entries());
   const manifest = JSON.parse(repository.files.get("apps/web/package.json"));
@@ -1277,7 +1277,7 @@ async function environmentContactEntries(profile = "portfolio", options = {}) {
       verifier: {
         async prepareLockfile(root) {
           const version = profile === "portfolio" ? "portfolio-0.12.0" : profile === "site" ? "site-0.13.0" : "app-0.3.0";
-          await writeFile(join(root, "pnpm-lock.yaml"), await readFile(resolve(packageRoot, `lockfiles/web-recipe-${version}-next-16.5.2/${options.retainDeployment ? "pnpm-lock.standards-0.1.0.yaml" : "pnpm-lock.standards-0.3.0.yaml"}`)));
+          await writeFile(join(root, "pnpm-lock.yaml"), await readFile(resolve(packageRoot, `lockfiles/web-recipe-${version}-next-16.5.2/${options.retainDeployment ? "pnpm-lock.standards-0.1.0-parse5-8.1.1-minimatch-11.0.10.yaml" : "pnpm-lock.standards-0.3.0-parse5-8.1.1-minimatch-11.0.10.yaml"}`)));
           return { ok: true, value: undefined };
         },
         async verifyInIsolatedCopy() { return { ok: true, value: { checks } }; },

@@ -13,7 +13,7 @@ import {
 } from "../catalog/capability-catalog.js";
 import { createGenerationRenderingContext, isApplicationEnvironmentRenderingContext, withCurrentDependencyPolicy, withStandardsView } from "../catalog/verified-package-versions.js";
 import { globModuleEntriesPatch } from "./recipe-lockfiles.js";
-import { currentNextDependencyPolicy, currentViteDependencyPolicy, nextVersionForDependencyPolicy, openNextVersionForDependencyPolicy, type RetainedDependencyPolicy } from "./recipe-lockfile-versions.js";
+import { currentNextVersion, currentParse5DependencyPolicy, currentViteDependencyPolicy, nextVersionForDependencyPolicy, openNextVersionForDependencyPolicy, type RetainedDependencyPolicy } from "./recipe-lockfile-versions.js";
 import { applicationBoundaryLauncher, backgroundJobDeliveryVersions, standardsTypecheck, standardsVersions, standardsViewForVersion, type ManagedSurfaceDescriptor, type StandardsView } from "../contracts/capability.js";
 import {
   type ProjectConfiguration,
@@ -332,7 +332,8 @@ function enrichApplicationManifest(
         workspaceSource += `\npatchedDependencies:\n  "${plugin}": "patches/next-eslint-plugin-next.patch"\n`;
         if (includeGlobPatch) workspaceSource += `  "glob@14.0.6": "${globModuleEntriesPatch.path}"\n`;
       }
-      const patchedVite = dependencyPolicy === currentViteDependencyPolicy || dependencyPolicy === currentNextDependencyPolicy;
+      const currentNext = nextVersionForDependencyPolicy(dependencyPolicy) === currentNextVersion;
+      const patchedVite = dependencyPolicy === currentViteDependencyPolicy || currentNext;
       const viteVersion = patchedVite ? "8.2.6" : "8.2.4";
       const rolldownVersion = patchedVite ? "1.2.19" : "1.2.5";
       if (!patchedVite) {
@@ -340,7 +341,7 @@ function enrichApplicationManifest(
       }
       workspaceSource = workspaceSource.replace("overrides:\n",
         `overrides:\n  "vite@>=8.2.0 <${viteVersion}": "${viteVersion}"\n  "vite@${viteVersion}>rolldown": "${rolldownVersion}"\n  "vite@${viteVersion}>postcss": "8.5.26"\n`);
-      if (dependencyPolicy === currentNextDependencyPolicy) {
+      if (currentNext) {
         workspaceSource = workspaceSource
           .replace('"next@>=16.2.0 <16.4.5": 16.4.5', '"next@>=16.2.0 <16.5.2": 16.5.2')
           .replace('"undici@": 6.29.1', '"undici@": 6.29.2')
@@ -348,6 +349,12 @@ function enrichApplicationManifest(
           .replace('"jsdom>undici": 8.12.2', '"jsdom>undici": 8.14.1')
           .replace('  "@node-minify/core@9.0.2>glob": "14.0.6"\n', "")
           .replace('"@opennextjs/cloudflare@1.20.12>glob"', '"@opennextjs/cloudflare@1.20.20>glob"');
+      }
+      if (dependencyPolicy === currentParse5DependencyPolicy) {
+        workspaceSource = workspaceSource.replace(
+          '"minimatch@>=7.0.0 <11.0.8": "11.0.8"',
+          '"minimatch@>=7.0.0 <11.0.10": "11.0.10"\n  "parse5@>=8.0.0 <8.1.1": "8.1.1"',
+        );
       }
       return { path: file.path, content: encoder.encode(workspaceSource) };
     }

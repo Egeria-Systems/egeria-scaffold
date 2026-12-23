@@ -132,10 +132,6 @@ function assertDependencyChanges(pristine, installed, builder, archiveSnapshot, 
         const generatedPlugin = before.snapshots[`typescript-eslint@${generatedVersion}`].dependencies["@typescript-eslint/eslint-plugin"];
         expected.ignore = before.snapshots[`@typescript-eslint/eslint-plugin@${generatedPlugin}`].dependencies.ignore;
       }
-      // The generated lock already applies the explicit matcher override to ESTree.
-      if (packageKey.startsWith("@typescript-eslint/typescript-estree@") && expected.minimatch === "11.0.4") {
-        expected.minimatch = pristine.overrides["minimatch@>=7.0.0 <11.0.8"];
-      }
       return isDeepStrictEqual(versions, expected) &&
         isDeepStrictEqual(optional, dependencyVersions(source.optionalDependencies));
     }), `unapproved packed dependency edges: ${key}: ${JSON.stringify({ versions, optional })}`);
