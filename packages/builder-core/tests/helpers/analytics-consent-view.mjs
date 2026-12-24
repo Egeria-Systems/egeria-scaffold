@@ -8,7 +8,7 @@ import * as core from "../../dist/index.js";
 import { createFileSystemCapabilityAdditionWriter } from "../../dist/lifecycle/capability-addition-writer.js";
 import { createFileSystemCapabilityRemovalWriter } from "../../dist/lifecycle/capability-removal-writer.js";
 import { generatedFixtureContracts } from "../../../../scripts/verify-generated-skeletons.mjs";
-import { localizedNavigationPaths, observabilityTransportPaths, readArchivedGeneratedFixture, routingSpecificationPath, withPriorLocalizedNavigation, withPriorObservabilityTransport, withPriorRoutingSpecification } from "../../../../tests/helpers/installed-fixture-ancestor.mjs";
+import { bookingBrowserSpecificationPath, localizedNavigationPaths, observabilityTransportPaths, readArchivedGeneratedFixture, routingSpecificationPath, withPriorBookingBrowserSpecification, withPriorLocalizedNavigation, withPriorObservabilityTransport, withPriorRoutingSpecification } from "../../../../tests/helpers/installed-fixture-ancestor.mjs";
 
 const repository = new URL("../../../../", import.meta.url);
 const templates = new URL("../../templates/analytics/application-environments/", import.meta.url);
@@ -113,9 +113,13 @@ async function priorConsentFixture(testContext, identifier) {
   const priorNavigation = await withPriorLocalizedNavigation(priorConsent);
   const priorTransport = await withPriorObservabilityTransport(priorNavigation);
   const archived = await readArchivedGeneratedFixture(identifier);
-  const restored = withPriorRoutingSpecification(priorTransport, archived);
+  const priorRouting = withPriorRoutingSpecification(priorTransport, archived);
+  const restored = await withPriorBookingBrowserSpecification(priorRouting);
   const state = JSON.parse(Buffer.from(restored.get(statePath)).toString());
   const archivedState = JSON.parse(Buffer.from(archived.get(statePath)).toString());
+  assert.deepEqual(Buffer.from(restored.get(bookingBrowserSpecificationPath)), Buffer.from(archived.get(bookingBrowserSpecificationPath)));
+  assert.deepEqual(state.managedSurfaces.find(surface => surface.path === bookingBrowserSpecificationPath),
+    archivedState.managedSurfaces.find(surface => surface.path === bookingBrowserSpecificationPath));
   const standards = state.installedCapabilities.find(({ identifier }) => identifier === "standards");
   standards.version = archivedState.installedCapabilities.find(({ identifier }) => identifier === "standards").version;
   // These historical approvals retained the public-build deployment descriptor.
@@ -164,7 +168,7 @@ async function priorConsentFixture(testContext, identifier) {
   };
   assert.equal(digest(JSON.stringify(inventory)), fixtureDigests[identifier]);
   for (const path of [statePath, routingSpecificationPath, ...dependencyPaths, ...standardsPaths, ...healthPaths, ...localizedNavigationPaths,
-    ...observabilityTransportPaths, ...consentWitnesses.map(w => w.path)]) {
+    ...observabilityTransportPaths, bookingBrowserSpecificationPath, ...consentWitnesses.map(w => w.path)]) {
     await writeFile(join(root, path), restored.get(path));
   }
   return { root, paths };

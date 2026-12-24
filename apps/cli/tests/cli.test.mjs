@@ -18,7 +18,7 @@ import { delimiter, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import nodeTest from "node:test";
 import { generatedFixtureContracts } from "../../../scripts/verify-generated-skeletons.mjs";
-import { readArchivedGeneratedFixture } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
+import { bookingBrowserSpecificationPath, readArchivedGeneratedFixture } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
 import { createGenerationRenderingContext, withCurrentDependencyPolicy } from "../../../packages/builder-core/dist/catalog/verified-package-versions.js";
 import { fingerprintJsonValue } from "../../../packages/builder-core/dist/ownership/fingerprint.js";
 import { createRecipeLockfileUrl, resolveRecipeLockfileVersion } from "../../../packages/builder-core/dist/generation/recipe-lockfiles.js";
@@ -109,6 +109,9 @@ test("CLI test scopes partition the original certification test names", async ()
     "the compiled CLI preserves multilingual through both capability install orders and re-addition",
   ));
   assert.ok(scopeNames.every((names) => names.length > 0));
+  assert.ok(scopeNames[scopes.indexOf("booking-and-multilingual")].includes(
+    "compiled booking lifecycle preserves prior specifications through removal and neighboring changes",
+  ));
   assert.deepEqual(scopeNames.flat().toSorted(), allNames.toSorted());
   assert.equal(new Set(allNames).size, allNames.length);
   const [publicAnalytics, appAnalytics] = await Promise.all([
@@ -5170,6 +5173,25 @@ test("the compiled CLI reports path-only Calendly removal reference conflicts", 
       branch: "calendly-reference-conflict-test",
     },
   );
+  await withGitFixture("portfolio", async ({ linked, primary }) => {
+    const path = bookingBrowserSpecificationPath;
+    const source = await readFile(join(linked, path), "utf8");
+    assert.match(source, /content\/en-CA\/booking-calendly\.yaml/u);
+    await writeFile(join(linked, path), source + "\n// Local booking coverage.\n");
+    await commitAll(linked, "edit the application-owned booking specification");
+    const linkedBefore = await gitRepositorySnapshot(linked);
+    const primaryBefore = await gitRepositorySnapshot(primary);
+
+    const execution = await executeBuilt(planRemoveArguments(linked));
+    assert.equal(execution.exitCode, 1);
+    assert.equal(execution.stdout, "");
+    assert.deepEqual(JSON.parse(execution.stderr), {
+      ok: false, command: "plan-remove", code: "CAPABILITY_REMOVAL_REFERENCE_CONFLICT", conflicts: [path],
+    });
+    assert.doesNotMatch(execution.stderr, /Local booking coverage|booking-calendly\.yaml|refs\/heads|\.git\/worktrees/u);
+    assert.deepEqual(await gitRepositorySnapshot(linked), linkedBefore);
+    assert.deepEqual(await gitRepositorySnapshot(primary), primaryBefore);
+  }, { bookingCalendly: planSettings, branch: "booking-specification-reference-conflict-test" });
 });
 
 test("the compiled CLI reports path-only multilingual and analytics removal reference conflicts", async () => {
@@ -5344,8 +5366,7 @@ testForScope("booking-and-multilingual", "the compiled CLI reports Calendly refe
       assert.deepEqual(
         await listCalendlyReferencePaths(linked),
         [
-          ...removalPlan.actions.map(({ path }) => path)
-            .filter((path) => path !== "apps/web/tests/e2e/calendly-booking.spec.ts"),
+          ...removalPlan.actions.map(({ path }) => path),
           ".egeria/migrations.jsonl",
           ".egeria/state.json",
           "README.md",
@@ -5561,6 +5582,140 @@ testForScope("booking-and-multilingual", "the compiled CLI reports Calendly refe
         },
       );
     }, { archivedFixture: true });
+  }
+});
+
+testForScope("booking-and-multilingual", "compiled booking lifecycle preserves prior specifications through removal and neighboring changes", { timeout: 3_600_000 }, async () => {
+  const path = bookingBrowserSpecificationPath;
+  const statePath = ".egeria/state.json";
+  const fresh = await readFile(resolve(repositoryRoot,
+    "packages/builder-core/templates/booking-calendly/application-environments/authored-fallback", path));
+  for (const identifier of ["portfolio-calendly", "site-public-integrations"]) {
+    const site = identifier === "site-public-integrations";
+    const archive = await readArchivedGeneratedFixture(identifier);
+    const priorBytes = Buffer.from(archive.get(path));
+    const priorDeclaration = JSON.parse(Buffer.from(archive.get(statePath)).toString("utf8"))
+      .managedSurfaces.find(surface => surface.path === path);
+    assert.ok(priorDeclaration);
+    assert.equal(priorDeclaration.fingerprint, core.fingerprintFileContent(priorBytes));
+    assert.notDeepEqual(priorBytes, fresh);
+    let currentPolicyStateSource;
+    const fixtureOptions = site ? {
+      async preparePrimary(directory) {
+        const state = assertSuccess(core.parseStateJson(await readFile(join(directory, statePath), "utf8")));
+        const current = state.managedSurfaces.find(surface => surface.path === path);
+        assert.ok(current);
+        assert.deepEqual({ ...current, fingerprint: priorDeclaration.fingerprint }, priorDeclaration);
+        await writeFile(join(directory, path), priorBytes);
+        currentPolicyStateSource = core.serializeStateJson({
+          ...state, managedSurfaces: state.managedSurfaces.map(surface => surface.path === path ? priorDeclaration : surface),
+        });
+        await writeFile(join(directory, statePath), currentPolicyStateSource);
+      },
+    } : { archivedFixture: true };
+    await withGitFixture(identifier, async ({ linked, primary }) => {
+      const primaryBefore = withoutSharedRefs(await gitRepositorySnapshot(primary));
+      const initialState = assertSuccess(core.parseStateJson(await readFile(join(linked, statePath), "utf8")));
+      assert.deepEqual(initialState.managedSurfaces.find(surface => surface.path === path), priorDeclaration);
+      assert.deepEqual(await readFile(join(linked, path)), priorBytes);
+      const priorFiles = new Map([...archive].map(([name, content]) => [name, Buffer.from(content)]));
+      if (site) {
+        const contract = generatedFixtureContracts.find(value => value.identifier === identifier);
+        assert.ok(contract);
+        assert.equal(typeof currentPolicyStateSource, "string");
+        priorFiles.clear();
+        for (const entry of await listTree(resolve(repositoryRoot, contract.relativeRoot))) {
+          if (entry.kind === "file") priorFiles.set(entry.path, Buffer.from(entry.content, "base64"));
+        }
+        priorFiles.set(path, priorBytes);
+        priorFiles.set(statePath, Buffer.from(currentPolicyStateSource));
+      }
+      const actualFiles = (await listTree(linked, { omitGitMetadata: true })).filter(entry => entry.kind === "file");
+      assert.deepEqual(actualFiles.map(entry => entry.path).sort(), [...priorFiles.keys()].sort());
+      for (const entry of actualFiles) {
+        assert.deepEqual(Buffer.from(entry.content, "base64"), priorFiles.get(entry.path), entry.path);
+        assert.equal((await lstat(join(linked, entry.path))).mode & 0o111, 0, entry.path);
+      }
+      await assertExactInstalledAgreement(linked);
+      const lock = await readFile(join(linked, "pnpm-lock.yaml"));
+      const workspace = await readFile(join(linked, "pnpm-workspace.yaml"));
+      const localePath = "apps/web/content/fr-CA/localized-content.yaml";
+      let authoredLocale;
+      if (site) {
+        const original = await readFile(join(linked, localePath), "utf8");
+        authoredLocale = original.replace("description: Un site Web public de plusieurs pages.", "description: Le site public de notre atelier.");
+        assert.notEqual(authoredLocale, original);
+        await writeFile(join(linked, localePath), authoredLocale);
+        await commitAll(linked, "retain an authored localized page description");
+      }
+      const operations = [
+        ...(site ? [{ capability: "analytics", operation: "remove", plan: planAnalyticsRemoveArguments, apply: applyAnalyticsRemoveArguments }] : []),
+        { capability: "booking-calendly", operation: "remove", plan: planRemoveArguments, apply: applyRemoveArguments },
+        { capability: "booking-calendly", operation: "add", plan: planAddArguments, apply: applyAddArguments },
+      ];
+      const migrations = [...initialState.appliedMigrations];
+      for (const { capability, operation, plan: planArguments, apply: applyArguments } of operations) {
+        const before = await gitRepositorySnapshot(linked);
+        const planning = await executeBuilt(planArguments(linked));
+        assert.equal(planning.exitCode, 0, planning.stderr);
+        assert.equal(planning.stderr, "");
+        assert.deepEqual(await gitRepositorySnapshot(linked), before);
+        const envelope = JSON.parse(planning.stdout);
+        const plan = operation === "add" ? envelope.result : envelope.plan;
+        assert.deepEqual(plan.capability, { identifier: capability, version: "0.2.0" });
+        assert.match(plan.planFingerprint, /^sha256:[a-f0-9]{64}$/u);
+        if (capability === "analytics") assert.ok(plan.actions.every(action => action.path !== path));
+        if (capability === "booking-calendly" && operation === "remove") {
+          assert.equal(plan.actions.find(action => action.path === path)?.kind, "delete-file");
+        }
+        const execution = await executeBuilt(applyArguments(linked, plan.planFingerprint));
+        assert.equal(execution.exitCode, 0, execution.stderr);
+        assert.equal(execution.stderr, "");
+        const result = JSON.parse(execution.stdout).result;
+        assert.equal(result.status, "verified-final-diff-approval-required");
+        assert.equal(result.baseRevision, Buffer.from(before.head).toString("utf8").trim());
+        assert.deepEqual(result.capability, plan.capability);
+        assert.equal(result.migration, `${operation}-${capability}-0-2-0`);
+        assert.deepEqual(result.changedPaths, [
+          ...plan.actions.flatMap(action => action.kind === "preserve-file-and-eject" ? [] : [action.path]),
+          ".egeria/migrations.jsonl", ".egeria/state.json",
+        ].sort());
+        if (operation === "remove") assert.deepEqual(result.preservedPaths, []);
+        assert.deepEqual(result.verificationChecks, operation === "add"
+          ? core.capabilityAdditionVerificationChecks : core.capabilityRemovalVerificationChecks);
+        migrations.push(result.migration);
+        const state = assertSuccess(core.parseStateJson(await readFile(join(linked, statePath), "utf8")));
+        const declaration = state.managedSurfaces.find(surface => surface.path === path);
+        const installed = assertSuccess(await core.readVerifiedProjectSnapshot(core.createFileSystemRepositoryReader(linked)));
+        if (capability === "analytics") {
+          assert.deepEqual(await readFile(join(linked, path)), priorBytes);
+          assert.deepEqual(declaration, priorDeclaration);
+          assert.equal(installed.renderingContext.retainBookingBrowserSpecification, true);
+        } else if (operation === "remove") {
+          await assert.rejects(lstat(join(linked, path)), { code: "ENOENT" });
+          assert.equal(declaration, undefined);
+          assert.equal(Object.hasOwn(installed.renderingContext, "retainBookingBrowserSpecification"), false);
+        } else {
+          assert.deepEqual(await readFile(join(linked, path)), fresh);
+          assert.deepEqual(declaration, { ...priorDeclaration, fingerprint: core.fingerprintFileContent(fresh) });
+          assert.equal(Object.hasOwn(installed.renderingContext, "retainBookingBrowserSpecification"), false);
+        }
+        const booking = capability === "analytics" || operation === "add";
+        const project = assertSuccess(core.parseProjectYaml(await readFile(join(linked, ".egeria/project.yaml"), "utf8")));
+        assert.deepEqual(project.capabilitySettings["booking-calendly"], booking ? planSettings : undefined);
+        await assertCapabilityLifecycleState(linked, migrations, [
+          ...(booking ? ["booking-calendly"] : []), ...(site ? ["multilingual"] : []),
+        ]);
+        assert.deepEqual(await readFile(join(linked, "pnpm-lock.yaml")), lock);
+        assert.deepEqual(await readFile(join(linked, "pnpm-workspace.yaml")), workspace);
+        if (site) {
+          assert.equal(await readFile(join(linked, localePath), "utf8"), authoredLocale);
+          assert.ok(state.installedCapabilities.some(value => value.identifier === "contact-form-web3forms"));
+        }
+        await commitAll(linked, `${operation} ${capability} from retained booking source`);
+      }
+      assert.deepEqual(withoutSharedRefs(await gitRepositorySnapshot(primary)), primaryBefore);
+    }, { ...fixtureOptions, branch: `prior-booking-${identifier}` });
   }
 });
 
