@@ -1591,17 +1591,17 @@ function contractForIdentifier(identifier) {
 const currentFixtureDigests = Object.freeze({
   "portfolio": "c0ce00a141a30e9faaca2e520a916ad247760b4abba43deedd2e77e236d0dcf8",
   "portfolio-calendly": "12a26c2d20975be2f4909edc367eaeccdb7c2deabaef3049c89f3800849d53d9",
-  "site": "cad5919a9f1be5ff23ab4091d76d69c5d465c59f6c1434ee38d22685f866d08b",
-  "site-multilingual": "5c69cee97af4038dfee4fbec5910dfb84cff22497251f5962f0f6f2b93d1cdc7",
-  "site-public-integrations": "20597ca45eef8f796d4cd4e7ae9549335be1b46fa141d8d4a0160d1c8bf04703",
-  "app": "a0c7a71efe4fcd3d8d18e3bfa91d935edb15a0f3bbea428b5bd3cf48a866e4d1",
-  "app-all-optional-integrations": "5cbff8cac5ef46600dbf8cc1a3aa84d9132a0749180951f4dedc6bea383aa124",
-  "app-persistence": "4f03ce831d3c9858e8931a48a6258f1de75b1982b451495aa78679a415070716",
+  "site": "f199710b4b245c81e47648251e9c6a97289061e4c0cf87ec941bb9fd9e305902",
+  "site-multilingual": "b741f208b61efa59904c451ba5160efb391429b515c1b632c1f81bd2cdfe722b",
+  "site-public-integrations": "516e413c4802809c8d316597f6d3ba9a80d84f40340a3d2e15eda1c4b3fbfb32",
+  "app": "952b98af5c65a4effabeacd6cc408afb32c8cc6a45a9272ee6840231a9bbb17b",
+  "app-all-optional-integrations": "b6327e60ddbfcdca4e9bbfcc10fdecac71043f2092bb96965a5dcd0c3fdb3da0",
+  "app-persistence": "68d97fa7344d36468bfe0909857a02ad4f31fa8cb6e265c6cc05e38028dac473",
   "portfolio-email": "bd5a8c04bfa14778aa01308ba736c4bdc55021d70b0e6e5ed538bc225af70ddb",
-  "app-persistence-email": "acc149051295e5e7672b0ea19292acd9a01b258271002707b66390cd17085de8",
-  "site-contact-form": "7dbe7ad628ab9e2b74743ccd77136b18c894bab7616a6504e4f6764cd3fa1df4",
-  "app-jobs": "857ebf8a7ceb4c69665ac8397d6c6a7f1dd0490762ad8b1cd3d16d410976187c",
-  "app-persistence-jobs-email": "2e8b8c2bbc6f109942983b011c42a1eca3df4f42a135a2a0e1aa7689dd72d77a",
+  "app-persistence-email": "6204d00836603114f4f69200f44401fdc962b9ec8fe09e5e4621ef2a749f30b6",
+  "site-contact-form": "2534d250b0c64b4272d6821dca72acbfc382e36ae83c47526c676ccba3b500f3",
+  "app-jobs": "b36e943f489fba031d749509d6942c79b62fb37b07f5e7348e568d9a07ab9f67",
+  "app-persistence-jobs-email": "8a283211e1f3c530410930bd8428674510e36cb86d4e50e086b8e8ab6d2ba1b2",
 });
 
 function providerBoundaryProjectContract(identifier) {

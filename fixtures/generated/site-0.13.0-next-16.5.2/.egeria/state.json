@@ -1280,7 +1280,7 @@
       "path": "apps/web/app/about/page.tsx"
     },
     {
-      "fingerprint": "sha256:275f3d28e42c68cced566f791ca5ce274a0b41b047059599f5d31444b6ee6209",
+      "fingerprint": "sha256:e0224df881b674c23ce9f848ad228a767e187620886f8af85d6f80dbe85bae22",
       "fingerprintTarget": {
         "kind": "file"
       },

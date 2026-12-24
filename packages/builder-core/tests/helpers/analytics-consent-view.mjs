@@ -8,7 +8,7 @@ import * as core from "../../dist/index.js";
 import { createFileSystemCapabilityAdditionWriter } from "../../dist/lifecycle/capability-addition-writer.js";
 import { createFileSystemCapabilityRemovalWriter } from "../../dist/lifecycle/capability-removal-writer.js";
 import { generatedFixtureContracts } from "../../../../scripts/verify-generated-skeletons.mjs";
-import { localizedNavigationPaths, observabilityTransportPaths, readArchivedGeneratedFixture, withPriorLocalizedNavigation, withPriorObservabilityTransport } from "../../../../tests/helpers/installed-fixture-ancestor.mjs";
+import { localizedNavigationPaths, observabilityTransportPaths, readArchivedGeneratedFixture, routingSpecificationPath, withPriorLocalizedNavigation, withPriorObservabilityTransport, withPriorRoutingSpecification } from "../../../../tests/helpers/installed-fixture-ancestor.mjs";
 
 const repository = new URL("../../../../", import.meta.url);
 const templates = new URL("../../templates/analytics/application-environments/", import.meta.url);
@@ -111,8 +111,9 @@ async function priorConsentFixture(testContext, identifier) {
   const files = new Map(await Promise.all(paths.map(async path => [path, await readFile(join(root, path))])));
   const priorConsent = await withRetainedConsentView(files, "session");
   const priorNavigation = await withPriorLocalizedNavigation(priorConsent);
-  const restored = await withPriorObservabilityTransport(priorNavigation);
+  const priorTransport = await withPriorObservabilityTransport(priorNavigation);
   const archived = await readArchivedGeneratedFixture(identifier);
+  const restored = withPriorRoutingSpecification(priorTransport, archived);
   const state = JSON.parse(Buffer.from(restored.get(statePath)).toString());
   const archivedState = JSON.parse(Buffer.from(archived.get(statePath)).toString());
   const standards = state.installedCapabilities.find(({ identifier }) => identifier === "standards");
@@ -162,7 +163,7 @@ async function priorConsentFixture(testContext, identifier) {
     "site-public-integrations": "5e18a44417ebd5a433998894e60bb4c0b6356ff8ba1630205864dc6e44b2d68e",
   };
   assert.equal(digest(JSON.stringify(inventory)), fixtureDigests[identifier]);
-  for (const path of [statePath, ...dependencyPaths, ...standardsPaths, ...healthPaths, ...localizedNavigationPaths,
+  for (const path of [statePath, routingSpecificationPath, ...dependencyPaths, ...standardsPaths, ...healthPaths, ...localizedNavigationPaths,
     ...observabilityTransportPaths, ...consentWitnesses.map(w => w.path)]) {
     await writeFile(join(root, path), restored.get(path));
   }

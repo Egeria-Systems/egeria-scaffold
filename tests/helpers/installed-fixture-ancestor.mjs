@@ -16,6 +16,8 @@ export const localizedNavigationPaths = [
   "apps/web/tests/unit/localized-content.test.ts",
 ];
 
+export const routingSpecificationPath = "apps/web/tests/e2e/site-routing.spec.ts";
+
 export const observabilityTransportPaths = [
   "apps/web/src/infrastructure/observability/server-reporter.ts",
   "apps/web/tests/unit/observability-environment.test.ts",
@@ -102,6 +104,16 @@ export async function withPriorSiteDependencyPolicy(files) {
 export function withPriorLocalizedNavigation(files) {
   return withEarlierSourceFiles(files, localizedNavigationPaths,
     "packages/builder-core/templates/multilingual/application-environments/public-content-and-routing/", "managed");
+}
+
+export function withPriorRoutingSpecification(files, archived) {
+  const source = archived.get(routingSpecificationPath);
+  assert.ok(source, routingSpecificationPath);
+  const restored = withEarlierFiles(files, [[routingSpecificationPath, Buffer.from(source)]], "application-owned");
+  const declarations = entries => JSON.parse(Buffer.from(entries.get(".egeria/state.json")).toString())
+    .managedSurfaces.filter(surface => surface.path === routingSpecificationPath);
+  assert.deepEqual(declarations(restored), declarations(archived), routingSpecificationPath);
+  return restored;
 }
 
 export function withPriorObservabilityTransport(files) {

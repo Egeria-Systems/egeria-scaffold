@@ -362,6 +362,18 @@ function publicContentRoutingSource(
   return publicContentRoutingSources.get(source) ?? source;
 }
 
+export const routingSpecificationPath = "apps/web/tests/e2e/site-routing.spec.ts";
+
+export function retainedRoutingSpecificationTemplate(multilingual: boolean): TemplateCatalogEntry {
+  return {
+    source: multilingual
+      ? "multilingual/application-environments/retained-routing-specification/site/apps/web/tests/e2e/site-routing.spec.ts.template"
+      : "site/application-environments/retained-routing-specification/apps/web/tests/e2e/site-routing.spec.ts.template",
+    destination: routingSpecificationPath,
+    contentKind: "text",
+  };
+}
+
 const analyticsConsentSources = new Map(
   analyticsConsentTemplates.map(template => [`analytics/${template.path}`, template]),
 );
@@ -545,6 +557,7 @@ export function createTemplateCatalog(
   retainObservabilityTransport?: true,
   retainResendTransport?: true,
   releasedStandards = false,
+  retainRoutingSpecification?: true,
 ): ValidationResult<readonly TemplateCatalogEntry[]> {
   if (recipeVersion !== applicationEnvironmentRecipeVersions[profile]) {
     return { ok: false, issues: [{ code: "TEMPLATE_CATALOG_INVALID", path: ["recipeVersion"], context: { reason: "unsupported-recipe" } }] };
@@ -926,8 +939,11 @@ export function createTemplateCatalog(
       : retainSections && retainedSectionSources.has(destinationSource ?? source)
       ? (destinationSource ?? source).replace("common/", "common/application-environments/retained-sections/")
       : retainPublicContentRouting ? source : publicContentRoutingSource(source, includeMultilingual, retainDuplicateLocalizedNavigation);
+    const selectedSource = retainRoutingSpecification && destinationResult.value === routingSpecificationPath
+      ? retainedRoutingSpecificationTemplate(includeMultilingual).source
+      : templateSource;
     destinations.add(destinationResult.value);
-    entries.push({ source: templateSource, destination: destinationResult.value, contentKind });
+    entries.push({ source: selectedSource, destination: destinationResult.value, contentKind });
   }
 
   return {
