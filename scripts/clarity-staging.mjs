@@ -20,6 +20,8 @@ export const clarityCertificationWorkflow = "clarity-certification.yml";
 export const clarityPreflightWorkflow = "clarity-staging-preflight-diagnostic.yml";
 export const clarityWorkflows = [clarityCertificationWorkflow, clarityPreflightWorkflow];
 export const clarityPredecessorArtifacts = ["clarity-staging-parked-worker-identity", "clarity-staging-closure"];
+const clarityRunTitlePrefix = "Clarity staging ";
+const refusedBeforeOpening = "refused-before-opening";
 const revisionPattern = /^[0-9a-f]{40}$/u;
 const digestPattern = /^[0-9a-f]{64}$/u;
 const positiveId = value => Number.isSafeInteger(value) && value > 0;
@@ -94,19 +96,29 @@ function requireProtectedClosure(result, run, jobId) {
   }
   const browserReceipt = run.conclusion === "success" ? "success" : "skipped";
   const preparation = "Upload controlled Clarity preparation proof";
+  const open = "Open protected Worker route";
+  const refused = job.steps.some(step => step?.name === open && step.conclusion === "failure");
+  let openingDisposition;
+  if (refused) {
+    const scopeSha256 = typeof run.display_title === "string" ? run.display_title.slice(clarityRunTitlePrefix.length) : "";
+    if (run.conclusion !== "failure" || !digestPattern.test(scopeSha256) || run.display_title !== clarityRunTitle(scopeSha256)) {
+      throw stagingError("PREDECESSOR_INVALID");
+    }
+    openingDisposition = { runId: run.id, scopeSha256, revision: run.head_sha, outcome: refusedBeforeOpening };
+  }
   const required = [
-    ...(job.steps.some(step => step?.name === preparation) ? [[preparation, "success"]] : []),
+    ...(refused || job.steps.some(step => step?.name === preparation) ? [[preparation, "success"]] : []),
     ["Deploy closed Worker", "success"],
     ["Upload parked Worker identity", "success"],
-    ["Open protected Worker route", "success"],
-    ["Verify protected readiness", "success"],
-    ["Test protected Clarity journey", run.conclusion],
+    [open, refused ? "failure" : "success"],
+    ["Verify protected readiness", refused ? "skipped" : "success"],
+    ["Test protected Clarity journey", refused ? "skipped" : run.conclusion],
     ["Record protected browser outcomes", browserReceipt],
     ["Close protected Worker route", "success"],
     ["Verify closed anonymous access", "success"],
     ["Upload staging closure evidence", "success"],
     ["Upload protected staging receipt", browserReceipt],
-    ["Report protected traffic checkpoint", "success"],
+    ["Report protected traffic checkpoint", refused ? "skipped" : "success"],
   ];
   let previous = 0;
   for (const [name, conclusion] of required) {
@@ -117,6 +129,7 @@ function requireProtectedClosure(result, run, jobId) {
         step.status !== "completed" || step.conclusion !== conclusion) throw stagingError("PREDECESSOR_INVALID");
     previous = step.number;
   }
+  return openingDisposition;
 }
 
 export function verifyClarityPredecessorRun({ run, jobs, workflow, approvals }, {
@@ -133,10 +146,8 @@ export function verifyClarityPredecessorRun({ run, jobs, workflow, approvals }, 
   }
   const review = confirmedReview(approvals);
   if (review.reviewerId !== reviewerId || review.environmentId !== environmentId) throw stagingError("REVIEW_UNCONFIRMED");
-  requireProtectedClosure(jobs, run, descriptor.jobId);
+  return requireProtectedClosure(jobs, run, descriptor.jobId);
 }
-
-const clarityRunTitlePrefix = "Clarity staging ";
 
 export function clarityRunTitle(scopeSha256) {
   return clarityRunTitlePrefix + scopeSha256;
@@ -218,7 +229,7 @@ export async function readClarityStagingPredecessor(context, evidence) {
       context.predecessorRun ?? evidence.readRun(String(runId)), evidence.readAttemptJobs(runId, 1),
       evidence.readWorkflow(clarityCertificationWorkflow), evidence.readApprovals(runId),
     ]);
-    verifyClarityPredecessorRun({ run, jobs, workflow, approvals }, { ...context, descriptor });
+    const openingDisposition = verifyClarityPredecessorRun({ run, jobs, workflow, approvals }, { ...context, descriptor });
     if (headSha !== context.revision && !await evidence.requireAncestor(headSha)) throw stagingError("PREDECESSOR_INVALID");
     const parked = await evidence.readArtifact(run, clarityPredecessorArtifacts[0], "worker-identity.json",
       false, parkedArtifact.id, parkedArtifact.sha256);
@@ -226,7 +237,8 @@ export async function readClarityStagingPredecessor(context, evidence) {
       false, closureArtifact.id, closureArtifact.sha256);
     const identity = requireObservabilityStagingIdentity(parked, hostname, headSha);
     const closed = requireObservabilityStagingIdentity(closure, hostname, headSha);
-    if (!isDeepStrictEqual(identity, closed) || closure.workersDevEnabled !== false ||
+    if (!isDeepStrictEqual(identity, closed) || !isDeepStrictEqual(closure.openingDisposition, openingDisposition) ||
+        closure.workersDevEnabled !== false ||
         closure.previewUrlsEnabled !== false || closure.workerSecretCount !== 0 ||
         ![401, 403].includes(closure.anonymousStatus)) throw stagingError("PREDECESSOR_INVALID");
     return closed;
@@ -375,6 +387,12 @@ export function createClarityStagingWorker({ origin, revision, predecessorHead =
     await verifyCalendlyAnonymousDenial(origin, anonymousFetch);
   }
 
+  async function verifyParked(deployment) {
+    const identity = requireObservabilityStagingIdentity(deployment, hostname, revision);
+    await worker.verifyParked(identity.worker);
+    return identity;
+  }
+
   return {
     async admit(dispatch, evidence) {
       const previous = await readClarityStagingPredecessor({ ...dispatch, origin, revision }, evidence);
@@ -382,14 +400,16 @@ export function createClarityStagingWorker({ origin, revision, predecessorHead =
       return previous;
     },
     verifyClosed,
+    verifyParked,
     async record(previous, deployOutput) {
       const identity = requireObservabilityStagingIdentity(previous, hostname, predecessorHead);
       return worker.recordBaseline(identity.worker, readObservabilityDeployVersion(deployOutput));
     },
     async open(deployment) {
-      const identity = requireObservabilityStagingIdentity(deployment, hostname, revision);
-      if (deploymentMetadataOnly) return worker.openRetainedDocuments(identity);
-      await worker.verifyParked(identity.worker);
+      if (deploymentMetadataOnly) {
+        return worker.openRetainedDocuments(requireObservabilityStagingIdentity(deployment, hostname, revision));
+      }
+      const identity = await verifyParked(deployment);
       const endpoint = `https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/scripts/${workerName}`;
       const request = (url, options) => controlPlaneFetch(url, {
         ...options, redirect: "error", signal: AbortSignal.timeout(10_000),
@@ -497,6 +517,9 @@ async function runCommand(command, env) {
   const read = async (name) => JSON.parse(await readBoundedFile(join(directory, name)));
   const write = (name, value) => writeFile(join(directory, name), JSON.stringify(value) + "\n", { mode: 0o600, flag: "wx" });
   const access = { clientId: env.CF_ACCESS_CLIENT_ID, clientSecret: env.CF_ACCESS_CLIENT_SECRET };
+  const openingBinding = { runId: dispatch.currentRunId, scopeSha256: dispatch.scopeSha256, revision };
+  const refusal = { ...openingBinding, outcome: refusedBeforeOpening };
+  const attemptRecord = { ...openingBinding, outcome: "attempted" };
   switch (command) {
     case "validate":
       if (!/^[a-z0-9]{8,32}$/u.test(env.MICROSOFT_CLARITY_PROJECT_ID ?? "") ||
@@ -521,9 +544,15 @@ async function runCommand(command, env) {
       return;
     }
     case "closed-access": {
-      const identity = requireObservabilityStagingIdentity(await read("closed-worker.json"), hostname, revision);
+      const closed = await read("closed-worker.json");
+      const identity = requireObservabilityStagingIdentity(closed, hostname, revision);
+      const { openingDisposition } = closed;
+      if (openingDisposition !== undefined && !isDeepStrictEqual(openingDisposition, refusal)) {
+        throw stagingError("EVIDENCE_INVALID");
+      }
       const anonymousStatus = await verifyCalendlyAnonymousDenial(origin);
-      await write("closure-receipt.json", { ...identity, workersDevEnabled: false, previewUrlsEnabled: false, workerSecretCount: 0, anonymousStatus });
+      await write("closure-receipt.json", { ...identity, ...(openingDisposition === undefined ? {} : { openingDisposition }),
+        workersDevEnabled: false, previewUrlsEnabled: false, workerSecretCount: 0, anonymousStatus });
       return;
     }
   }
@@ -549,15 +578,29 @@ async function runCommand(command, env) {
       return;
     }
     case "open": {
-      await verifyClarityProtectedDispatch(dispatch, clarityCertificationWorkflow, readGitHubEvidence(env.GITHUB_TOKEN, directory));
       const deployment = requireObservabilityStagingIdentity(await read("worker-identity.json"), hostname, revision);
-      await write("opening.json", { runId: dispatch.currentRunId, scopeSha256: dispatch.scopeSha256, deployment });
+      const evidence = readGitHubEvidence(env.GITHUB_TOKEN, directory);
+      try {
+        await verifyClarityProtectedDispatch(dispatch, clarityCertificationWorkflow, evidence);
+      } catch (error) {
+        await write("opening.json", { ...refusal, deployment });
+        throw error;
+      }
+      await write("opening.json", { ...attemptRecord, deployment });
       await worker.open(deployment);
       return;
     }
     case "close": {
-      const { runId, scopeSha256, deployment } = await read("opening.json");
-      if (runId !== dispatch.currentRunId || scopeSha256 !== dispatch.scopeSha256) throw stagingError("EVIDENCE_INVALID");
+      const { deployment, ...opening } = await read("opening.json");
+      if (isDeepStrictEqual(opening, refusal)) {
+        if (env.CLARITY_ROUTE_OPEN_OUTCOME !== "failure") throw stagingError("EVIDENCE_INVALID");
+        const recorded = requireObservabilityStagingIdentity(await read("worker-identity.json"), hostname, revision);
+        if (!isDeepStrictEqual(deployment, recorded)) throw stagingError("EVIDENCE_INVALID");
+        const identity = await worker.verifyParked(recorded);
+        await write("closed-worker.json", { ...identity, openingDisposition: refusal });
+        return;
+      }
+      if (!isDeepStrictEqual(opening, attemptRecord)) throw stagingError("EVIDENCE_INVALID");
       try {
         const identity = await worker.close(deployment, env.CLARITY_ROUTE_OPEN_OUTCOME === "success");
         await write("closed-worker.json", identity);

@@ -646,15 +646,22 @@ test("document inspection refuses an absent run-bound private identity without a
   t.after(() => rm(directory, { recursive: true, force: true }));
   const { runClarityDocumentDiagnostic } = await import(diagnostic);
   const reports = [];
-  const mustNotRequest = () => assert.fail("network request without private identity");
+  let requestCount = 0;
+  const mustNotRequest = () => {
+    requestCount++;
+    assert.fail("network request without private identity");
+  };
   const result = await runClarityDocumentDiagnostic("inspect-documents", {
     ...env, RUNNER_TEMP: directory, GITHUB_RUN_ID: "991", SCOPE_SHA256: "d".repeat(64),
     INSPECT_APPLICATION_DOCUMENTS: "true", INSPECT_PROVIDER_TAG: "false",
+    CF_ACCESS_CLIENT_ID: "synthetic-access-id", CF_ACCESS_CLIENT_SECRET: "synthetic-access-secret",
     CLARITY_DOCUMENT_OPEN_OUTCOME: "success",
   }, { controlPlaneFetch: mustNotRequest, applicationFetch: mustNotRequest,
-    documentRequest: mustNotRequest, writeReport: report => reports.push(JSON.parse(report)) });
+    documentRequest: mustNotRequest, metadataRequest: mustNotRequest,
+    writeReport: report => reports.push(JSON.parse(report)) });
   assert.equal(result, false);
   assert.deepEqual(reports, [{ passed: false }]);
+  assert.equal(requestCount, 0, "no transport should be invoked without private identity");
 });
 
 async function documentRun(t, { loseOpenResponse = false, failRequest = false, staleHealthOnce = false, metadata = {}, evidence = evidenceFixture() } = {}) {

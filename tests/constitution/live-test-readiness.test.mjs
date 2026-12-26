@@ -1257,6 +1257,60 @@ test("both Clarity routes admit the retained closure and refuse unpinned predece
   }
 });
 
+test("both Clarity routes require exact scoped evidence for a replacement parked before opening", async t => {
+  const parkedRunId = 81200;
+  const predecessor = [parkedRunId, clarityExercise, [
+    { id: 81201, name: "clarity-staging-parked-worker-identity", metadata: { digest: "sha256:" + hash("new parked archive") } },
+    { id: 81202, name: "clarity-staging-closure", metadata: { digest: "sha256:" + hash("parked refusal archive") } },
+  ], { head_sha: priorRevision, conclusion: "failure", display_title: "Clarity staging " + hash("earlier approved scope") }];
+  async function candidate(t, workflow) {
+    const row = admissions.find(([name]) => name === workflow);
+    const [, mode, lane, inputs, proofs] = row;
+    const current = await admittedCase(t, [workflow, mode, lane, { ...inputs, ...clarityInputs(workflow, predecessor) },
+      [[closureEvidence, [predecessor]], ...proofs.filter(([name]) => name !== closureEvidence)]]);
+    const runPath = "actions/runs/" + parkedRunId;
+    const job = current.content[runPath + "/attempts/1/jobs?per_page=100"].jobs[0];
+    job.steps = [
+      { name: "Upload controlled Clarity preparation proof", number: 21, status: "completed", conclusion: "success" },
+      ...job.steps.map(step => {
+        if (step.name === "Open protected Worker route") return { ...step, conclusion: "failure" };
+        const skipped = ["Verify protected readiness", "Test protected Clarity journey", "Report protected traffic checkpoint"];
+        return skipped.includes(step.name) ? { ...step, conclusion: "skipped" } : step;
+      }),
+    ];
+    return { current, job, hostedRun: current.content[runPath], inventory: current.content[runPath + "/artifacts?per_page=100"] };
+  }
+  for (const workflow of [clarityExercise, diagnostic]) {
+    await t.test(workflow, async t => {
+      const { current } = await candidate(t, workflow);
+      const { result } = await current.invoke();
+      assert.equal(result.status, "ready_to_queue", JSON.stringify(result));
+    });
+  }
+  for (const [name, change, blocker = "prerequisite_unverified"] of [
+    ["missing preparation upload", ({ job }) => { job.steps.shift(); }],
+    ["ambiguous opening outcome", ({ job }) => {
+      job.steps.push({ ...job.steps.find(step => step.name === "Open protected Worker route"), conclusion: "cancelled" });
+    }],
+    ["contradictory traffic checkpoint", ({ job }) => {
+      job.steps.find(step => step.name === "Report protected traffic checkpoint").conclusion = "success";
+    }],
+    ["unscoped predecessor", ({ hostedRun }) => { hostedRun.display_title = "Clarity staging"; }],
+    ["substitute archived digest", ({ inventory }) => { inventory.artifacts[1].digest = "sha256:" + hash("substitute"); }],
+    ["unbound current scope", ({ current }) => { delete current.stage.evidence[closureEvidence].inputDigests.scope_sha256; }],
+    ["unapproved dispatch", ({ current }) => { current.stage.dispatchGrants = []; }, "preparatory_dispatch_unverified"],
+  ]) {
+    await t.test(name, async t => {
+      const state = await candidate(t, diagnostic);
+      change(state);
+      const { result } = await state.current.invoke();
+      assert.equal(result.status, "blocked");
+      assert.ok(result.blockers.includes(blocker), JSON.stringify(result));
+      if (blocker === "prerequisite_unverified") assert.deepEqual(result.missingPrerequisites, [closureEvidence]);
+    });
+  }
+});
+
 test("paired Analytics evidence includes the selected shared artifact digest", async t => {
   const current = await admittedCase(t, admissions.find(row => row[0] === observability && row[3].analytics_exercise_run_id));
   const [predecessor] = current.stage.evidence["analytics-closure"].runs;

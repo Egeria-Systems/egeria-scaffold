@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +14,7 @@ import {
   readClarityStagingPredecessor,
   readClarityTrafficCheckpoint,
 } from "../../scripts/clarity-staging.mjs";
+import { readGitHubEvidence } from "../../scripts/observability-staging-worker.mjs";
 
 const repository = "Egeria-Systems/egeria-scaffold";
 const predecessor = {
@@ -43,6 +45,14 @@ const protectedSteps = [
   [27, "Upload protected staging receipt", "skipped"],
   [28, "Report protected traffic checkpoint", "success"],
 ].map(([number, name, conclusion]) => ({ number, name, conclusion, status: "completed" }));
+
+function parkedRefusalSteps() {
+  const skipped = ["Verify protected readiness", "Test protected Clarity journey", "Report protected traffic checkpoint"];
+  return [{ number: 17, name: "Upload controlled Clarity preparation proof", status: "completed", conclusion: "success" },
+    ...protectedSteps.map(step => ({ ...step, conclusion: step.name === "Open protected Worker route" ? "failure"
+      : skipped.includes(step.name) ? "skipped" : step.conclusion }))];
+}
+
 const parked = {
   headSha: predecessor.head_sha,
   environment: "integration-test-deploy",
@@ -195,6 +205,333 @@ test("deployment recording uses the same parked predecessor binding before check
   assert.deepEqual(seen, []);
   assert.deepEqual(await worker.record(parked, deployOutput), { ...parked, headSha: revision, worker: current });
   assert.equal(seen.length, 7);
+});
+
+async function replacementCommands(t) {
+  const runner = await mkdtemp(join(tmpdir(), "clarity-parked-replacement-"));
+  t.after(() => rm(runner, { recursive: true, force: true }));
+  const directory = join(runner, "clarity-staging");
+  await mkdir(directory, { mode: 0o700 });
+  const preload = join(runner, "synthetic-transports.mjs");
+  const routeFile = join(runner, "route.json");
+  const trace = join(runner, "requests.jsonl");
+  const scopeSha256 = "d".repeat(64);
+  const current = { ...predecessor, id: 7632, head_sha: revision, conclusion: null, status: "in_progress",
+    display_title: "Clarity staging " + scopeSha256 };
+  const replacement = { ...parked, headSha: revision, worker: {
+    ...parked.worker, deploymentId: "33333333-3333-4333-8333-333333333333",
+    versionId: "44444444-4444-4444-8444-444444444444",
+  } };
+  const account = "1".repeat(32);
+  const workers = "https://api.cloudflare.com/client/v4/accounts/" + account + "/workers";
+  const endpoint = workers + "/scripts/integration-test-deploy";
+  const route = endpoint + "/subdomain";
+  const health = origin + "/api/health";
+  const github = "https://api.github.com/repos/" + repository;
+  const workflow = github + "/actions/workflows/clarity-certification.yml";
+  const query = "/runs?event=workflow_dispatch&head_sha=" + revision + "&per_page=100";
+  const main = github + "/git/ref/heads/main";
+  const api = result => ({ success: true, result });
+  const responses = {
+    [github + "/actions/runs/" + current.id]: current,
+    [workflow]: { id: current.workflow_id, path: current.path, state: "active" },
+    [main]: { ref: "refs/heads/main", object: { type: "commit", sha: predecessor.head_sha } },
+    [github + "/actions/runs/" + current.id + "/approvals"]: [review],
+    [workflow + query]: { total_count: 1, workflow_runs: [current] },
+    [github + "/actions/workflows/clarity-staging-preflight-diagnostic.yml" + query]: { total_count: 0, workflow_runs: [] },
+    [workers + "/subdomain"]: api({ subdomain: "sample-stage" }),
+    [endpoint]: api({}),
+    [endpoint + "/deployments"]: api({ deployments: [{ id: replacement.worker.deploymentId,
+      created_on: "2026-12-16T15:10:00Z", versions: [{ version_id: replacement.worker.versionId, percentage: 100 }] }] }),
+    [endpoint + "/secrets"]: api([]),
+  };
+  const write = (file, value) => writeFile(join(directory, file), JSON.stringify(value), { mode: 0o600 });
+  const read = async file => JSON.parse(await readFile(join(directory, file), "utf8"));
+  const setRoute = value => writeFile(routeFile, JSON.stringify(value), { mode: 0o600 });
+  await write("worker-identity.json", replacement);
+  await setRoute({ enabled: false, previews_enabled: false });
+  await writeFile(preload, [
+    'import { appendFileSync, readFileSync, writeFileSync } from "node:fs";',
+    "const { responses, trace, route, routeFile, health, anonymousStatus, loseOpenResponse } = JSON.parse(process.env.SYNTHETIC_TRANSPORTS);",
+    'globalThis.fetch = async (target, { method = "GET", body } = {}) => {',
+    "  const url = String(target);",
+    '  const change = method === "POST" ? JSON.parse(body) : undefined;',
+    '  appendFileSync(trace, JSON.stringify({ method, url, change }) + "\\n");',
+    '  if (url === route && method === "POST") {',
+    "    writeFileSync(routeFile, JSON.stringify(change));",
+    '    if (change.enabled && loseOpenResponse) throw new Error("synthetic lost response");',
+    "    return Response.json({ success: true, result: {} });",
+    "  }",
+    '  if (method !== "GET") throw new Error("unexpected synthetic request");',
+    "  if (url === route) return Response.json({ success: true, result: JSON.parse(readFileSync(routeFile, \"utf8\")) });",
+    "  if (url === health) return new Response(null, { status: anonymousStatus });",
+    '  if (!Object.hasOwn(responses, url)) throw new Error("unexpected synthetic target");',
+    "  return Response.json(responses[url]);",
+    "};",
+  ].join("\n"), { mode: 0o600 });
+
+  async function run(command, { outcome = "", mainHead = predecessor.head_sha, anonymousStatus = 403,
+    loseOpenResponse = false, overrides = {}, env = {} } = {}) {
+    const answers = { ...responses, [main]: { ...responses[main], object: { type: "commit", sha: mainHead } }, ...overrides };
+    const argv = ["--import", preload, "scripts/clarity-staging.mjs", command];
+    await writeFile(trace, "", { mode: 0o600 });
+    const { error, signal, status, stdout, stderr } = spawnSync(process.execPath, argv, {
+      encoding: "utf8", timeout: 5_000,
+      env: { RUNNER_TEMP: runner, GITHUB_REPOSITORY: repository, GITHUB_REF: "refs/heads/main",
+        GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_RUN_ATTEMPT: "1", GITHUB_RUN_ID: String(current.id),
+        GITHUB_SHA: revision, EXPECTED_REVISION: revision, SCOPE_SHA256: scopeSha256,
+        PREDECESSOR_EVIDENCE: predecessorEvidence, ALLOW_SAME_REVISION: "false", DEPLOY_URL: origin,
+        GITHUB_TOKEN: "synthetic-github-token", CLOUDFLARE_ACCOUNT_ID: account,
+        CLOUDFLARE_DEPLOY_API_TOKEN: "synthetic-cloudflare-token", CLARITY_ROUTE_OPEN_OUTCOME: outcome,
+        SYNTHETIC_TRANSPORTS: JSON.stringify({ responses: answers, trace, route, routeFile, health, anonymousStatus,
+          loseOpenResponse }), ...env },
+    });
+    assert.ifError(error);
+    assert.equal(signal, null);
+    const requests = (await readFile(trace, "utf8")).trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+    return { command, status, stdout, stderr, requests };
+  }
+  return { run, read, write, setRoute, current, replacement, scopeSha256, account, workers, endpoint, route, health, main, api,
+    directory, github, responses };
+}
+
+async function replacementArchive(directory, run, id, name, member) {
+  const zip = join(directory, name + ".zip");
+  const packed = spawnSync("zip", ["-q", zip, member], { cwd: directory, encoding: "utf8" });
+  assert.ifError(packed.error);
+  assert.equal(packed.status, 0, packed.stderr);
+  const bytes = await readFile(zip);
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  return { bytes, reference: { id, sha256 }, artifact: { id, name, digest: "sha256:" + sha256,
+    size_in_bytes: bytes.length, expired: false, expires_at: new Date(Date.now() + 60 * 60_000).toISOString(),
+    workflow_run: { id: run.id, head_sha: run.head_sha, head_branch: "main" } } };
+}
+
+async function verifyReplacementArchives(t, fixture) {
+  const run = { ...fixture.current, status: "completed", conclusion: "failure" };
+  const jobId = 81203;
+  const parked = await replacementArchive(fixture.directory, run, 81201, "clarity-staging-parked-worker-identity",
+    "worker-identity.json");
+  const closure = await replacementArchive(fixture.directory, run, 81202, "clarity-staging-closure", "closure-receipt.json");
+  const nextRevision = "8".repeat(40);
+  const actions = fixture.github + "/actions/";
+  const runUrl = actions + "runs/" + run.id;
+  const archives = [parked, closure];
+  const responses = {
+    ...fixture.responses, [fixture.route]: fixture.api({ enabled: false, previews_enabled: false }),
+    [runUrl]: run, [runUrl + "/approvals"]: [review],
+    [runUrl + "/attempts/1/jobs?per_page=100"]: { total_count: 1, jobs: [{
+      id: jobId, name: "verify-and-deploy", run_id: run.id, run_attempt: 1, head_sha: revision, status: "completed",
+      conclusion: "failure", steps: parkedRefusalSteps(),
+    }] },
+  };
+  const downloads = new Map();
+  for (const archive of archives) {
+    responses[runUrl + "/artifacts?name=" + archive.artifact.name + "&per_page=100"] =
+      { total_count: 1, artifacts: [archive.artifact] };
+    downloads.set(actions + "artifacts/" + archive.artifact.id + "/zip", archive.bytes);
+  }
+  const reads = [];
+  t.mock.method(globalThis, "fetch", async (target, { method = "GET" } = {}) => {
+    const url = String(target);
+    reads.push([method, url]);
+    assert.equal(method, "GET");
+    if (downloads.has(url)) {
+      const bytes = downloads.get(url);
+      return new Response(bytes, { headers: { "content-length": String(bytes.length) } });
+    }
+    if (url === fixture.health) return new Response(null, { status: 403 });
+    assert.ok(Object.hasOwn(responses, url), url);
+    return Response.json(responses[url]);
+  });
+  const evidence = { ...readGitHubEvidence("synthetic-github-token", fixture.directory),
+    requireAncestor(head) { assert.equal(head, revision); return true; } };
+  const worker = createClarityStagingWorker({ origin, revision: nextRevision, predecessorHead: revision,
+    accountId: fixture.account, deploymentToken: "synthetic-cloudflare-token" });
+  const args = { ...context, revision: nextRevision, predecessorEvidence: JSON.stringify({
+    runId: run.id, headSha: revision, jobId, parkedArtifact: parked.reference, closureArtifact: closure.reference,
+  }) };
+  assert.deepEqual(await worker.admit(args, evidence), fixture.replacement);
+  assert.deepEqual(reads.filter(([, url]) => url.endsWith("/zip")).map(([, url]) => url), [...downloads.keys()]);
+  const lastDownload = reads.findLastIndex(([, url]) => downloads.has(url));
+  assert.deepEqual(reads.slice(lastDownload + 1).map(([, url]) => url), [
+    fixture.workers + "/subdomain", fixture.endpoint, fixture.endpoint + "/deployments", fixture.route,
+    fixture.endpoint + "/secrets", fixture.health,
+  ]);
+
+  const changed = Buffer.from(closure.bytes);
+  changed[0] ^= 1;
+  downloads.set(actions + "artifacts/" + closure.artifact.id + "/zip", changed);
+  reads.length = 0;
+  await assert.rejects(worker.admit(args, evidence), { code: "CLARITY_STAGING_PREDECESSOR_INVALID" });
+  assert.ok(reads.some(([, url]) => url === actions + "artifacts/" + closure.artifact.id + "/zip"));
+  assert.ok(reads.every(([, url]) => url.startsWith(fixture.github)));
+}
+
+test("final Clarity admission refusal closes the parked replacement without route mutation", async t => {
+  const fixture = await replacementCommands(t);
+  const opened = await fixture.run("open");
+  const closed = await fixture.run("close", { outcome: "failure" });
+  const checked = await fixture.run("closed-access");
+  const results = [opened, closed, checked];
+  t.diagnostic(JSON.stringify(results));
+  assert.deepEqual(results.map(({ status, stdout, stderr }) => ({ status, stdout, stderr })), [
+    { status: 1, stdout: "", stderr: "CLARITY_STAGING_DISPATCH_INVALID\n" },
+    { status: 0, stdout: "", stderr: "" },
+    { status: 0, stdout: "", stderr: "" },
+  ]);
+  assert.ok(opened.requests.every(({ method, url }) => method === "GET" && url.startsWith("https://api.github.com/")));
+  assert.equal(opened.requests.filter(({ url }) => url === fixture.main).length, 1);
+  const gets = urls => urls.map(url => ({ method: "GET", url }));
+  assert.deepEqual(closed.requests, gets([
+    fixture.workers + "/subdomain", fixture.endpoint, fixture.endpoint + "/deployments", fixture.route, fixture.endpoint + "/secrets",
+  ]));
+  assert.deepEqual(checked.requests, gets([fixture.health]));
+  const openingDisposition = { runId: fixture.current.id, scopeSha256: fixture.scopeSha256, revision,
+    outcome: "refused-before-opening" };
+  assert.deepEqual(await fixture.read("opening.json"), { ...openingDisposition, deployment: fixture.replacement });
+  assert.deepEqual(await fixture.read("closed-worker.json"), { ...fixture.replacement, openingDisposition });
+  const closureReceipt = await fixture.read("closure-receipt.json");
+  assert.deepEqual(closureReceipt, { ...fixture.replacement, openingDisposition,
+    workersDevEnabled: false, previewUrlsEnabled: false, workerSecretCount: 0, anonymousStatus: 403 });
+  await verifyReplacementArchives(t, fixture);
+});
+
+test("parked Clarity closure refuses missing, contradictory or unsafe evidence", async t => {
+  const fixture = await replacementCommands(t);
+  const assertRefused = (result, reason) => {
+    assert.equal(result.status, 1);
+    assert.equal(result.stderr, "CLARITY_STAGING_" + reason + "\n");
+    assert.ok(result.requests.every(({ method }) => method === "GET"));
+  };
+  const missing = await fixture.run("close", { outcome: "failure" });
+  assertRefused(missing, "OPERATION_FAILED");
+  assert.deepEqual(missing.requests, []);
+  await fixture.write("worker-identity.json", { ...fixture.replacement, headSha: predecessor.head_sha });
+  const invalid = await fixture.run("open");
+  assertRefused(invalid, "WORKER_INVALID");
+  assert.deepEqual(invalid.requests, []);
+  await assert.rejects(fixture.read("opening.json"), { code: "ENOENT" });
+  await fixture.write("worker-identity.json", fixture.replacement);
+  assertRefused(await fixture.run("open", { env: { GITHUB_TOKEN: "" } }), "PREDECESSOR_INVALID");
+  await assert.rejects(fixture.read("opening.json"), { code: "ENOENT" });
+  assertRefused(await fixture.run("open"), "DISPATCH_INVALID");
+  const opening = await fixture.read("opening.json");
+  const replay = await fixture.run("open", { mainHead: revision });
+  assertRefused(replay, "OPERATION_FAILED");
+  assert.ok(replay.requests.every(({ url }) => url.startsWith(fixture.github)));
+  assert.deepEqual(await fixture.read("opening.json"), opening);
+  for (const value of [
+    { ...opening, runId: opening.runId + 1 },
+    { ...opening, scopeSha256: "e".repeat(64) },
+    { ...opening, revision: predecessor.head_sha },
+    { ...opening, deployment: parked },
+    { ...opening, outcome: "uncertain" },
+  ]) {
+    await fixture.write("opening.json", value);
+    const refused = await fixture.run("close", { outcome: "failure" });
+    assertRefused(refused, "EVIDENCE_INVALID");
+    assert.deepEqual(refused.requests, []);
+  }
+  await fixture.write("opening.json", opening);
+  for (const outcome of ["success", "cancelled"]) {
+    const refused = await fixture.run("close", { outcome });
+    assertRefused(refused, "EVIDENCE_INVALID");
+    assert.deepEqual(refused.requests, []);
+  }
+  for (const route of [{ enabled: true, previews_enabled: false }, { enabled: false, previews_enabled: true }]) {
+    await fixture.setRoute(route);
+    assertRefused(await fixture.run("close", { outcome: "failure" }), "WORKER_INVALID");
+  }
+  await fixture.setRoute({ enabled: false, previews_enabled: false });
+  for (const overrides of [
+    { [fixture.endpoint + "/secrets"]: fixture.api([{ name: "SYNTHETIC_SECRET", type: "secret_text" }]) },
+    { [fixture.endpoint + "/deployments"]: fixture.api({ deployments: [{
+      id: parked.worker.deploymentId, created_on: "2026-12-16T15:10:00Z",
+      versions: [{ version_id: parked.worker.versionId, percentage: 100 }],
+    }] }) },
+  ]) {
+    assertRefused(await fixture.run("close", { outcome: "failure", overrides }), "WORKER_INVALID");
+  }
+  await assert.rejects(fixture.read("closed-worker.json"), { code: "ENOENT" });
+  assert.equal((await fixture.run("close", { outcome: "failure" })).status, 0);
+  const closed = await fixture.read("closed-worker.json");
+  await fixture.write("closed-worker.json", { ...closed, openingDisposition: { ...closed.openingDisposition, scopeSha256: "e".repeat(64) } });
+  const wrongScope = await fixture.run("closed-access");
+  assertRefused(wrongScope, "EVIDENCE_INVALID");
+  assert.deepEqual(wrongScope.requests, []);
+  await fixture.write("closed-worker.json", closed);
+  assertRefused(await fixture.run("closed-access", { anonymousStatus: 200 }), "ANONYMOUS_ALLOWED");
+  await assert.rejects(fixture.read("closure-receipt.json"), { code: "ENOENT" });
+});
+
+test("attempted Clarity openings retain containment and require confirmed execution for closure credit", async t => {
+  for (const outcome of ["success", "failure", "cancelled"]) {
+    await t.test(outcome, async t => {
+      const fixture = await replacementCommands(t);
+      const confirmed = outcome === "success";
+      const opened = await fixture.run("open", { mainHead: revision, loseOpenResponse: !confirmed });
+      assert.equal(opened.status, confirmed ? 0 : 1, opened.stderr);
+      assert.equal((await fixture.read("opening.json")).outcome, "attempted");
+      const routeChange = enabled => ({ method: "POST", url: fixture.route, change: { enabled, previews_enabled: false } });
+      assert.deepEqual(opened.requests.filter(({ method }) => method !== "GET"), [routeChange(true)]);
+      const closed = await fixture.run("close", { outcome });
+      assert.deepEqual(closed.requests.filter(({ method }) => method !== "GET"), [routeChange(false)]);
+      if (confirmed) {
+        assert.equal(closed.status, 0, closed.stderr);
+        assert.equal((await fixture.run("closed-access")).status, 0);
+        assert.deepEqual(await fixture.read("closure-receipt.json"), { ...fixture.replacement,
+          workersDevEnabled: false, previewUrlsEnabled: false, workerSecretCount: 0, anonymousStatus: 403 });
+      } else {
+        assert.equal(closed.status, 1);
+        assert.equal(closed.stderr, "CLARITY_STAGING_OPEN_UNCONFIRMED\n");
+        assert.deepEqual(closed.requests.at(-1), { method: "GET", url: fixture.health });
+        await assert.rejects(fixture.read("closed-worker.json"), { code: "ENOENT" });
+        await assert.rejects(fixture.read("closure-receipt.json"), { code: "ENOENT" });
+      }
+    });
+  }
+});
+
+test("Clarity predecessor refuses a disagreement between archived disposition and ordered job outcomes", async () => {
+  const scopeSha256 = "e".repeat(64);
+  const run = { ...predecessor, display_title: "Clarity staging " + scopeSha256 };
+  const openingDisposition = { runId: run.id, scopeSha256, revision: run.head_sha, outcome: "refused-before-opening" };
+  const input = (record, steps, prior = run) => evidenceFixture({
+    run: prior, closed: { ...closure, openingDisposition: record },
+    changeJobs(result) {
+      result.jobs[0].steps = steps;
+      return result;
+    },
+  });
+  const exact = parkedRefusalSteps();
+  for (const [record, steps] of [
+    [undefined, exact],
+    [{ ...openingDisposition, runId: run.id + 1 }, exact],
+    [{ ...openingDisposition, scopeSha256: "f".repeat(64) }, exact],
+    [{ ...openingDisposition, revision }, exact],
+    [{ ...openingDisposition, outcome: "attempted" }, exact],
+    [{ ...openingDisposition, extra: true }, exact],
+    [openingDisposition, protectedSteps],
+  ]) {
+    const evidence = input(record, steps);
+    await assert.rejects(readClarityStagingPredecessor(context, evidence), { code: "CLARITY_STAGING_PREDECESSOR_INVALID" });
+    assert.equal(evidence.downloads.length, 2);
+  }
+  const opening = exact.find(step => step.name === "Open protected Worker route");
+  for (const [steps, prior] of [
+    [exact.slice(1), run],
+    [[...exact, { ...opening }], run],
+    [exact.map(step => step === opening ? { ...step, number: 25 } : step), run],
+    [exact.map(step => step === opening ? { ...step, conclusion: "cancelled" } : step), run],
+    [exact.map(step => step.name === "Verify protected readiness" ? { ...step, conclusion: "success" } : step), run],
+    [exact.map(step => step.name === "Report protected traffic checkpoint" ? { ...step, conclusion: "success" } : step), run],
+    [exact, { ...run, display_title: "old title" }],
+  ]) {
+    const evidence = input(openingDisposition, steps, prior);
+    await assert.rejects(readClarityStagingPredecessor(context, evidence), { code: "CLARITY_STAGING_PREDECESSOR_INVALID" });
+    assert.deepEqual(evidence.downloads, []);
+  }
 });
 
 const safeReceipt = {
