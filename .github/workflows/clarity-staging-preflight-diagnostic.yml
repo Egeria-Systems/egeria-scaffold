@@ -1,4 +1,5 @@
 name: Clarity staging preflight diagnostic
+run-name: Clarity staging ${{ inputs.scope_sha256 }}
 
 on:
   workflow_dispatch:
@@ -7,8 +8,24 @@ on:
         description: Exact reviewed main revision approved for the Clarity preflight diagnostic
         required: true
         type: string
+      scope_sha256:
+        description: SHA-256 of the exact approved private Clarity scope
+        required: true
+        type: string
+      predecessor_evidence:
+        description: Canonical JSON descriptor of the verified closed Clarity run and its two archives
+        required: true
+        type: string
+      allow_same_revision:
+        description: Permit an earlier closed run at this revision only when explicitly reviewed for this scope
+        type: boolean
+        default: false
       inspect_provider_tag:
         description: Inspect one synthetic Clarity tag response after closed staging preflight
+        type: boolean
+        default: false
+      inspect_application_documents:
+        description: Inspect paired application GETs on the retained protected deployment
         type: boolean
         default: false
 
@@ -25,7 +42,7 @@ jobs:
   inspect-preflight:
     if: github.repository == 'Egeria-Systems/egeria-scaffold' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: ${{ inputs.inspect_application_documents && 22 || 5 }}
     environment:
       name: integration-test-deploy
     defaults:
@@ -33,8 +50,12 @@ jobs:
         shell: bash
     env:
       EXPECTED_REVISION: ${{ inputs.expected_revision }}
+      SCOPE_SHA256: ${{ inputs.scope_sha256 }}
+      PREDECESSOR_EVIDENCE: ${{ inputs.predecessor_evidence }}
+      ALLOW_SAME_REVISION: ${{ inputs.allow_same_revision }}
     steps:
       - name: Check out the approved revision
+        timeout-minutes: ${{ inputs.inspect_application_documents && 2 || 5 }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
@@ -42,6 +63,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up pinned Node.js
+        timeout-minutes: ${{ inputs.inspect_application_documents && 2 || 5 }}
         uses: pnpm/setup@fbda4c85fc2e1e08721cd8763afea8f48d60f024
         with:
           version: 11.28.1
@@ -50,25 +72,78 @@ jobs:
           install: false
 
       - name: Verify the approved revision and current main
+        timeout-minutes: ${{ inputs.inspect_application_documents && 1 || 5 }}
+        env:
+          INSPECT_PROVIDER_TAG: ${{ inputs.inspect_provider_tag }}
+          INSPECT_APPLICATION_DOCUMENTS: ${{ inputs.inspect_application_documents }}
         run: |
+          if [ "$INSPECT_PROVIDER_TAG" = "true" ] && [ "$INSPECT_APPLICATION_DOCUMENTS" = "true" ]; then
+            printf '%s\n' 'Clarity diagnostic modes are mutually exclusive.' >&2
+            exit 1
+          fi
           node scripts/verify-approved-revision.mjs
           remote=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code origin refs/heads/main)
           test "$remote" = "$(printf '%s\trefs/heads/main' "$EXPECTED_REVISION")"
 
       - name: Diagnose the closed Clarity staging predecessor
         id: closed-preflight
+        if: ${{ !inputs.inspect_application_documents }}
+        timeout-minutes: 5
         env:
           DEPLOY_URL: ${{ vars.DEPLOY_URL }}
           GITHUB_TOKEN: ${{ github.token }}
           STAGING_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           STAGING_DEPLOYMENT_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
+          INSPECT_APPLICATION_DOCUMENTS: ${{ inputs.inspect_application_documents }}
+          INSPECT_PROVIDER_TAG: ${{ inputs.inspect_provider_tag }}
         run: node scripts/clarity-staging-preflight-diagnostic.mjs
 
       - name: Inspect the Clarity tag destinations
-        if: ${{ success() && inputs.inspect_provider_tag }}
+        if: ${{ success() && inputs.inspect_provider_tag && !inputs.inspect_application_documents }}
         env:
           INSPECT_PROVIDER_TAG: ${{ github.event.inputs.inspect_provider_tag }}
           CLOSED_CLARITY_PREFLIGHT_OUTCOME: ${{ steps.closed-preflight.outcome }}
           DEPLOY_URL: ${{ vars.DEPLOY_URL }}
           MICROSOFT_CLARITY_PROJECT_ID: ${{ vars.MICROSOFT_CLARITY_PROJECT_ID }}
         run: node scripts/clarity-tag-destination-diagnostic.mjs
+
+      - name: Open retained Worker for document inspection
+        id: open-documents
+        if: ${{ success() && inputs.inspect_application_documents && !inputs.inspect_provider_tag }}
+        timeout-minutes: 5
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          INSPECT_APPLICATION_DOCUMENTS: ${{ inputs.inspect_application_documents }}
+          INSPECT_PROVIDER_TAG: ${{ inputs.inspect_provider_tag }}
+          GITHUB_TOKEN: ${{ github.token }}
+          STAGING_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          STAGING_DEPLOYMENT_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: node scripts/clarity-staging-preflight-diagnostic.mjs open-documents
+
+      - name: Inspect retained application documents
+        if: ${{ success() && inputs.inspect_application_documents && !inputs.inspect_provider_tag }}
+        timeout-minutes: 3
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          INSPECT_APPLICATION_DOCUMENTS: ${{ inputs.inspect_application_documents }}
+          INSPECT_PROVIDER_TAG: ${{ inputs.inspect_provider_tag }}
+          CLARITY_DOCUMENT_OPEN_OUTCOME: ${{ steps.open-documents.outcome }}
+          STAGING_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          STAGING_DEPLOYMENT_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: node scripts/clarity-staging-preflight-diagnostic.mjs inspect-documents
+
+      - name: Close retained Worker and verify anonymous denial
+        if: ${{ always() && inputs.inspect_application_documents && !inputs.inspect_provider_tag && (steps.open-documents.outcome == 'success' || steps.open-documents.outcome == 'failure' || steps.open-documents.outcome == 'cancelled') }}
+        timeout-minutes: 4
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          INSPECT_APPLICATION_DOCUMENTS: ${{ inputs.inspect_application_documents }}
+          INSPECT_PROVIDER_TAG: ${{ inputs.inspect_provider_tag }}
+          CLARITY_DOCUMENT_OPEN_OUTCOME: ${{ steps.open-documents.outcome }}
+          STAGING_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          STAGING_DEPLOYMENT_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
+        run: node scripts/clarity-staging-preflight-diagnostic.mjs close-documents

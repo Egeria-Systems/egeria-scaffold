@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { clarityCertificationWorkflow, clarityWorkflows, hasClaritySameRevisionPredecessor } from "../clarity-staging.mjs";
 import { allowedStagingSlots, approvalWindow, liveTestCase, liveTestRoutes, requiredHostedSlots, stagingConfigurationMatches } from "./live-test-routes.mjs";
 
 export const repository = "Egeria-Systems/egeria-scaffold";
@@ -146,7 +147,7 @@ export function describeRequest(request, staging, { definition, workflowSha256 }
     /^[a-z][a-z0-9_]*$/u.test(name) && name !== "expected_revision" && input?.required &&
     (supplied[name] === "" || (supplied[name] === undefined && input.default === undefined))).map(([name]) => name);
   if (inputs && inputs.expected_revision !== revision) return blocked(["revision_changed"], context);
-  const selection = inputs && liveTestCase(request.workflow, request.case, inputs, { now, endsAt, revision });
+  const selection = inputs && liveTestCase(request.workflow, request.case, inputs, { now, endsAt, revision, scopeSha256: request.scope.sha256 });
   const job = workflow.jobs.length === 1 ? workflow.jobs[0] : request.case;
   if (!workflow.jobs.includes(job)) return blocked(["workflow_contract_changed"], context);
   const needs = qualificationJobs(definition.jobs, definition.jobs[job]);
@@ -315,10 +316,16 @@ export function evidenceRuns(description) {
   return description.requirements.flatMap(requirement => {
     const item = proofFor(description, requirement.name);
     if (!requirement.runs || !Array.isArray(item?.runs) || item.runs.length !== requirement.runs.length) return [];
-    return item.runs.flatMap((run, index) => positiveId(run?.id) && commit.test(run.revision ?? "") ?
-      [{ id: run.id, revision: run.revision, skippedJob: requirement.runs[index].skippedJob,
-        review: Boolean(requirement.runs[index].validateReview),
-        sharedNames: (requirement.runs[index].sharedArtifacts ?? []).map(name => name(run.revision)) }] : []);
+    return item.runs.flatMap((run, index) => {
+      const expected = requirement.runs[index];
+      if (!positiveId(run?.id) || !commit.test(run.revision ?? "") ||
+          (expected.validateHistoricalRun && (run.id !== expected.id || run.workflow !== expected.workflow ||
+            run.revision !== expected.revision))) return [];
+      return [{ id: run.id, revision: run.revision, skippedJob: expected.skippedJob,
+        review: Boolean(expected.validateReview || expected.validateHistoricalRun),
+        historicalWorkflow: expected.validateHistoricalRun ? expected.workflow : undefined,
+        sharedNames: (expected.sharedArtifacts ?? []).map(name => name(run.revision)) }];
+    });
   });
 }
 
@@ -371,7 +378,7 @@ function matchingArtifacts(expected, refs, host, validUntil, revision) {
   });
 }
 
-function verifyPredecessor(expected, refs, description, host, reviewerLogin) {
+function verifyPredecessor(expected, refs, description, host, reviewerLogin, historicalContext) {
   const { context, startsAt, endsAt, stage } = description;
   if (!positiveId(refs?.id) || !commit.test(refs.revision ?? "") ||
       (expected.id !== undefined && expected.id !== refs.id) ||
@@ -384,6 +391,17 @@ function verifyPredecessor(expected, refs, description, host, reviewerLogin) {
       (expected.createdAt && run.created_at !== expected.createdAt) ||
       (expected.title && (run.display_title !== expected.title ||
         run.actor?.login?.toLowerCase() !== stage.dispatcherLogin?.toLowerCase()))) return false;
+  if (expected.validateHistoricalRun) {
+    if (expected.workflow === clarityCertificationWorkflow && refs.revision === context.revision &&
+        !hasClaritySameRevisionPredecessor(historicalContext?.certificationRows, run, {
+          runId: refs.id, revision: context.revision, scopeSha256: description.request.scope.sha256,
+        })) return false;
+    try {
+      expected.validateHistoricalRun(item, { ...historicalContext, revision: context.revision, reviewerId: stage.protection?.reviewerId });
+    } catch {
+      return false;
+    }
+  }
   if (expected.validateReview) {
     if (!(stamp(run.created_at) >= startsAt && stamp(run.created_at) < endsAt)) return false;
     try {
@@ -411,7 +429,7 @@ function cleanupFollowsExercise([exercise, cleanup], predecessors) {
     stamp(predecessors.get(exercise.id)?.run?.updated_at);
 }
 
-function checkEvidence(description, predecessors, blockers, reviewerLogin) {
+function checkEvidence(description, predecessors, blockers, reviewerLogin, historicalContext) {
   const { stage, now, endsAt, requirements } = description;
   const missingPrerequisites = [];
   const binding = [];
@@ -421,7 +439,8 @@ function checkEvidence(description, predecessors, blockers, reviewerLogin) {
     if (!validProof(entry, stage, now, endsAt) ||
         bind.some(name => entry.inputDigests?.[name] !== fingerprint(String(description.inputs[name]))) ||
         (runs.length > 0 && (!Array.isArray(entry.runs) || entry.runs.length !== runs.length ||
-          runs.some((expected, index) => !verifyPredecessor(expected, entry.runs[index], description, predecessors, reviewerLogin)) ||
+          runs.some((expected, index) => !verifyPredecessor(expected, entry.runs[index], description, predecessors, reviewerLogin,
+            { ...historicalContext, reconciledAt: stamp(entry.observedAt) })) ||
           (requirement.cleanupAfterExercise && !cleanupFollowsExercise(entry.runs, predecessors))))) {
       missingPrerequisites.push(requirement.name);
     } else {
@@ -441,6 +460,8 @@ function checkExistingDispatch(description, hosted, approvalKey, window) {
       (context.environment === "deployment-certification-staging" &&
         (run.actor?.login?.toLowerCase() !== stage.dispatcherLogin?.toLowerCase() ||
           !hosted.histories.some(({ rule }) => rule.title && run.display_title === rule.title))) ||
+      (clarityWorkflows.includes(context.workflow) && !hosted.histories.some(({ rule }) =>
+        rule.workflow === context.workflow && rule.title && run.display_title === rule.title)) ||
       !(stamp(run.created_at) >= startsAt && stamp(run.created_at) < endsAt)) return "dispatch_binding_unverified";
   const jobs = completeInventory(hosted.jobs, "jobs");
   const selected = jobs?.filter(job => job?.name === jobName) ?? [];
@@ -480,7 +501,8 @@ function checkExistingDispatch(description, hosted, approvalKey, window) {
 
 function validHistory({ rule, inventory }, context) {
   const rows = completeInventory(inventory, "workflow_runs");
-  if (!rows || rows.some(run => !positiveId(run?.id) || (rule.title && typeof run.display_title !== "string"))) return false;
+  if (!rows || rows.some(run => !positiveId(run?.id) || (rule.title && typeof run.display_title !== "string")) ||
+      (clarityWorkflows.includes(context.workflow) && new Set(rows.map(run => run.id)).size !== rows.length)) return false;
   const matching = rule.title ? rows.filter(run => run.display_title === rule.title) : rows;
   return matching.length === rule.expected.length && rule.expected.every(({ id, revision }) => matching.some(run =>
     matchingRun(run, id, rule.workflow, revision ?? context.revision)));
@@ -508,16 +530,14 @@ export function evaluateReadiness(description, hosted) {
   if (hosted.environment && !admitsProtection(stage, hosted.environment, hosted.branches, context.environment)) {
     blockers.push("protection_mismatch");
   }
-  if (hosted.histories.some(history => !validHistory(history, context))) blockers.push("dispatch_history_unverified");
+  const clarity = clarityWorkflows.includes(context.workflow);
+  if (hosted.histories.some(history => !validHistory(history, context)) || (clarity && inputs &&
+      clarityWorkflows.some(workflow => hosted.histories.filter(({ rule }) => rule.workflow === workflow && rule.title).length !== 1))) {
+    blockers.push("dispatch_history_unverified");
+  }
   if (!permittedLease(description)) blockers.push("lease_unverified");
   const credentials = hosted.environment ? credentialStatus(description, hosted, blockers) : {};
   const reviewerLogin = hosted.variables?.variables?.find?.(entry => entry?.name === "STAGING_REVIEWER")?.value;
-  const prerequisite = checkEvidence(description, hosted.predecessors, blockers, reviewerLogin);
-  const details = {
-    ...inputDetails,
-    ...credentials.details,
-    ...(prerequisite.missingPrerequisites.length ? { missingPrerequisites: prerequisite.missingPrerequisites } : {}),
-  };
   const needsNativeReview = stage.protection?.reviewerId !== null;
   const grants = Array.isArray(stage.dispatchGrants) ? stage.dispatchGrants : [];
   const inputDigests = inputs && Object.fromEntries(Object.entries(inputs)
@@ -527,7 +547,21 @@ export function evaluateReadiness(description, hosted) {
     grant.workflow === context.workflow && grant.case === context.case && grant.scopeSha256 === request.scope.sha256 &&
     grant.workflowSha256 === context.workflowSha256 && stamp(grant.startsAt) <= description.startsAt &&
     record(grant.inputDigests) && (!inputDigests || scopeFingerprint(inputDigests) === scopeFingerprint(grant.inputDigests)) &&
-    grant.dispatcherId === stage.dispatcherId && (grant.revision === undefined || grant.revision === context.revision));
+    grant.dispatcherId === stage.dispatcherId && (grant.revision === context.revision || (!clarity && grant.revision === undefined)));
+  const historicalContext = clarity ? {
+    before: Math.min(matches.length === 1 ? stamp(matches[0].startsAt) : description.startsAt,
+      request.dispatch ? stamp(hosted.dispatch?.created_at) : description.startsAt),
+    currentRunId: request.dispatch?.runId,
+    environmentId: hosted.environment?.id,
+    certificationRows: completeInventory(hosted.histories.find(({ rule }) =>
+      rule.workflow === clarityCertificationWorkflow)?.inventory, "workflow_runs"),
+  } : undefined;
+  const prerequisite = checkEvidence(description, hosted.predecessors, blockers, reviewerLogin, historicalContext);
+  const details = {
+    ...inputDetails,
+    ...credentials.details,
+    ...(prerequisite.missingPrerequisites.length ? { missingPrerequisites: prerequisite.missingPrerequisites } : {}),
+  };
   if (needsNativeReview && (matches.length === 0 || (inputs && matches.length !== 1))) {
     blockers.push("preparatory_dispatch_unverified");
   }

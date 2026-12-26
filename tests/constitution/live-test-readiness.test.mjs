@@ -34,7 +34,7 @@ const clarityFixed = [previousRunId, clarityExercise, [
     metadata: { digest: "sha256:378a87dba35e03fd732ccb6255447cfbe7564a8937583e7040875fee37a36a7e" } },
   { id: 17024671102, name: "clarity-staging-closure",
     metadata: { digest: "sha256:8fbe716f2719427daea6e152b10e644e46f5e69e4b92688aaab04fd0fe25ec18" } },
-], { head_sha: protectedClarityPredecessorRevision, conclusion: "failure" }];
+], { head_sha: protectedClarityPredecessorRevision, conclusion: "failure", display_title: "Clarity certification" }];
 const expiry = new Date(Date.now() + 6 * 60 * 60_000).toISOString();
 const observed = new Date(Date.now() - 60_000).toISOString();
 const afterExercise = new Date(Date.parse(observed) + 1_000).toISOString();
@@ -44,6 +44,38 @@ const activeStatuses = ["queued", "requested", "waiting", "in_progress", "pendin
 const hash = input => createHash("sha256").update(input).digest("hex");
 const submittedInputsDigest = inputs => hash(JSON.stringify(Object.fromEntries(
   Object.keys(inputs).sort().map(name => [name, inputs[name]]))));
+
+const clarityJobId = 153591583381;
+const clarityClosedAt = new Date(Date.parse(startsAt) - 10 * 60_000).toISOString();
+const clarityCreatedAt = new Date(Date.parse(clarityClosedAt) - 60_000).toISOString();
+const isClarity = workflow => [clarityExercise, diagnostic].includes(workflow);
+
+function clarityInputs(workflow, evidence = clarityFixed, override = {}) {
+  const [runId, , archives, { head_sha: headSha }] = evidence;
+  const archive = ({ id, metadata }) => ({ id, sha256: metadata.digest.slice("sha256:".length) });
+  return { scope_sha256: scope, allow_same_revision: false,
+    predecessor_evidence: JSON.stringify({ runId, headSha, jobId: clarityJobId,
+      parkedArtifact: archive(archives[0]), closureArtifact: archive(archives[1]) }),
+    ...(workflow === diagnostic ? { inspect_application_documents: false, inspect_provider_tag: false } : {}), ...override };
+}
+
+function bindClarityJob(content, item) {
+  const browserReceipt = item.conclusion === "success" ? "success" : "skipped";
+  const steps = [
+    ["Deploy closed Worker", "success"], ["Upload parked Worker identity", "success"],
+    ["Open protected Worker route", "success"], ["Verify protected readiness", "success"],
+    ["Test protected Clarity journey", item.conclusion], ["Record protected browser outcomes", browserReceipt],
+    ["Close protected Worker route", "success"], ["Verify closed anonymous access", "success"],
+    ["Upload staging closure evidence", "success"], ["Upload protected staging receipt", browserReceipt],
+    ["Report protected traffic checkpoint", "success"],
+  ].map(([name, conclusion], index) => ({ name, conclusion, number: 22 + index, status: "completed" }));
+  content["actions/runs/" + item.id + "/attempts/1/jobs?per_page=100"] = { total_count: 1, jobs: [{
+    id: clarityJobId, name: "verify-and-deploy", run_id: item.id, run_attempt: 1, head_sha: item.head_sha,
+    status: "completed", conclusion: item.conclusion, steps,
+  }] };
+  content["actions/runs/" + item.id + "/approvals"] = [{ state: "approved", user: { id: reviewer },
+    environments: [{ id: 401, name: integration }] }];
+}
 
 function proof(extra = {}) {
   return { identitySha256: identity, source: "private owner record", sha256: hash("private receipt"),
@@ -129,14 +161,15 @@ async function fixture(t, workflow = diagnostic, runCase = "inspect", environmen
     dispatchGrants: [{ ...proof(), workflow, case: runCase, scopeSha256: scope, dispatcherId: actor }],
     evidence: {},
   };
-  const request = { schemaVersion: 1, workflow, case: runCase, inputs: {},
+  const request = { schemaVersion: 1, workflow, case: runCase, inputs: isClarity(workflow) ? clarityInputs(workflow) : {},
     scope: { source: "exact effects and resource disposition", sha256: scope, startsAt, endsAt } };
   const staging = { schemaVersion: 1, lanes: { [environment]: stage } };
   const filePath = ".github/workflows/" + workflow;
   const bytes = await readFile(join(root, filePath));
   const workflowSha256 = hash(bytes);
   Object.assign(stage.dispatchGrants[0], { startsAt, workflowSha256,
-    inputDigests: workflow === diagnostic ? { inspect_provider_tag: hash("false") } : {} });
+    ...(isClarity(workflow) ? { revision } : {}),
+    inputDigests: Object.fromEntries(Object.entries(request.inputs).map(([name, value]) => [name, hash(String(value))])) });
   const content = {
     "git/ref/heads/main": { ref: "refs/heads/main", object: { type: "commit", sha: revision } },
     ["contents/" + filePath + "?ref=" + revision]: { type: "file", path: filePath,
@@ -150,7 +183,14 @@ async function fixture(t, workflow = diagnostic, runCase = "inspect", environmen
   for (const status of activeStatuses) {
     content["actions/runs?event=workflow_dispatch&status=" + status + "&per_page=100"] = { total_count: 0, workflow_runs: [] };
   }
-  if (workflow === diagnostic) addProof({ content, stage, request }, closureEvidence, [clarityFixed]);
+  if (isClarity(workflow)) {
+    for (const name of [clarityExercise, diagnostic]) {
+      content[revisionHistoryPath(name)] = { total_count: 0, workflow_runs: [] };
+    }
+    content["actions/workflows/" + clarityExercise] =
+      { id: workflowId, state: "active", path: ".github/workflows/" + clarityExercise };
+    addProof({ content, stage, request }, closureEvidence, [clarityFixed]);
+  }
   async function invoke({ now } = {}) {
     const files = [JSON.stringify(request), JSON.stringify(staging)];
     await Promise.all([writeFile(trace, ""), writeFile(snapshot, JSON.stringify(content)),
@@ -206,7 +246,7 @@ test("an opt-in tag diagnostic binds its separate intent and synthetic project e
   const current = await fixture(t);
   const { result: ordinary } = await current.invoke();
   assert.equal(ordinary.status, "ready_to_queue");
-  assert.equal(ordinary.inputsSha256, submittedInputsDigest({ expected_revision: revision, inspect_provider_tag: false }));
+  assert.equal(ordinary.inputsSha256, submittedInputsDigest({ expected_revision: revision, ...clarityInputs(diagnostic) }));
 
   current.request.inputs.inspect_provider_tag = true;
   const { result: blocked } = await current.invoke();
@@ -224,14 +264,15 @@ test("an opt-in tag diagnostic binds its separate intent and synthetic project e
 
   const { result: ready } = await current.invoke();
   assert.equal(ready.status, "ready_to_queue", JSON.stringify(ready));
-  assert.equal(ready.inputsSha256, submittedInputsDigest({ expected_revision: revision, inspect_provider_tag: true }));
+  assert.equal(ready.inputsSha256, submittedInputsDigest({ expected_revision: revision, ...clarityInputs(diagnostic, clarityFixed, { inspect_provider_tag: true }) }));
   assert.notEqual(ready.approvalKey, ordinary.approvalKey);
 });
 
 function setPending(current, key, { status = "waiting", job = true, runAttempt = 1, matchingEnvironment = true } = {}) {
   const { request, content, metadata, stage } = current;
   request.dispatch = { runId: currentRunId, approvalKey: key };
-  const active = run(currentRunId, request.workflow, { run_attempt: runAttempt, status, conclusion: null });
+  const active = run(currentRunId, request.workflow, { run_attempt: runAttempt, status, conclusion: null,
+    ...(isClarity(request.workflow) ? { display_title: "Clarity staging " + request.inputs.scope_sha256 } : {}) });
   content["actions/runs/" + currentRunId] = active;
   content["actions/runs?event=workflow_dispatch&status=" + status + "&per_page=100"] = {
     total_count: 1, workflow_runs: [active],
@@ -246,7 +287,6 @@ function setPending(current, key, { status = "waiting", job = true, runAttempt =
   stage.lease.state = "held";
   stage.lease.runId = currentRunId;
   const submittedInputs = {
-    ...(request.workflow === diagnostic ? { inspect_provider_tag: false } : {}),
     ...request.inputs, expected_revision: revision,
   };
   if ([analytics, observability, deploy].includes(request.workflow)) submittedInputs.mode = request.case;
@@ -414,11 +454,20 @@ test("a changed main revision, protected gate or input invalidates readiness", a
   current.request.scope.sha256 = hash("changed exact effects");
   current.stage.dispatchGrants[0].scopeSha256 = current.request.scope.sha256;
   current.stage.lease.scopeSha256 = current.request.scope.sha256;
+  current.request.inputs.scope_sha256 = current.request.scope.sha256;
+  current.stage.dispatchGrants[0].inputDigests.scope_sha256 = hash(current.request.scope.sha256);
+  current.stage.evidence[closureEvidence].inputDigests.scope_sha256 = hash(current.request.scope.sha256);
+  setPending(current, ready.approvalKey);
+  current.stage.lease.scopeSha256 = current.request.scope.sha256;
   const changedScope = await current.invoke();
   assert.ok(changedScope.result.blockers.includes("dispatch_binding_unverified"), JSON.stringify(changedScope.result));
   current.request.scope.sha256 = scope;
   current.stage.dispatchGrants[0].scopeSha256 = scope;
   current.stage.lease.scopeSha256 = scope;
+  current.request.inputs.scope_sha256 = scope;
+  current.stage.dispatchGrants[0].inputDigests.scope_sha256 = hash(scope);
+  current.stage.evidence[closureEvidence].inputDigests.scope_sha256 = hash(scope);
+  setPending(current, ready.approvalKey);
   current.metadata.can_admins_bypass = true;
   const changedGate = await current.invoke();
   assert.ok(changedGate.result.blockers.includes("protection_mismatch"), JSON.stringify(changedGate.result));
@@ -437,7 +486,7 @@ test("a pending run for another environment and a rerun both refuse the approval
   setPending(current, ready.approvalKey, { matchingEnvironment: false });
   assert.ok((await current.invoke()).result.blockers.includes("pending_review_unverified"));
   setPending(current, ready.approvalKey, { runAttempt: 2 });
-  assert.ok((await current.invoke()).result.blockers.includes("dispatch_binding_unverified"));
+  assert.ok((await current.invoke()).result.blockers.includes("dispatch_history_unverified"));
 });
 
 test("live sibling runs, an unresolved lease and unreadable pages refuse a new queue", async t => {
@@ -499,7 +548,9 @@ function configureSlots(current, names, variables) {
 
 function addProof(current, name, files = [], inputs = []) {
   const records = files.map(([id, workflow, names, options = {}]) => {
-    const item = run(id, workflow, { head_sha: priorRevision, ...options });
+    const item = run(id, workflow, { head_sha: priorRevision,
+      ...(workflow === clarityExercise ? { created_at: clarityCreatedAt, updated_at: clarityClosedAt } : {}), ...options });
+    if (workflow === clarityExercise) bindClarityJob(current.content, item);
     if (workflow === deploy) {
       current.content["actions/runs/" + id + "/approvals"] = [{ state: "approved", user: { login: "reviewer" },
         environments: [{ name: deployment }] }];
@@ -516,9 +567,11 @@ function addProof(current, name, files = [], inputs = []) {
         workflow_run: { id, head_branch: "main", head_sha: item.head_sha,
           repository_id: 1323286837, head_repository_id: 1323286837 } }));
   });
+  const bound = name === closureEvidence && isClarity(current.request.workflow) ?
+    [...new Set([...inputs, "scope_sha256", "predecessor_evidence"])] : inputs;
   current.stage.evidence[name] = proof({
     ...(records.length ? { runs: records } : {}),
-    inputDigests: Object.fromEntries(inputs.map(key => [
+    inputDigests: Object.fromEntries(bound.map(key => [
       key, hash(String(key === "expected_revision" ? current.request.inputs[key] ?? revision : current.request.inputs[key])),
     ])),
   });
@@ -648,9 +701,9 @@ const admissions = [
 async function admittedCase(t, row) {
   const [workflow, mode, lane, inputs, prerequisite] = row;
   const current = await fixture(t, workflow, mode, lane);
-  current.request.inputs = { ...inputs };
+  current.request.inputs = { ...current.request.inputs, ...inputs };
   current.stage.dispatchGrants[0].inputDigests = Object.fromEntries(
-    Object.entries(inputs).map(([name, value]) => [name, hash(String(value))]));
+    Object.entries(current.request.inputs).map(([name, value]) => [name, hash(String(value))]));
   if (lane === shared) {
     configureSlots(current, ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"], { DEPLOY_URL: "https://test-deploy.demo.workers.dev" });
     directReview(current);
@@ -1145,6 +1198,17 @@ test("both Clarity routes admit the retained closure and refuse unpinned predece
         { id: 16129525479, name: "web3forms-staging-closure" },
       ], { head_sha: "e54ab959bfa9397e1ae18ad1839b1abcdd6800cd" }]])],
     ["wrong attempt", (_current, { hostedRun }) => { hostedRun.run_attempt = 2; }],
+    ["stale reconciliation", current => {
+      current.stage.evidence[closureEvidence].observedAt = clarityCreatedAt;
+    }],
+    ["expired archive", (_current, { inventory }) => { inventory.artifacts[0].expired = true; }],
+    ["overlapping predecessor", (_current, { hostedRun }) => { hostedRun.updated_at = startsAt; }],
+    ["wrong native reviewer", current => {
+      current.content["actions/runs/" + previousRunId + "/approvals"][0].user.id = reviewer + 1;
+    }],
+    ["missing protected job history", current => {
+      current.content["actions/runs/" + previousRunId + "/attempts/1/jobs?per_page=100"] = { _http: 404 };
+    }],
     ["wrong conclusion", (_current, { hostedRun, recordedRun }) => {
       hostedRun.conclusion = recordedRun.conclusion = "success";
     }],
@@ -1189,6 +1253,60 @@ test("both Clarity routes admit the retained closure and refuse unpinned predece
           assert.deepEqual(refused.result.missingPrerequisites, [closureEvidence]);
         });
       }
+    });
+  }
+});
+
+test("both Clarity routes require exact scoped evidence for a replacement parked before opening", async t => {
+  const parkedRunId = 81200;
+  const predecessor = [parkedRunId, clarityExercise, [
+    { id: 81201, name: "clarity-staging-parked-worker-identity", metadata: { digest: "sha256:" + hash("new parked archive") } },
+    { id: 81202, name: "clarity-staging-closure", metadata: { digest: "sha256:" + hash("parked refusal archive") } },
+  ], { head_sha: priorRevision, conclusion: "failure", display_title: "Clarity staging " + hash("earlier approved scope") }];
+  async function candidate(t, workflow) {
+    const row = admissions.find(([name]) => name === workflow);
+    const [, mode, lane, inputs, proofs] = row;
+    const current = await admittedCase(t, [workflow, mode, lane, { ...inputs, ...clarityInputs(workflow, predecessor) },
+      [[closureEvidence, [predecessor]], ...proofs.filter(([name]) => name !== closureEvidence)]]);
+    const runPath = "actions/runs/" + parkedRunId;
+    const job = current.content[runPath + "/attempts/1/jobs?per_page=100"].jobs[0];
+    job.steps = [
+      { name: "Upload controlled Clarity preparation proof", number: 21, status: "completed", conclusion: "success" },
+      ...job.steps.map(step => {
+        if (step.name === "Open protected Worker route") return { ...step, conclusion: "failure" };
+        const skipped = ["Verify protected readiness", "Test protected Clarity journey", "Report protected traffic checkpoint"];
+        return skipped.includes(step.name) ? { ...step, conclusion: "skipped" } : step;
+      }),
+    ];
+    return { current, job, hostedRun: current.content[runPath], inventory: current.content[runPath + "/artifacts?per_page=100"] };
+  }
+  for (const workflow of [clarityExercise, diagnostic]) {
+    await t.test(workflow, async t => {
+      const { current } = await candidate(t, workflow);
+      const { result } = await current.invoke();
+      assert.equal(result.status, "ready_to_queue", JSON.stringify(result));
+    });
+  }
+  for (const [name, change, blocker = "prerequisite_unverified"] of [
+    ["missing preparation upload", ({ job }) => { job.steps.shift(); }],
+    ["ambiguous opening outcome", ({ job }) => {
+      job.steps.push({ ...job.steps.find(step => step.name === "Open protected Worker route"), conclusion: "cancelled" });
+    }],
+    ["contradictory traffic checkpoint", ({ job }) => {
+      job.steps.find(step => step.name === "Report protected traffic checkpoint").conclusion = "success";
+    }],
+    ["unscoped predecessor", ({ hostedRun }) => { hostedRun.display_title = "Clarity staging"; }],
+    ["substitute archived digest", ({ inventory }) => { inventory.artifacts[1].digest = "sha256:" + hash("substitute"); }],
+    ["unbound current scope", ({ current }) => { delete current.stage.evidence[closureEvidence].inputDigests.scope_sha256; }],
+    ["unapproved dispatch", ({ current }) => { current.stage.dispatchGrants = []; }, "preparatory_dispatch_unverified"],
+  ]) {
+    await t.test(name, async t => {
+      const state = await candidate(t, diagnostic);
+      change(state);
+      const { result } = await state.current.invoke();
+      assert.equal(result.status, "blocked");
+      assert.ok(result.blockers.includes(blocker), JSON.stringify(result));
+      if (blocker === "prerequisite_unverified") assert.deepEqual(result.missingPrerequisites, [closureEvidence]);
     });
   }
 });
@@ -1478,4 +1596,87 @@ test("D1 admission refuses a schedule that normalizes to midnight", async () => 
   assert.ok(liveTestCase(d1Exercise, "exercise", { ...inputs, scheduled_time_utc: "2027-03-02T00:00:00.000Z" }, times));
   assert.equal(liveTestCase(d1Exercise, "exercise", { ...inputs, scheduled_time_utc: "2027-03-01T24:00:00.000Z" }, times),
     undefined);
+});
+
+test("Clarity readiness refuses a private request whose dispatch scope input does not match", async t => {
+  const current = await fixture(t);
+  current.request.inputs.scope_sha256 = "e".repeat(64);
+  const { result } = await current.invoke();
+  assert.equal(result.status, "blocked");
+  assert.ok(result.blockers.includes("case_inputs_invalid"), JSON.stringify(result));
+});
+
+test("Clarity requires a distinct revision-bound grant and history for same-revision dispatches", async t => {
+  const current = await fixture(t);
+  const priorTitle = "Clarity staging " + hash("distinct prior scope");
+  const sameHead = [...clarityFixed.slice(0, 3), { head_sha: revision, conclusion: "failure", display_title: priorTitle }];
+  current.request.inputs = clarityInputs(diagnostic, sameHead);
+  addProof(current, closureEvidence, [sameHead]);
+  const prior = current.content["actions/runs/" + previousRunId];
+  const setHistory = rows => {
+    current.content[revisionHistoryPath(clarityExercise)] = { total_count: rows.length, workflow_runs: rows };
+  };
+  const grant = current.stage.dispatchGrants[0];
+  const rebind = () => {
+    grant.inputDigests = Object.fromEntries(Object.entries(current.request.inputs).map(([name, value]) => [name, hash(String(value))]));
+  };
+  rebind();
+  assert.ok((await current.invoke()).result.blockers.includes("prerequisite_unverified"));
+  current.request.inputs.allow_same_revision = true;
+  assert.ok((await current.invoke()).result.blockers.includes("preparatory_dispatch_unverified"));
+  rebind();
+  delete grant.revision;
+  assert.ok((await current.invoke()).result.blockers.includes("preparatory_dispatch_unverified"));
+  grant.revision = revision;
+  const { result: missing } = await current.invoke();
+  assert.equal(missing.status, "blocked", JSON.stringify(missing));
+  assert.ok(missing.blockers.includes("prerequisite_unverified"));
+  setHistory([{ ...prior }]);
+  const { result: ready } = await current.invoke();
+  assert.equal(ready.status, "ready_to_queue", JSON.stringify(ready));
+  setPending(current, ready.approvalKey);
+  assert.equal((await current.invoke()).result.status, "awaiting_environment_review");
+
+  for (const [label, listed] of [
+    ["missing", []],
+    ["different title", [{ ...prior, display_title: "Clarity staging " + hash("different scope") }]],
+    ["different conclusion", [{ ...prior, conclusion: "success" }]],
+    ["different status", [{ ...prior, status: "in_progress" }]],
+    ["different attempt", [{ ...prior, run_attempt: 2 }]],
+  ]) {
+    setHistory(listed);
+    const { result } = await current.invoke();
+    assert.equal(result.status, "blocked", label);
+    assert.ok(result.blockers.includes("prerequisite_unverified"), label);
+  }
+  prior.display_title = "Clarity staging " + scope;
+  setHistory([{ ...prior, display_title: priorTitle }]);
+  assert.ok((await current.invoke()).result.blockers.includes("prerequisite_unverified"));
+  setHistory([{ ...prior }]);
+  assert.ok((await current.invoke()).result.blockers.includes("dispatch_history_unverified"));
+  prior.display_title = "Clarity certification";
+  setHistory([{ ...prior }]);
+  assert.ok((await current.invoke()).result.blockers.includes("prerequisite_unverified"));
+  prior.display_title = priorTitle;
+  setHistory([{ ...prior }, { ...prior }]);
+  const { result: duplicate } = await current.invoke();
+  assert.equal(duplicate.status, "blocked");
+  assert.ok(duplicate.blockers.includes("dispatch_history_unverified"));
+  setHistory([{ ...prior }]);
+  current.stage.lease.dispatch.receipt.inputsSha256 = hash("different reviewed inputs");
+  assert.ok((await current.invoke()).result.blockers.includes("dispatch_receipt_unverified"));
+});
+
+test("document-only Clarity admission requires Access and refuses a simultaneous tag", async t => {
+  const current = await fixture(t);
+  current.request.inputs.inspect_application_documents = true;
+  current.stage.dispatchGrants[0].inputDigests.inspect_application_documents = hash("true");
+  const { result: missing } = await current.invoke();
+  assert.deepEqual(missing.missingCredentials, accessSlots);
+  configureSlots(current, ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_DEPLOY_API_TOKEN", ...accessSlots], { DEPLOY_URL: privateOrigin });
+  const { result: ready } = await current.invoke();
+  assert.equal(ready.status, "ready_to_queue", JSON.stringify(ready));
+  assert.equal(ready.inputsSha256, submittedInputsDigest({ expected_revision: revision, ...current.request.inputs }));
+  current.request.inputs.inspect_provider_tag = true;
+  assert.ok((await current.invoke()).result.blockers.includes("case_inputs_invalid"));
 });

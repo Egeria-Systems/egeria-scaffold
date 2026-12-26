@@ -57,19 +57,21 @@ function workflowDefinition(file, path) {
 async function readPredecessors(description) {
   const references = evidenceRuns(description);
   const byRun = new Map(references.map(ref => [ref.id, ref]));
-  const entries = await Promise.all([...byRun].map(async ([id, { revision, skippedJob, sharedNames, review }]) => {
+  const entries = await Promise.all([...byRun].map(async ([id, { revision, skippedJob, sharedNames, review, historicalWorkflow }]) => {
     const path = "actions/runs/" + id;
-    const [run, artifacts, ancestry, jobs, sharedArtifacts, approvals] = await Promise.all([
+    const [run, artifacts, ancestry, jobs, sharedArtifacts, approvals, workflow] = await Promise.all([
       get(path),
       get(path + "/artifacts?per_page=100"),
       revision === description.context.revision ? undefined :
         get("compare/" + revision + "..." + description.context.revision + "?per_page=1"),
-      skippedJob ? get(path + "/attempts/1/jobs?per_page=3") : undefined,
+      historicalWorkflow ? get(path + "/attempts/1/jobs?per_page=100") :
+        skippedJob ? get(path + "/attempts/1/jobs?per_page=3") : undefined,
       Promise.all(sharedNames.map(async name => [name,
         await get("actions/artifacts?name=" + encodeURIComponent(name) + "&per_page=100")])),
       review ? get(path + "/approvals") : undefined,
+      historicalWorkflow ? get("actions/workflows/" + historicalWorkflow) : undefined,
     ]);
-    return [id, { run, artifacts, ancestry, jobs, approvals, sharedArtifacts: new Map(sharedArtifacts) }];
+    return [id, { run, artifacts, ancestry, jobs, approvals, workflow, sharedArtifacts: new Map(sharedArtifacts) }];
   }));
   return new Map(entries);
 }

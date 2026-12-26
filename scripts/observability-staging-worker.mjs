@@ -5,6 +5,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   readAnalyticsCertificationWorker,
+  readAnalyticsCertificationWorkerDeployment,
   updateAnalyticsCertificationWorkerRoute,
 } from "./analytics-certification-provider-receipt.mjs";
 import { isAnalyticsWorkersDevHostname, requireAnalyticsStagingOrigin } from "./lib/analytics-staging-origin.mjs";
@@ -185,7 +186,8 @@ export function readObservabilityCleanupVersion(output) {
   return matches[0][1];
 }
 
-export function createObservabilityStagingWorker({ origin, revision, accountId, deploymentToken, cleanupTag, controlPlaneFetch = fetch }) {
+export function createObservabilityStagingWorker({ origin, revision, accountId, deploymentToken, cleanupTag,
+  deploymentMetadataOnly = false, controlPlaneFetch = fetch }) {
   const { hostname } = requireObservabilityStagingOrigin(origin);
   if (!revisionPattern.test(revision ?? "") || !/^[a-f0-9]{32}$/u.test(accountId ?? "") ||
       !/^\S+$/u.test(deploymentToken ?? "")) throw stagingError("WORKER_INVALID");
@@ -208,7 +210,10 @@ export function createObservabilityStagingWorker({ origin, revision, accountId, 
     if (hostname !== `${workerName}.${result?.subdomain}.workers.dev`) throw stagingError("WORKER_INVALID");
   };
   const readWorker = async () => {
-    const worker = await readAnalyticsCertificationWorker(request, endpoint, headers);
+    // The document diagnostic must not request the Worker script content.
+    const worker = deploymentMetadataOnly ?
+      readAnalyticsCertificationWorkerDeployment({ success: true, result: await api(`${endpoint}/deployments`) }) :
+      await readAnalyticsCertificationWorker(request, endpoint, headers);
     if (!worker) throw stagingError("WORKER_INVALID");
     return worker;
   };
@@ -231,10 +236,20 @@ export function createObservabilityStagingWorker({ origin, revision, accountId, 
       throw stagingError(error?.code === "OBSERVABILITY_STAGING_CLEANUP_TAG_MISMATCH" ? "CLEANUP_TAG_MISMATCH" : "WORKER_INVALID");
     }
   };
-  const setRoute = (workerIdentity, enabled) => updateAnalyticsCertificationWorkerRoute(request, endpoint, headers, {
-    context: { headSha: workerIdentity.headSha, environment: workerName, hostname, worker: workerName },
-    workerIdentity, enabled,
-  });
+  const setRoute = async (workerIdentity, enabled) => {
+    if (!deploymentMetadataOnly) {
+      return updateAnalyticsCertificationWorkerRoute(request, endpoint, headers, {
+        context: { headSha: workerIdentity.headSha, environment: workerName, hostname, worker: workerName },
+        workerIdentity, enabled,
+      });
+    }
+    const { worker } = workerIdentity;
+    if (!sameWorker(worker, await readWorker())) throw stagingError("WORKER_INVALID");
+    if (enabled) await requireRoute(false);
+    await api(`${endpoint}/subdomain`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled, previews_enabled: false }) });
+    await verifyRoute(worker, enabled);
+  };
   const verifyRoute = async (worker, enabled) => {
     if (!sameWorker(worker, await readWorker())) throw stagingError("WORKER_INVALID");
     await requireRoute(enabled);
@@ -279,6 +294,12 @@ export function createObservabilityStagingWorker({ origin, revision, accountId, 
     open: guarded(async (recorded) => {
       const selected = requireObservabilityStagingIdentity(recorded, hostname, revision);
       await inspect(selected.worker, false, secretNames);
+      await setRoute(selected, true);
+    }),
+    openRetainedDocuments: guarded(async (recorded) => {
+      if (!deploymentMetadataOnly) throw stagingError("WORKER_INVALID");
+      const selected = requireObservabilityStagingIdentity(recorded, hostname, revision);
+      await inspect(selected.worker, false, []);
       await setRoute(selected, true);
     }),
     close: guarded(async (recorded) => setRoute(requireObservabilityStagingIdentity(recorded, hostname, revision), false)),
@@ -337,18 +358,25 @@ export function selectObservabilityStagingArtifact(list, run, name, expectedArti
 
 export function readGitHubEvidence(token, directory) {
   if (!/^\S+$/u.test(token ?? "")) throw stagingError("PREDECESSOR_INVALID");
-  const base = `https://api.github.com/repos/${repository}/actions`;
+  const repositoryBase = `https://api.github.com/repos/${repository}`;
+  const base = repositoryBase + "/actions";
   const headers = { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" };
   const request = (url, requestHeaders, redirect = "error") => fetch(url, {
     headers: requestHeaders, redirect, signal: AbortSignal.timeout(10000),
   });
-  const read = async (path) => {
-    const response = await request(`${base}/${path}`, headers);
+  const readRepository = async (path) => {
+    const response = await request(`${repositoryBase}/${path}`, headers);
     if (!response.ok) throw stagingError("PREDECESSOR_INVALID");
     return response.json();
   };
+  const read = path => readRepository("actions/" + path);
   return {
     readRun: (id) => read(`runs/${id}`),
+    readWorkflow: name => read("workflows/" + encodeURIComponent(name)),
+    readApprovals: id => read("runs/" + encodeURIComponent(id) + "/approvals"),
+    readWorkflowRuns: (name, head) => read("workflows/" + encodeURIComponent(name) + "/runs?" +
+      new URLSearchParams({ event: "workflow_dispatch", head_sha: head, per_page: "100" })),
+    readMain: () => readRepository("git/ref/heads/main"),
     async readAttemptJobs(id, attempt) {
       if (!Number.isSafeInteger(id) || id < 1 || !Number.isSafeInteger(attempt) || attempt < 1) {
         throw stagingError("PREDECESSOR_INVALID");
