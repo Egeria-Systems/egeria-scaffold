@@ -1,6 +1,9 @@
 import { requireD1ScheduleWindow } from "../application-persistence-staging.mjs";
 import { requireQueueContinuationArtifacts } from "../background-job-delivery-staging-predecessor.mjs";
-import { clarityStagingPredecessor } from "../clarity-staging.mjs";
+import {
+  clarityCertificationWorkflow, clarityPredecessorArtifacts, clarityPreflightWorkflow, clarityRunTitle, clarityWorkflows,
+  parseClarityPredecessorEvidence, verifyClarityPredecessorRun,
+} from "../clarity-staging.mjs";
 import { parseStagingReconciliationScope, reconciliationArtifactNames, requireOriginalDeployArtifacts,
   requireReconciliationArtifacts, requireStagingReview } from "../deployment-cloudflare-staging.mjs";
 import { requireObservabilityStagingOrigin, selectObservabilityStagingArtifact } from "../observability-staging-worker.mjs";
@@ -23,7 +26,7 @@ const d1Baseline = "application-persistence-baseline.yml";
 const d1Exercise = "application-persistence-certification.yml";
 const combined = "deployment-cloudflare-certification.yml";
 const deployJob = "verify-and-deploy";
-const clarityPreflight = "clarity-staging-preflight-diagnostic.yml";
+const clarityPreflight = clarityPreflightWorkflow;
 
 // Input definitions, defaults and slot references come from the exact hosted workflow YAML.
 export const liveTestRoutes = new Map([
@@ -32,7 +35,7 @@ export const liveTestRoutes = new Map([
   [observability, integration, [deployJob], ["exercise", "cleanup", "reconcile", "baseline"], true],
   [calendly, integration, [deployJob], ["exercise"]],
   [web3forms, integration, [deployJob], ["exercise"]],
-  [clarityStagingPredecessor.workflow, integration, [deployJob], ["exercise"]],
+  [clarityCertificationWorkflow, integration, [deployJob], ["exercise"]],
   [clarityPreflight, integration, ["inspect-preflight"], ["inspect"]],
   ["synthetic-client-journey.yml", synthetic, [deployJob], ["exercise"]],
   [topology, queue, ["inspect-topology"], ["inspect"]],
@@ -65,24 +68,6 @@ const calendlyArtifacts = [
 const fixedCalendly = {
   workflow: calendly, id: 47917238124, revision: "80b0ae1cc489160694f57ce92223db3bf8fb37a9", strictAncestor: true,
   artifacts: calendlyArtifacts.map((artifact, index) => ({ ...artifact, id: [16107973993, 16107762964][index] })),
-};
-const clarityArtifacts = [clarityStagingPredecessor.parkedArtifact, clarityStagingPredecessor.closureArtifact];
-const fixedClarity = {
-  workflow: clarityStagingPredecessor.workflow,
-  id: clarityStagingPredecessor.id,
-  revision: clarityStagingPredecessor.revision,
-  conclusions: [clarityStagingPredecessor.conclusion],
-  strictAncestor: true,
-  artifacts: clarityArtifacts,
-  validateArtifactInventory(inventory) {
-    for (const { id, name, digest } of clarityArtifacts) {
-      const matching = inventory.filter(item => item?.id === id || item?.name === name);
-      const [archive] = matching;
-      if (matching.length !== 1 || archive.id !== id || archive.name !== name || archive.digest !== "sha256:" + digest) {
-        throw new Error("CLARITY_STAGING_PREDECESSOR_INVALID");
-      }
-    }
-  },
 };
 const calendlyRetry = {
   workflow: calendly, id: 47798686605, revision: "46bb563a465263915ed492207952743aa7f366a2",
@@ -236,6 +221,40 @@ function deploymentCase(mode, inputs, revision) {
   return requirements;
 }
 
+function clarityCase(mode, inputs, scopeSha256) {
+  if (inputs.scope_sha256 !== scopeSha256 || !/^[a-f0-9]{64}$/u.test(inputs.scope_sha256 ?? "") ||
+      typeof inputs.allow_same_revision !== "boolean" ||
+      (inputs.inspect_provider_tag === true && inputs.inspect_application_documents === true)) return undefined;
+  let descriptor;
+  try {
+    descriptor = parseClarityPredecessorEvidence(inputs.predecessor_evidence);
+  } catch {
+    return undefined;
+  }
+  const artifacts = [descriptor.parkedArtifact, descriptor.closureArtifact].map(({ id, sha256 }, index) =>
+    ({ id, name: clarityPredecessorArtifacts[index], digest: "sha256:" + sha256 }));
+  const requirement = {
+    name: "clarity-closure",
+    bind: ["scope_sha256", "predecessor_evidence"],
+    runs: [{
+      workflow: clarityCertificationWorkflow, id: descriptor.runId, revision: descriptor.headSha,
+      conclusions: ["success", "failure"], strictAncestor: !inputs.allow_same_revision, artifacts,
+      validateArtifactInventory(inventory) {
+        for (const { id, name, digest } of artifacts) {
+          const matching = inventory.filter(item => item?.id === id || item?.name === name);
+          if (matching.length !== 1 || matching[0].id !== id || matching[0].name !== name || matching[0].digest !== digest) {
+            throw new Error("CLARITY_STAGING_PREDECESSOR_INVALID");
+          }
+        }
+      },
+      validateHistoricalRun(item, context) {
+        verifyClarityPredecessorRun(item, { ...context, descriptor, allowSameRevision: inputs.allow_same_revision });
+      },
+    }],
+  };
+  return [requirement, ...(mode === "exercise" || inputs.inspect_provider_tag === true ? [{ name: "clarity-settings" }] : [])];
+}
+
 export function liveTestCase(workflow, mode, inputs, times) {
   let requirements;
   switch (workflow) {
@@ -256,10 +275,9 @@ export function liveTestCase(workflow, mode, inputs, times) {
     case web3forms:
       requirements = [{ name: "calendly-closure", runs: [fixedCalendly] }, { name: "web3forms-form" }];
       break;
-    case clarityStagingPredecessor.workflow:
+    case clarityCertificationWorkflow:
     case clarityPreflight:
-      requirements = [{ name: "clarity-closure", runs: [fixedClarity] }];
-      if (mode === "exercise" || inputs.inspect_provider_tag === true) requirements.push({ name: "clarity-settings" });
+      requirements = clarityCase(mode, inputs, times.scopeSha256);
       break;
     case "synthetic-client-journey.yml":
       if (!/^[a-f0-9]{32}$/u.test(inputs.cloudflare_web_analytics_site_token)) return undefined;
@@ -323,6 +341,10 @@ export function runHistories({ context, request, inputs }) {
       { workflow, query: { branch: "main" }, expected: current },
     ];
   }
+  if (clarityWorkflows.includes(workflow)) return clarityWorkflows.map(name => ({
+    workflow: name, query: { head_sha: revision }, title: clarityRunTitle(inputs.scope_sha256),
+    expected: name === workflow ? current : [],
+  }));
   if (workflow === combined) return [{
     workflow, query: { head_sha: revision, created: request.scope.startsAt + ".." + request.scope.endsAt },
     title: deploymentTitle(mode, inputs.authority_sha256), expected: current,
@@ -392,7 +414,7 @@ export function stagingConfigurationMatches(description, values, environment) {
       const check = usesAnalyticsOrigin ? requireAnalyticsStagingOrigin : requireObservabilityStagingOrigin;
       const { hostname } = check(values.get("DEPLOY_URL"));
       const validClarity = /^[a-z0-9]{8,32}$/u.test(values.get("MICROSOFT_CLARITY_PROJECT_ID") ?? "");
-      if (context.workflow === clarityStagingPredecessor.workflow ||
+      if (context.workflow === clarityCertificationWorkflow ||
           (context.workflow === clarityPreflight && description.inputs?.inspect_provider_tag === true)) return validClarity;
       if (context.workflow === analytics && context.case === "exercise") {
         return /^G-[A-Z0-9]{6,20}$/u.test(values.get("GOOGLE_ANALYTICS_MEASUREMENT_ID") ?? "") &&
@@ -411,8 +433,12 @@ const analyticsBuild = ["GOOGLE_ANALYTICS_MEASUREMENT_ID", "GOOGLE_SEARCH_CONSOL
 const betterStack = ["BETTER_STACK_INGESTING_HOST", "BETTER_STACK_SOURCE_TOKEN"];
 
 export function requiredHostedSlots(workflow, mode, references, slotValues, inputs) {
-  if (workflow === clarityPreflight && inputs?.inspect_provider_tag !== true) {
-    return { ...references, variables: references.variables.filter(name => name !== "MICROSOFT_CLARITY_PROJECT_ID") };
+  if (workflow === clarityPreflight) {
+    return {
+      secrets: inputs?.inspect_application_documents === true ? references.secrets : references.secrets.filter(name => !access.includes(name)),
+      variables: inputs?.inspect_provider_tag === true ? references.variables :
+        references.variables.filter(name => name !== "MICROSOFT_CLARITY_PROJECT_ID"),
+    };
   }
   if (workflow === analytics) {
     let omitted = [];

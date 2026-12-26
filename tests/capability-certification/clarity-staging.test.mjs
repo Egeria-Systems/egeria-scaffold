@@ -7,6 +7,8 @@ import { test } from "node:test";
 
 import {
   createClarityStagingWorker,
+  parseClarityPredecessorEvidence,
+  verifyClarityProtectedDispatch,
   readClarityBrowserReceipt,
   readClarityStagingPredecessor,
   readClarityTrafficCheckpoint,
@@ -21,6 +23,7 @@ const predecessor = {
   run_attempt: 1,
   status: "completed",
   workflow_id: 445402330, conclusion: "failure",
+  created_at: "2026-12-16T15:00:00Z", updated_at: "2026-12-16T16:00:00Z",
   head_sha: "53c0dc55843ace8e8176ccb30cf63b50fc196c96",
   repository: { full_name: repository },
   head_repository: { full_name: repository },
@@ -56,6 +59,14 @@ const closure = {
   workerSecretCount: 0, anonymousStatus: 403,
 };
 
+const descriptor = { runId: predecessor.id, headSha: predecessor.head_sha, jobId: 153591583381,
+  parkedArtifact: { id: 17024149201, sha256: "378a87dba35e03fd732ccb6255447cfbe7564a8937583e7040875fee37a36a7e" },
+  closureArtifact: { id: 17024671102, sha256: "8fbe716f2719427daea6e152b10e644e46f5e69e4b92688aaab04fd0fe25ec18" } };
+const predecessorEvidence = JSON.stringify(descriptor);
+const context = { origin, revision, predecessorEvidence, before: Date.parse("2026-12-24T01:00:00Z"),
+  reviewerId: 43, environmentId: 42 };
+const review = { state: "approved", user: { id: 43 }, environments: [{ name: "integration-test-deploy", id: 42 }] };
+
 function evidenceFixture({ run = predecessor, closed = closure, ancestor = true, changeJobs = result => result } = {}) {
   const downloads = [];
   return {
@@ -64,6 +75,8 @@ function evidenceFixture({ run = predecessor, closed = closure, ancestor = true,
       assert.equal(id, "49839793013");
       return run;
     },
+    async readWorkflow() { return { id: predecessor.workflow_id, path: predecessor.path, state: "active" }; },
+    async readApprovals() { return [review]; },
     async requireAncestor(head) {
       assert.equal(head, predecessor.head_sha);
       return ancestor;
@@ -76,9 +89,9 @@ function evidenceFixture({ run = predecessor, closed = closure, ancestor = true,
         status: "completed", conclusion: "failure", steps: protectedSteps,
       }] });
     },
-    async readArtifact(run, name, member, revisionNamed, id, digest) {
+    async readArtifact(selected, name, member, revisionNamed, id, digest) {
       downloads.push([name, member, revisionNamed, id, digest]);
-      assert.deepEqual(run, predecessor);
+      assert.deepEqual(selected, run);
       return name === "clarity-staging-parked-worker-identity" ? parked : closed;
     },
   };
@@ -86,7 +99,7 @@ function evidenceFixture({ run = predecessor, closed = closure, ancestor = true,
 
 test("admits the verified closed Clarity deployment using both mandatory archive digests", async () => {
   const evidence = evidenceFixture();
-  assert.deepEqual(await readClarityStagingPredecessor({ origin, revision }, evidence), parked);
+  assert.deepEqual(await readClarityStagingPredecessor(context, evidence), parked);
   assert.deepEqual(evidence.downloads, [
     ["clarity-staging-parked-worker-identity", "worker-identity.json", false, 17024149201,
       "378a87dba35e03fd732ccb6255447cfbe7564a8937583e7040875fee37a36a7e"],
@@ -108,12 +121,12 @@ test("rejects another run, revision, workflow or attempt before obtaining an arc
   ];
   for (const changes of conflictingRuns) {
     const evidence = evidenceFixture({ run: { ...predecessor, ...changes } });
-    await assert.rejects(readClarityStagingPredecessor({ origin, revision }, evidence), { code: "CLARITY_STAGING_PREDECESSOR_INVALID" });
+    await assert.rejects(readClarityStagingPredecessor(context, evidence), { code: "CLARITY_STAGING_PREDECESSOR_INVALID" });
     assert.deepEqual(evidence.downloads, []);
   }
   for (const [candidate, ancestor] of [[predecessor.head_sha, true], [revision, false]]) {
     const evidence = evidenceFixture({ ancestor });
-    await assert.rejects(readClarityStagingPredecessor({ origin, revision: candidate }, evidence), { code: "CLARITY_STAGING_PREDECESSOR_INVALID" });
+    await assert.rejects(readClarityStagingPredecessor({ ...context, revision: candidate }, evidence), { code: "CLARITY_STAGING_PREDECESSOR_INVALID" });
     assert.deepEqual(evidence.downloads, []);
   }
 });
@@ -137,7 +150,7 @@ test("rejects incomplete or ambiguous protected job evidence before either archi
   ];
   for (const changeJobs of rejects) {
     const evidence = evidenceFixture({ changeJobs });
-    await assert.rejects(readClarityStagingPredecessor({ origin, revision }, evidence), { code: "CLARITY_STAGING_PREDECESSOR_INVALID" });
+    await assert.rejects(readClarityStagingPredecessor(context, evidence), { code: "CLARITY_STAGING_PREDECESSOR_INVALID" });
     assert.deepEqual(evidence.downloads, []);
   }
 });
@@ -152,7 +165,7 @@ test("an open, replaced, secret-bearing or anonymously accessible Worker cannot 
     { anonymousStatus: 200 },
   ];
   for (const delta of changes) {
-    await assert.rejects(readClarityStagingPredecessor({ origin, revision }, evidenceFixture({ closed: { ...closure, ...delta } })),
+    await assert.rejects(readClarityStagingPredecessor(context, evidenceFixture({ closed: { ...closure, ...delta } })),
       { code: "CLARITY_STAGING_PREDECESSOR_INVALID" });
   }
 });
@@ -162,7 +175,7 @@ test("deployment recording uses the same parked predecessor binding before check
     versionId: "44444444-4444-4444-8444-444444444444" };
   const seen = [];
   const worker = createClarityStagingWorker({
-    origin, revision, accountId: "1".repeat(32), deploymentToken: "synthetic",
+    origin, revision, predecessorHead: predecessor.head_sha, accountId: "1".repeat(32), deploymentToken: "synthetic",
     controlPlaneFetch: async (url, { method = "GET" }) => {
       assert.equal(method, "GET");
       const path = new URL(url).pathname;
@@ -296,7 +309,8 @@ test("the checkpoint command emits closed-schema failure evidence without exposi
   const runCommand = () => spawnSync(process.execPath, ["scripts/clarity-staging.mjs", "browser-checkpoint"], {
     encoding: "utf8",
     env: { RUNNER_TEMP: root, GITHUB_REPOSITORY: repository, GITHUB_REF: "refs/heads/main",
-      GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_RUN_ATTEMPT: "1", GITHUB_SHA: revision,
+      GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_RUN_ATTEMPT: "1", GITHUB_RUN_ID: "991", GITHUB_SHA: revision,
+      SCOPE_SHA256: "d".repeat(64), PREDECESSOR_EVIDENCE: predecessorEvidence, ALLOW_SAME_REVISION: "false",
       EXPECTED_REVISION: revision, DEPLOY_URL: origin },
   });
   const tagUpgrade = { ...checkpoint, lanes: { tag: 101, sdk: "not-attempted", collection: "not-attempted" } };
@@ -428,7 +442,8 @@ test("the ready command emits bounded health failure evidence without exposing i
   const result = spawnSync(process.execPath, ["--import", preload, "scripts/clarity-staging.mjs", "ready"], {
     encoding: "utf8", timeout: 12_000,
     env: { RUNNER_TEMP: root, GITHUB_REPOSITORY: repository, GITHUB_REF: "refs/heads/main",
-      GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_RUN_ATTEMPT: "1", GITHUB_SHA: revision,
+      GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_RUN_ATTEMPT: "1", GITHUB_RUN_ID: "991", GITHUB_SHA: revision,
+      SCOPE_SHA256: "d".repeat(64), PREDECESSOR_EVIDENCE: predecessorEvidence, ALLOW_SAME_REVISION: "false",
       EXPECTED_REVISION: revision, DEPLOY_URL: origin, CF_ACCESS_CLIENT_ID: "private-client-id",
       CF_ACCESS_CLIENT_SECRET: "private-client-secret" },
   });
@@ -443,4 +458,248 @@ test("the ready command emits bounded health failure evidence without exposing i
     "Clarity readiness checkpoint " + JSON.stringify({ anonymousStatus: 403, attempts: expectedAttempts }) +
     "\nCLARITY_STAGING_READINESS_UNVERIFIED\n");
   await assert.rejects(readFile(join(directory, "readiness.json")), { code: "ENOENT" });
+});
+
+test("admits a second closed Clarity predecessor by ordered roles and pins both archive digests", async () => {
+  const next = { ...predecessor, id: 51398970756, head_sha: "86a015b6872785f32c9612fbef9581a55ae16ef8",
+    conclusion: "success", created_at: "2026-12-23T16:00:00Z", updated_at: "2026-12-23T18:30:44Z" };
+  const descriptor = { runId: next.id, headSha: next.head_sha, jobId: 158836462356,
+    parkedArtifact: { id: 17693827356, sha256: "e39a58db7c4107e2fe052ab013993386d25d4159cb75fbb5a136f94a523b5730" },
+    closureArtifact: { id: 17692599588, sha256: "350ddeaef5399b8da868e1779d5791375334ad183f6e67da9d8083e017786ff8" } };
+  const selected = { ...parked, headSha: next.head_sha };
+  const steps = [
+    { number: 40, name: "Upload controlled Clarity preparation proof", conclusion: "success", status: "completed" },
+    ...protectedSteps.map((step, index) => ({ ...step, number: 41 + index * 2, conclusion: "success" })),
+  ];
+  const args = { origin, revision, predecessorEvidence: JSON.stringify(descriptor),
+    before: Date.parse("2026-12-24T01:00:00Z"), reviewerId: 43, environmentId: 42 };
+  const downloads = [];
+  const evidence = {
+    async readRun(runId) {
+      assert.equal(String(runId), String(next.id));
+      return next;
+    },
+    async readWorkflow(name) {
+      assert.equal(name, "clarity-certification.yml");
+      return { id: next.workflow_id, path: next.path, state: "active" };
+    },
+    async requireAncestor(head) { return head === next.head_sha; },
+    async readApprovals() { return [{ state: "approved", user: { id: 43 },
+      environments: [{ name: "integration-test-deploy", id: 42 }] }]; },
+    async readAttemptJobs() { return { total_count: 1, jobs: [{ id: descriptor.jobId, name: "verify-and-deploy",
+      run_id: next.id, run_attempt: 1, head_sha: next.head_sha, status: "completed", conclusion: "success", steps }] }; },
+    async readArtifact(_run, _name, _member, _revisionNamed, id, digest) {
+      downloads.push({ id, sha256: digest });
+      return id === descriptor.parkedArtifact.id ? selected : { ...closure, ...selected };
+    },
+  };
+  assert.deepEqual(await readClarityStagingPredecessor(args, evidence), selected);
+  assert.deepEqual(downloads, [descriptor.parkedArtifact, descriptor.closureArtifact]);
+});
+
+test("canonical Clarity predecessors refuse unsafe identifiers, duplicate keys and noncanonical text", () => {
+  assert.deepEqual(parseClarityPredecessorEvidence(predecessorEvidence), descriptor);
+  const changes = [
+    { runId: 0 }, { runId: "49839793013" }, { jobId: Number.MAX_SAFE_INTEGER + 1 },
+    { headSha: predecessor.head_sha.toUpperCase() }, { unreviewed: true },
+    { parkedArtifact: { ...descriptor.parkedArtifact, sha256: "D".repeat(64) } },
+    { parkedArtifact: { ...descriptor.parkedArtifact, id: descriptor.closureArtifact.id } },
+  ];
+  for (const input of [...changes.map(change => JSON.stringify({ ...descriptor, ...change })),
+    " " + predecessorEvidence, JSON.stringify(descriptor, null, 2),
+    predecessorEvidence.replace('"jobId":', '"jobId":153591583381,"jobId":'), "x".repeat(513)]) {
+    assert.throws(() => parseClarityPredecessorEvidence(input), { code: "CLARITY_STAGING_PREDECESSOR_INVALID" });
+  }
+});
+
+test("same-revision predecessors require distinct earlier authority, history and native review", async () => {
+  const sameHead = { ...context, revision: descriptor.headSha, currentRunId: 7632 };
+  const allowed = { ...sameHead, allowSameRevision: true };
+  assert.deepEqual(await readClarityStagingPredecessor(allowed, evidenceFixture()), parked);
+  for (const attempt of [sameHead, { ...allowed, currentRunId: descriptor.runId },
+    { ...allowed, before: Date.parse(predecessor.updated_at) }, { ...allowed, before: NaN },
+    { ...allowed, reconciledAt: Date.parse(predecessor.created_at) }, { ...allowed, reviewerId: 44 },
+    { ...allowed, environmentId: 44 }]) {
+    const evidence = evidenceFixture();
+    await assert.rejects(readClarityStagingPredecessor(attempt, evidence), { code: "CLARITY_STAGING_PREDECESSOR_INVALID" });
+    assert.deepEqual(evidence.downloads, []);
+  }
+  const reordered = evidenceFixture({ changeJobs: result => {
+    result.jobs[0].steps = result.jobs[0].steps.map(step => step.name === "Verify protected readiness" ? { ...step, number: 29 } : step);
+    return result;
+  } });
+  await assert.rejects(readClarityStagingPredecessor(allowed, reordered), { code: "CLARITY_STAGING_PREDECESSOR_INVALID" });
+  assert.deepEqual(reordered.downloads, []);
+});
+
+test("the protected runner requires its first current main dispatch and excludes repeated scoped titles across both workflows", async () => {
+  const workflow = "clarity-certification.yml";
+  const scopeSha256 = "d".repeat(64);
+  const currentRunId = 7632;
+  const title = "Clarity staging " + scopeSha256;
+  const current = { ...predecessor, id: currentRunId, head_sha: revision, conclusion: null,
+    created_at: "2026-12-24T00:00:00Z", status: "in_progress", display_title: title };
+  const dispatch = { revision, scopeSha256, currentRunId, descriptor };
+  const deadline = Date.parse("2026-12-24T00:01:00Z");
+  const baseline = {
+    async readRun(id) { assert.equal(id, String(currentRunId)); return current; },
+    async readWorkflow() { return { id: current.workflow_id, path: current.path, state: "active" }; },
+    async readMain() { return { ref: "refs/heads/main", object: { type: "commit", sha: revision } }; },
+    async readApprovals() { return [review]; },
+    async readWorkflowRuns(name) { return name === workflow ?
+      { total_count: 1, workflow_runs: [current] } : { total_count: 0, workflow_runs: [] }; },
+  };
+  assert.equal((await verifyClarityProtectedDispatch(dispatch, workflow, baseline, deadline)).before, Date.parse(current.created_at));
+  for (const changes of [
+    { async readRun() { return { ...current, run_attempt: 2 }; } },
+    { async readRun() { return { ...current, status: "completed" }; } },
+    { async readRun() { return { ...current, display_title: "some other effect" }; } },
+    { async readMain() { return { ref: "refs/heads/main", object: { type: "commit", sha: predecessor.head_sha } }; } },
+    { async readApprovals() { return []; } },
+    { async readWorkflowRuns() { return { total_count: 1, workflow_runs: [] }; } },
+    { async readWorkflowRuns(name) { return name === workflow ? baseline.readWorkflowRuns(name) :
+      { total_count: 1, workflow_runs: [{ id: 7633, display_title: title }] }; } },
+  ]) await assert.rejects(verifyClarityProtectedDispatch(dispatch, workflow, { ...baseline, ...changes }, deadline));
+  await assert.rejects(verifyClarityProtectedDispatch({ ...dispatch, currentRunId: descriptor.runId }, workflow, baseline, deadline));
+});
+
+test("same-revision protected dispatch requires the exact prior certification history", async () => {
+  const certification = "clarity-certification.yml";
+  const diagnostic = "clarity-staging-preflight-diagnostic.yml";
+  const scopeSha256 = "d".repeat(64);
+  const title = "Clarity staging " + scopeSha256;
+  const prior = { ...predecessor, display_title: "Clarity staging " + "e".repeat(64) };
+  const currentRunId = 7632;
+  const current = { ...prior, id: currentRunId, path: ".github/workflows/" + diagnostic, workflow_id: 445402331,
+    created_at: "2026-12-24T00:00:00Z", status: "in_progress", conclusion: null, display_title: title };
+  const dispatch = { ...context, revision: prior.head_sha, currentRunId, scopeSha256, descriptor, allowSameRevision: true };
+  const now = Date.parse("2026-12-24T00:01:00Z");
+  const fixture = (listed, observed = prior) => {
+    const evidence = evidenceFixture({ run: observed });
+    const reads = [];
+    return {
+      ...evidence, reads,
+      async readRun(id) {
+        reads.push(id);
+        return id === String(currentRunId) ? current : evidence.readRun(id);
+      },
+      async readWorkflow(name) {
+        return name === certification ? evidence.readWorkflow() :
+          { id: current.workflow_id, path: current.path, state: "active" };
+      },
+      async readMain() { return { ref: "refs/heads/main", object: { type: "commit", sha: prior.head_sha } }; },
+      async readWorkflowRuns(name) {
+        const rows = name === certification ? listed : [current];
+        return { total_count: rows.length, workflow_runs: rows };
+      },
+    };
+  };
+
+  for (const [label, listed, observed] of [
+    ["missing prior row", []],
+    ["disagreeing title", [{ ...prior, display_title: "Clarity staging " + "f".repeat(64) }]],
+    ["disagreeing conclusion", [{ ...prior, conclusion: "success" }]],
+    ["disagreeing status", [{ ...prior, status: "in_progress" }]],
+    ["disagreeing attempt", [{ ...prior, run_attempt: 2 }]],
+    ["duplicate prior row", [prior, prior]],
+    ["current scope reused in the independent read", [prior], { ...prior, display_title: title }],
+    ["legacy title on the same head", [{ ...prior, display_title: "Clarity certification" }],
+      { ...prior, display_title: "Clarity certification" }],
+  ]) {
+    const evidence = fixture(listed, observed);
+    await assert.rejects(verifyClarityProtectedDispatch(dispatch, diagnostic, evidence, now),
+      { code: "CLARITY_STAGING_DISPATCH_INVALID" }, label);
+    assert.deepEqual(evidence.downloads, []);
+  }
+  await assert.rejects(verifyClarityProtectedDispatch({ ...dispatch, allowSameRevision: false },
+    diagnostic, fixture([prior]), now), { code: "CLARITY_STAGING_DISPATCH_INVALID" });
+
+  const valid = fixture([prior]);
+  const verified = await verifyClarityProtectedDispatch(dispatch, diagnostic, valid, now);
+  assert.deepEqual(await readClarityStagingPredecessor(verified, valid), parked);
+  assert.deepEqual(valid.reads, [String(currentRunId), String(prior.id)]);
+});
+
+test("preparation proof records observed sources, toolchain, outcomes and the prepared manifest without retaining inputs", async t => {
+  const root = await mkdtemp(join(tmpdir(), "clarity-preparation-proof-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const runner = join(root, "runner");
+  const builder = join(root, "builder");
+  const generated = join(root, "generated");
+  const bin = join(root, "bin");
+  for (const directory of [runner, builder, generated, bin]) await mkdir(directory);
+  await mkdir(join(runner, "clarity-staging"));
+  const { createHash } = await import("node:crypto");
+  const hash = value => createHash("sha256").update(value).digest("hex");
+  const path = bin + ":" + process.env.PATH;
+  const gitEnv = { PATH: path, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_COUNT: "0" };
+  const git = (cwd, ...args) => {
+    const result = spawnSync("git", args, { cwd, env: gitEnv, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  await writeFile(join(bin, "pnpm"), '#!/bin/sh\n[ "$*" = "--version" ] || exit 1\nprintf "%s\\n" 11.28.1\n', { mode: 0o700 });
+  const source = async cwd => {
+    const lock = "lock: " + (cwd === builder ? "builder" : "generated") + "\n";
+    const workspace = "packages: [apps/*]\n";
+    await writeFile(join(cwd, "pnpm-lock.yaml"), lock);
+    await writeFile(join(cwd, "pnpm-workspace.yaml"), workspace);
+    git(cwd, "init", "-q");
+    git(cwd, "add", ".");
+    git(cwd, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Fixture input");
+    return { revision: git(cwd, "rev-parse", "HEAD"), tree: git(cwd, "rev-parse", "HEAD^{tree}"),
+      lockfileSha256: hash(lock), workspaceSha256: hash(workspace) };
+  };
+  // Include the reviewed project configuration in the generated source commit.
+  await mkdir(join(generated, ".egeria"));
+  const projectFile = "analytics: reviewed\n";
+  await writeFile(join(generated, ".egeria/project.yaml"), projectFile);
+  const first = await source(builder);
+  const second = await source(generated);
+  const manifestDirectory = join(generated, "apps/web/.open-next");
+  await mkdir(manifestDirectory, { recursive: true });
+  const manifestFile = join(manifestDirectory, "prepared-artifact.json");
+  const manifest = JSON.stringify({ schemaVersion: 2, target: "staging", revision: first.revision,
+    buildId: "egeria-staging-" + first.revision, contentsMustNotAppear: "private-build-object",
+    source: { kind: "builder-generated", builder: { revision: first.revision, identity: "a".repeat(64) },
+      generated: { revision: second.revision, identity: "b".repeat(64) } } }) + "\n";
+  await writeFile(manifestFile, manifest);
+  const proofEnv = { ...gitEnv, RUNNER_TEMP: runner, GITHUB_WORKSPACE: builder, GITHUB_REPOSITORY: repository,
+    GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_RUN_ATTEMPT: "1", GITHUB_RUN_ID: "991",
+    GITHUB_SHA: first.revision, EXPECTED_REVISION: first.revision, SCOPE_SHA256: "d".repeat(64),
+    PREDECESSOR_EVIDENCE: predecessorEvidence, ALLOW_SAME_REVISION: "false", RUNNER_OS: "Linux",
+    RUNNER_ARCH: "X64", RUNNER_ENVIRONMENT: "github-hosted", RUNNER_NAME: "Hosted Fixture", ImageVersion: "20261214.1.0",
+    APPLICATION_ENVIRONMENT: "staging", NEXT_PUBLIC_SITE_URL: origin,
+    NEXT_PUBLIC_ANALYTICS_ENABLED: "true", NEXT_PUBLIC_CLARITY_PROJECT_ID: "private123",
+    CERTIFICATION_ROOT: generated, GENERATED_REVISION: second.revision,
+    CLARITY_GENERATED_INSTALL: "success", CLARITY_GENERATED_PEERS: "success",
+    CLARITY_GENERATED_AUDIT: "success", CLARITY_GENERATED_SIGNATURES: "success",
+    CLARITY_COMPILED_GROUP: "analytics", CLARITY_BUILDER_INSTALL: "success",
+    CLARITY_BUILDER_BUILD: "success", CLARITY_COMPILED_TEST: "success" };
+  const execute = (command, overrides = {}) => spawnSync(process.execPath, ["scripts/clarity-staging.mjs", command],
+    { env: { ...proofEnv, ...overrides }, encoding: "utf8", timeout: 10_000 });
+  const prepared = join(runner, "clarity-staging/prepared-candidate.json");
+  for (const overrides of [{ CLARITY_GENERATED_SIGNATURES: "failure" }, { GENERATED_REVISION: first.revision }]) {
+    assert.equal(execute("prepared-proof", overrides).status, 1);
+    await assert.rejects(readFile(prepared), { code: "ENOENT" });
+  }
+  const preparedResult = execute("prepared-proof");
+  assert.equal(preparedResult.status, 0, preparedResult.stderr);
+  const raw = await readFile(prepared, "utf8");
+  assert.doesNotMatch(raw, /private123|private-build-object|sample-stage|Hosted Fixture/u);
+  const receipt = JSON.parse(raw);
+  assert.deepEqual(receipt.builder, first);
+  assert.deepEqual(receipt.generated, { ...second, projectSha256: hash(projectFile) });
+  assert.equal(receipt.preparedManifestSha256, hash(manifest));
+  assert.equal(receipt.configurationSha256, hash(JSON.stringify({ target: "staging", origin, enabled: "true", project: "private123" })));
+  assert.deepEqual(receipt.toolchain, { node: "22.23.2", pnpm: "11.28.1" });
+  assert.deepEqual(receipt.checks,
+    { frozenInstall: "passed", strictPeers: "passed", moderateAudit: "passed", registrySignatures: "passed" });
+  assert.equal(execute("compiled-proof", { CLARITY_COMPILED_TEST: "failure" }).status, 1);
+  const compiled = execute("compiled-proof");
+  assert.equal(compiled.status, 0, compiled.stderr);
+  const qualification = JSON.parse(await readFile(join(runner, "clarity-compiled-analytics.json"), "utf8"));
+  assert.deepEqual(qualification.builder, first);
+  assert.equal(qualification.group, "analytics");
+  assert.deepEqual(qualification.checks, { frozenInstall: "passed", builderBuild: "passed", compiledTests: "passed" });
 });

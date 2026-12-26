@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import http from "node:http";
 import https from "node:https";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -16,17 +16,28 @@ const tagDiagnostic = new URL("../../scripts/clarity-tag-destination-diagnostic.
 const repository = "Egeria-Systems/egeria-scaffold";
 const origin = "https://integration-test-deploy.synthetic-stage.workers.dev";
 const revision = "a".repeat(40);
+const scopeSha256 = "d".repeat(64);
+const currentId = 12345;
+const preflightPath = ".github/workflows/clarity-staging-preflight-diagnostic.yml";
 const env = {
   GITHUB_REPOSITORY: repository, GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "workflow_dispatch",
-  GITHUB_RUN_ATTEMPT: "1", GITHUB_SHA: revision, EXPECTED_REVISION: revision, DEPLOY_URL: origin,
+  GITHUB_RUN_ATTEMPT: "1", GITHUB_RUN_ID: String(currentId), GITHUB_SHA: revision,
+  EXPECTED_REVISION: revision, DEPLOY_URL: origin, SCOPE_SHA256: scopeSha256, ALLOW_SAME_REVISION: "false",
   STAGING_ACCOUNT_ID: "b".repeat(32), STAGING_DEPLOYMENT_TOKEN: "credential-sentinel",
 };
 const priorRun = {
   id: 49839793013, head_sha: "53c0dc55843ace8e8176ccb30cf63b50fc196c96", head_branch: "main",
   event: "workflow_dispatch", run_attempt: 1, path: ".github/workflows/clarity-certification.yml",
   status: "completed", workflow_id: 445402330, conclusion: "failure", repository: { full_name: repository },
+  created_at: "2026-12-15T18:00:00Z", updated_at: "2026-12-15T19:00:00Z",
   head_repository: { full_name: repository },
 };
+env.PREDECESSOR_EVIDENCE = JSON.stringify({ runId: priorRun.id, headSha: priorRun.head_sha, jobId: 153591583381,
+  parkedArtifact: { id: 17024149201, sha256: "378a87dba35e03fd732ccb6255447cfbe7564a8937583e7040875fee37a36a7e" },
+  closureArtifact: { id: 17024671102, sha256: "8fbe716f2719427daea6e152b10e644e46f5e69e4b92688aaab04fd0fe25ec18" } });
+const currentRun = { ...priorRun, id: currentId, head_sha: revision, path: preflightPath, workflow_id: 445402331,
+  status: "in_progress", conclusion: null, display_title: "Clarity staging " + scopeSha256, created_at: "2026-12-23T20:00:00Z" };
+const approvals = [{ state: "approved", user: { id: 43 }, environments: [{ id: 42, name: "integration-test-deploy" }] }];
 const protectedSteps = [
   [18, "Deploy closed Worker", "success"],
   [19, "Upload parked Worker identity", "success"],
@@ -61,9 +72,18 @@ const targets = [account + "/subdomain", script, script + "/deployments", script
 function evidenceFixture({ closed = closure, ancestor = true } = {}) {
   return {
     async readRun(id) {
+      if (id === String(currentId)) return currentRun;
       assert.equal(id, String(priorRun.id));
       return priorRun;
     },
+    async readWorkflow(name) {
+      return name === "clarity-certification.yml" ? { id: priorRun.workflow_id, path: priorRun.path, state: "active" } :
+        { id: currentRun.workflow_id, path: currentRun.path, state: "active" };
+    },
+    async readMain() { return { ref: "refs/heads/main", object: { type: "commit", sha: revision } }; },
+    async readApprovals() { return approvals; },
+    async readWorkflowRuns(name) { return name === "clarity-certification.yml" ?
+      { total_count: 0, workflow_runs: [] } : { total_count: 1, workflow_runs: [currentRun] }; },
     async requireAncestor(head) {
       assert.equal(head, priorRun.head_sha);
       return ancestor;
@@ -513,12 +533,22 @@ test("the protected workflow admits only an approved current main revision befor
   const workflow = parse(await readFile(workflowPath, "utf8"));
   assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
   const { inputs } = workflow.on.workflow_dispatch;
-  assert.deepEqual(Object.keys(inputs), ["expected_revision", "inspect_provider_tag"]);
+  assert.deepEqual(Object.keys(inputs), ["expected_revision", "scope_sha256", "predecessor_evidence", "allow_same_revision", "inspect_provider_tag", "inspect_application_documents"]);
   assert.equal(inputs.inspect_provider_tag.type, "boolean");
   assert.equal(inputs.inspect_provider_tag.default, false);
   assert.notEqual(inputs.inspect_provider_tag.required, true);
+  assert.equal(inputs.inspect_application_documents.type, "boolean");
+  assert.equal(inputs.inspect_application_documents.default, false);
+  assert.notEqual(inputs.inspect_application_documents.required, true);
   assert.equal(inputs.expected_revision.required, true);
   assert.equal(inputs.expected_revision.type, "string");
+  for (const name of ["scope_sha256", "predecessor_evidence"]) {
+    assert.equal(inputs[name].type, "string");
+    assert.equal(inputs[name].required, true);
+  }
+  assert.equal(inputs.allow_same_revision.type, "boolean");
+  assert.equal(inputs.allow_same_revision.default, false);
+  assert.equal(workflow["run-name"], "Clarity staging ${{ inputs.scope_sha256 }}");
   assert.deepEqual(workflow.permissions, { contents: "read", actions: "read" });
   assert.deepEqual(workflow.concurrency, { group: "integration-test-deploy", "cancel-in-progress": false, queue: "max" });
   assert.deepEqual(Object.keys(workflow.jobs), ["inspect-preflight"]);
@@ -529,15 +559,17 @@ test("the protected workflow admits only an approved current main revision befor
     "github.ref == 'refs/heads/main'", "github.run_attempt == '1'",
   ].join(" && "));
   assert.equal(workflow.env, undefined);
-  assert.deepEqual(job.env, { EXPECTED_REVISION: "${{ inputs.expected_revision }}" });
+  assert.deepEqual(job.env, { EXPECTED_REVISION: "${{ inputs.expected_revision }}",
+    SCOPE_SHA256: "${{ inputs.scope_sha256 }}", PREDECESSOR_EVIDENCE: "${{ inputs.predecessor_evidence }}",
+    ALLOW_SAME_REVISION: "${{ inputs.allow_same_revision }}" });
   assert.equal(job.steps[0].with.ref, "${{ github.sha }}");
   assert.equal(job.steps[0].with["fetch-depth"], 0);
   assert.equal(job.steps[0].with["persist-credentials"], false);
 
-  const tag = job.steps.at(-1);
-  const read = job.steps.at(-2);
-  const check = job.steps.at(-3);
-  assert.equal(tag.if, "${{ success() && inputs.inspect_provider_tag }}");
+  const [, , check, read, tag, open, probe, close] = job.steps;
+  assert.equal(job.steps.length, 8);
+  assert.equal(job["timeout-minutes"], "${{ inputs.inspect_application_documents && 22 || 5 }}");
+  assert.equal(tag.if, "${{ success() && inputs.inspect_provider_tag && !inputs.inspect_application_documents }}");
   assert.equal(tag.run, "node scripts/clarity-tag-destination-diagnostic.mjs");
   assert.equal(tag["continue-on-error"], undefined);
   assert.equal(read.id, "closed-preflight");
@@ -549,18 +581,42 @@ test("the protected workflow admits only an approved current main revision befor
   });
   assert.equal(read["continue-on-error"], undefined);
   assert.equal(read.run, "node scripts/clarity-staging-preflight-diagnostic.mjs");
-  assert.equal(read.if, undefined);
+  assert.equal(read.if, "${{ !inputs.inspect_application_documents }}");
   assert.equal(check.if, undefined, "The current-main check must run before the credentialed step.");
   assert.equal(check["continue-on-error"], undefined);
-  const earlySteps = JSON.stringify(job.steps.filter(step => step !== read));
-  assert.doesNotMatch(earlySteps, /\bsecrets(?:\s|\\[nrt])*(?:\.|\[)/iu,
-    "Only the diagnostic step may reference secrets.");
-  assert.deepEqual(read.env, {
-    DEPLOY_URL: "${{ vars.DEPLOY_URL }}",
-    GITHUB_TOKEN: "${{ github.token }}",
+  const otherSteps = JSON.stringify(job.steps.filter(step => ![read, open, probe, close].includes(step)));
+  assert.doesNotMatch(otherSteps, /\bsecrets(?:\s|\\[nrt])*(?:\.|\[)/iu,
+    "Only the selected diagnostic phases may reference secrets.");
+  const flags = {
+    INSPECT_APPLICATION_DOCUMENTS: "${{ inputs.inspect_application_documents }}",
+    INSPECT_PROVIDER_TAG: "${{ inputs.inspect_provider_tag }}",
+  };
+  const controlPlane = {
     STAGING_ACCOUNT_ID: "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}",
     STAGING_DEPLOYMENT_TOKEN: "${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}",
-  });
+  };
+  const access = {
+    CF_ACCESS_CLIENT_ID: "${{ secrets.CF_ACCESS_CLIENT_ID }}",
+    CF_ACCESS_CLIENT_SECRET: "${{ secrets.CF_ACCESS_CLIENT_SECRET }}",
+  };
+  const target = { DEPLOY_URL: "${{ vars.DEPLOY_URL }}" };
+  const predecessor = { GITHUB_TOKEN: "${{ github.token }}" };
+  assert.deepEqual(read.env, { ...target, ...predecessor, ...controlPlane, ...flags });
+  const selected = "${{ success() && inputs.inspect_application_documents && !inputs.inspect_provider_tag }}";
+  assert.equal(open.id, "open-documents");
+  assert.equal(open.if, selected);
+  assert.equal(open.run, "node scripts/clarity-staging-preflight-diagnostic.mjs open-documents");
+  assert.deepEqual(open.env, { ...target, ...flags, ...predecessor, ...controlPlane, ...access });
+  assert.equal(probe.if, selected);
+  assert.equal(probe.run, "node scripts/clarity-staging-preflight-diagnostic.mjs inspect-documents");
+  const outcome = { CLARITY_DOCUMENT_OPEN_OUTCOME: "${{ steps.open-documents.outcome }}" };
+  assert.deepEqual(probe.env, { ...target, ...flags, ...outcome, ...controlPlane, ...access });
+  assert.equal(close.if, "${{ always() && inputs.inspect_application_documents && !inputs.inspect_provider_tag && (steps.open-documents.outcome == 'success' || steps.open-documents.outcome == 'failure' || steps.open-documents.outcome == 'cancelled') }}");
+  assert.equal(close.run, "node scripts/clarity-staging-preflight-diagnostic.mjs close-documents");
+  assert.deepEqual(close.env, { ...target, ...flags, ...outcome, ...controlPlane });
+  assert.deepEqual([read, open, probe, close].map(step => step["timeout-minutes"]),
+    [5, 5, 3, 4]);
+  for (const step of [open, probe, close]) assert.equal(step["continue-on-error"], undefined);
 
   const directory = await mkdtemp(join(tmpdir(), "clarity-diagnostic-git-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -583,4 +639,296 @@ test("the protected workflow admits only an approved current main revision befor
     assert.ifError(result.error);
     assert.equal(result.status, status, result.stderr);
   }
+});
+
+test("document inspection refuses an absent run-bound private identity without any request", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "clarity-document-proof-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { runClarityDocumentDiagnostic } = await import(diagnostic);
+  const reports = [];
+  const mustNotRequest = () => assert.fail("network request without private identity");
+  const result = await runClarityDocumentDiagnostic("inspect-documents", {
+    ...env, RUNNER_TEMP: directory, GITHUB_RUN_ID: "991", SCOPE_SHA256: "d".repeat(64),
+    INSPECT_APPLICATION_DOCUMENTS: "true", INSPECT_PROVIDER_TAG: "false",
+    CLARITY_DOCUMENT_OPEN_OUTCOME: "success",
+  }, { controlPlaneFetch: mustNotRequest, applicationFetch: mustNotRequest,
+    documentRequest: mustNotRequest, writeReport: report => reports.push(JSON.parse(report)) });
+  assert.equal(result, false);
+  assert.deepEqual(reports, [{ passed: false }]);
+});
+
+async function documentRun(t, { loseOpenResponse = false, failRequest = false, staleHealthOnce = false, metadata = {}, evidence = evidenceFixture() } = {}) {
+  const directory = await mkdtemp(join(tmpdir(), "clarity-documents-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const documentEnv = { ...env, RUNNER_TEMP: directory, GITHUB_RUN_ID: String(currentId),
+    INSPECT_APPLICATION_DOCUMENTS: "true", INSPECT_PROVIDER_TAG: "false",
+    CF_ACCESS_CLIENT_ID: "synthetic-access-id", CF_ACCESS_CLIENT_SECRET: "synthetic-access-secret",
+    CLARITY_DOCUMENT_OPEN_OUTCOME: "success" };
+  let enabled = false;
+  let activeRollout = rollout;
+  let versionHealthMatched = false;
+  let authorizedHealthReads = 0;
+  const writes = [];
+  const controlReads = [];
+  const metadataReads = [];
+  const healthReads = [];
+  const documents = [];
+  const discarded = [];
+  const responses = [
+    { statusCode: 302, headers: { location: "/en-CA" } },
+    { statusCode: 302, headers: { location: "/fr-CA" } },
+    { statusCode: 200, headers: { "content-type": "text/html; charset=utf-8" } },
+    { statusCode: 404, headers: { "content-type": "text/plain" } },
+    { statusCode: 200, headers: { "content-type": "TEXT/HTML" } },
+    { statusCode: 307, headers: { location: "/other?key=hidden", "content-type": "text/html" } },
+  ];
+
+  const dependencies = {
+    evidence,
+    async controlPlaneFetch(url, options) {
+      const target = String(url);
+      assert.ok(targets.filter((_, index) => index !== 1).includes(target), "unexpected control-plane target");
+      assert.equal(new Headers(options.headers).get("authorization"), "Bearer " + env.STAGING_DEPLOYMENT_TOKEN);
+      assert.equal(options.redirect, "error");
+      assert.ok(options.signal instanceof AbortSignal);
+      if (options.method === "POST") {
+        assert.equal(target, targets[3]);
+        const body = JSON.parse(options.body);
+        assert.deepEqual(body, { enabled: body.enabled, previews_enabled: false });
+        assert.equal(typeof body.enabled, "boolean");
+        if (body.enabled) {
+          const intent = JSON.parse(await readFile(join(directory, "clarity-document-diagnostic", "retained.json"), "utf8"));
+          assert.deepEqual(intent.identity, parked);
+          assert.equal(intent.runId, currentId);
+          assert.equal(intent.scopeSha256, scopeSha256);
+          assert.equal(intent.sourceRevision, revision);
+        }
+        writes.push(body.enabled);
+        enabled = body.enabled;
+        if (enabled && loseOpenResponse) throw new Error("private transport response");
+        return Response.json({ success: true, result: {} });
+      }
+      assert.equal(options.method ?? "GET", "GET");
+      controlReads.push(target);
+      const result = target === targets[0] ? { subdomain: "synthetic-stage" }
+        : target === targets[2] ? { deployments: [activeRollout] }
+        : target === targets[3] ? { enabled, previews_enabled: false } : [];
+      return Response.json({ success: true, result });
+    },
+    async metadataRequest(url, options) {
+      assert.equal(url, account + "/workers/integration-test-deploy/versions/" + parked.worker.versionId);
+      assert.equal(options.method, "GET");
+      assert.equal(options.agent, false);
+      assert.ok(options.signal instanceof AbortSignal);
+      assert.deepEqual(options.headers, { Authorization: "Bearer " + env.STAGING_DEPLOYMENT_TOKEN, "Accept-Encoding": "identity" });
+      metadataReads.push(url);
+      return ok({ id: parked.worker.versionId, compatibility_date: "2026-12-01",
+        compatibility_flags: ["nodejs_compat", "private-flag"],
+        assets: { jwt: "private-data", config: { run_worker_first: ["/private-data/*"], html_handling: "none",
+          not_found_handling: "404-page", base_path: "/" } },
+        env: { TOKEN: "private-data" }, ...metadata });
+    },
+    async applicationFetch(url, options) {
+      const target = new URL(url);
+      assert.equal(target.href, origin + "/api/health");
+      assert.equal(options.redirect, "error");
+      const headers = new Headers(options.headers);
+      const authorized = headers.has("cf-access-client-id");
+      healthReads.push(authorized);
+      if (!authorized) {
+        assert.equal(headers.has("cf-access-client-secret"), false);
+        return new Response(null, { status: 403 });
+      }
+      assert.equal(headers.get("cf-access-client-id"), documentEnv.CF_ACCESS_CLIENT_ID);
+      assert.equal(headers.get("cf-access-client-secret"), documentEnv.CF_ACCESS_CLIENT_SECRET);
+      assert.equal(enabled, true);
+      authorizedHealthReads++;
+      versionHealthMatched = !staleHealthOnce || authorizedHealthReads > 1;
+      return Response.json({ status: "ok", build: { releaseId: versionHealthMatched ? parked.worker.versionId : otherUuid } });
+    },
+    async documentRequest(url, options) {
+      const target = new URL(url);
+      assert.equal(target.origin, origin);
+      assert.ok(["/", "/en-CA", "/fr-CA"].includes(target.pathname));
+      assert.equal(target.search + target.hash, "");
+      assert.equal(enabled, true);
+      assert.equal(versionHealthMatched, true, "documents must wait for the retained version");
+      assert.equal(options.method, "GET");
+      assert.equal(options.agent, false);
+      assert.equal(options.body, undefined);
+      assert.ok(options.signal instanceof AbortSignal);
+      const index = documents.length;
+      documents.push({ path: target.pathname, headers: Object.fromEntries(new Headers(options.headers)) });
+      if (failRequest && index === 1) throw new Error("private network failure");
+      const item = failRequest && index === 2
+        ? { statusCode: 200, headers: {}, headersDistinct: { "content-type": ["text/html", "text/plain"] } }
+        : responses[index];
+      return { ...item, destroy() { discarded.push(index); }, setEncoding() { assert.fail("document body read"); } };
+    },
+  };
+  async function run(command, overrides = {}, extra = {}) {
+    const { runClarityDocumentDiagnostic } = await import(diagnostic);
+    const lines = [];
+    const passed = await runClarityDocumentDiagnostic(command, { ...documentEnv, ...overrides },
+      { ...dependencies, ...extra, writeReport: line => lines.push(line) });
+    assert.equal(lines.length, 1);
+    assert.doesNotMatch(lines[0], /synthetic-access|private-data|private network|private transport|credential-sentinel|unrelated.invalid/u);
+    const report = JSON.parse(lines[0]);
+    assert.equal(report.passed, passed);
+    return report;
+  }
+  return {
+    documentEnv, writes, controlReads, metadataReads, healthReads, documents, discarded, run,
+    intentFile: join(directory, "clarity-document-diagnostic", "retained.json"),
+    replaceWorker() { activeRollout = { ...rollout, versions: [{ version_id: otherUuid, percentage: 100 }] }; },
+    isEnabled: () => enabled,
+  };
+}
+
+test("the retained document diagnostic opens once, sends exactly the paired requests and closes the same Worker", async t => {
+  const run = await documentRun(t, { staleHealthOnce: true });
+  assert.equal((await run.run("open-documents")).passed, true);
+  assert.deepEqual(run.writes, [true]);
+  const record = JSON.parse(await readFile(run.intentFile, "utf8"));
+  assert.deepEqual(record.identity, parked);
+  assert.equal(record.runId, currentId);
+  assert.equal(record.scopeSha256, scopeSha256);
+  assert.equal(record.sourceRevision, revision);
+  assert.equal((await lstat(run.intentFile)).mode & 0o777, 0o600);
+  assert.equal((await run.run("open-documents")).passed, false);
+  assert.deepEqual(run.writes, [true]);
+
+  const report = await run.run("inspect-documents");
+  assert.equal(report.passed, true);
+  assert.equal(report.versionHealthVerified, true);
+  assert.equal(report.observationComplete, true);
+  assert.equal(report.authorizedStatus, 200);
+  assert.equal(report.anonymousStatus, 403);
+  assert.deepEqual(report.observations.map(({ path, profile }) => [path, profile]), [
+    ["/", "ordinary"], ["/", "navigation"], ["/en-CA", "ordinary"], ["/en-CA", "navigation"],
+    ["/fr-CA", "ordinary"], ["/fr-CA", "navigation"],
+  ]);
+  assert.deepEqual(run.documents.map(item => item.path), ["/", "/", "/en-CA", "/en-CA", "/fr-CA", "/fr-CA"]);
+  const ordinaryHeaders = {
+    accept: "text/html", "accept-encoding": "identity",
+    "cf-access-client-id": run.documentEnv.CF_ACCESS_CLIENT_ID,
+    "cf-access-client-secret": run.documentEnv.CF_ACCESS_CLIENT_SECRET,
+  };
+  for (let index = 0; index < run.documents.length; index++) {
+    assert.deepEqual(run.documents[index].headers, index % 2 === 0 ? ordinaryHeaders
+      : { ...ordinaryHeaders, "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" });
+  }
+  assert.deepEqual(report.observations.map(({ httpStatus, redirect, contentType }) => [httpStatus, redirect, contentType]), [
+    [302, "same-origin-en-CA", "missing"], [302, "same-origin-fr-CA", "missing"],
+    [200, "none", "html"], [404, "none", "other"], [200, "none", "html"], [307, "same-origin-other", "html"],
+  ]);
+  assert.deepEqual(run.discarded, [0, 1, 2, 3, 4, 5]);
+  assert.equal(run.metadataReads.length, 1);
+  assert.deepEqual(report.version.assets, { basePath: "root", htmlHandling: "none", notFoundHandling: "404-page",
+    workerFirst: "path-rules", pathApplicability: "unobserved" });
+  assert.deepEqual(report.version.compatibility, { date: "2026-12-01", flags: ["nodejs_compat"], otherFlagsObserved: true });
+  assert.equal(report.version.identity, "matched");
+  assert.deepEqual(run.healthReads, [false, false, true, true, false]);
+
+  const closed = await run.run("close-documents");
+  assert.equal(closed.passed, true);
+  assert.equal(closed.parkedVerified, true);
+  assert.equal(closed.anonymousStatus, 403);
+  assert.deepEqual(run.writes, [true, false]);
+  assert.equal(run.isEnabled(), false);
+  assert.deepEqual(run.healthReads, [false, false, true, true, false, false]);
+});
+
+test("missing and ambiguous document responses preserve the six-request budget and allow independent closure", async t => {
+  const run = await documentRun(t, { failRequest: true });
+  assert.equal((await run.run("open-documents")).passed, true);
+  const report = await run.run("inspect-documents");
+  assert.equal(report.passed, false);
+  assert.equal(report.observationComplete, false);
+  assert.equal(report.observations.length, 6);
+  assert.equal(report.observations[1].responseReceived, false);
+  assert.equal(report.observations[2].responseReceived, true);
+  assert.equal(report.observations[2].metadataAmbiguous, true);
+  assert.equal(run.documents.length, 6);
+  assert.deepEqual(run.discarded, [0, 2, 3, 4, 5]);
+  assert.equal((await run.run("close-documents")).passed, true);
+  assert.deepEqual(run.writes, [true, false]);
+  assert.equal(run.isEnabled(), false);
+});
+
+test("an uncertain opening is followed by exact closure and anonymous verification without claiming confirmation", async t => {
+  const run = await documentRun(t, { loseOpenResponse: true });
+  const opening = await run.run("open-documents");
+  assert.equal(opening.openingRecorded, true);
+  assert.equal(opening.passed, false);
+  assert.equal(run.isEnabled(), true);
+  assert.equal((await run.run("inspect-documents", { CLARITY_DOCUMENT_OPEN_OUTCOME: "failure" })).passed, false);
+  const closed = await run.run("close-documents", { CLARITY_DOCUMENT_OPEN_OUTCOME: "cancelled" }, {
+    evidence: new Proxy({}, { get() { assert.fail("closure consulted GitHub"); } }),
+  });
+  assert.equal(closed.passed, false);
+  assert.equal(closed.openConfirmed, false);
+  assert.equal(closed.parkedVerified, true);
+  assert.equal(closed.anonymousStatus, 403);
+  assert.deepEqual(run.documents, []);
+  assert.deepEqual(run.writes, [true, false]);
+  assert.equal(run.isEnabled(), false);
+});
+
+test("document phases refuse unselected, unbound and uncertain identities before sending an effect", async t => {
+  const run = await documentRun(t);
+  const unbound = await run.run("close-documents");
+  assert.equal(unbound.passed, false);
+  assert.equal(unbound.parkedVerified, undefined);
+  for (const overrides of [
+    { GITHUB_REF: "refs/heads/other" },
+    { EXPECTED_REVISION: "c".repeat(40) },
+    { INSPECT_APPLICATION_DOCUMENTS: "false" },
+    { INSPECT_PROVIDER_TAG: "true" },
+    { CF_ACCESS_CLIENT_SECRET: "" },
+  ]) assert.equal((await run.run("open-documents", overrides)).passed, false);
+  assert.deepEqual(run.writes, []);
+  assert.deepEqual(run.controlReads, []);
+  assert.deepEqual(run.healthReads, []);
+
+  assert.equal((await run.run("open-documents")).passed, true);
+  assert.equal((await run.run("inspect-documents", { GITHUB_RUN_ID: "12346" })).passed, false);
+  assert.equal((await run.run("close-documents", { GITHUB_RUN_ID: "12346" })).passed, false);
+  assert.deepEqual(run.documents, []);
+  assert.deepEqual(run.writes, [true]);
+  run.replaceWorker();
+  const closed = await run.run("close-documents");
+  assert.equal(closed.passed, false);
+  assert.notEqual(closed.parkedVerified, true);
+  assert.deepEqual(run.writes, [true]);
+});
+
+
+test("version ambiguity blocks document traffic but unavailable settings remain explicitly unobserved", async t => {
+  const wrongVersion = await documentRun(t, { metadata: { id: "55555555-5555-4555-8555-555555555555" } });
+  assert.equal((await wrongVersion.run("open-documents")).passed, true);
+  const refused = await wrongVersion.run("inspect-documents");
+  assert.equal(refused.passed, false);
+  assert.equal(refused.version.identity, "mismatch");
+  assert.equal(wrongVersion.metadataReads.length, 1);
+  assert.deepEqual(wrongVersion.documents, []);
+  assert.equal((await wrongVersion.run("close-documents")).passed, true);
+
+  const absent = await documentRun(t, { metadata: { assets: null, compatibility_date: null, compatibility_flags: null } });
+  assert.equal((await absent.run("open-documents")).passed, true);
+  const observed = await absent.run("inspect-documents");
+  assert.equal(observed.passed, true);
+  assert.ok(Object.values(observed.version.assets).every(value => value === "unobserved"));
+  assert.ok(Object.values(observed.version.compatibility).every(value => value === "unobserved"));
+  assert.equal(absent.documents.length, 6);
+  assert.equal((await absent.run("close-documents")).passed, true);
+
+  const unobserved = await documentRun(t, { metadata: { id: undefined } });
+  assert.equal((await unobserved.run("open-documents")).passed, true);
+  const unavailable = await unobserved.run("inspect-documents");
+  assert.equal(unavailable.version.identity, "unobserved");
+  assert.equal(unavailable.version.assets, undefined);
+  assert.equal(unavailable.observationComplete, true);
+  assert.equal(unobserved.metadataReads.length, 1);
+  assert.equal((await unobserved.run("close-documents")).passed, true);
 });
