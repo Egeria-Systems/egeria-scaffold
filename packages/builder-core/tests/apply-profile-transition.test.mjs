@@ -28,7 +28,7 @@ const currentTransitionContexts = { current: withCurrentDependencyPolicy(createG
 const currentSiteAppMigration = `transition-site-${currentTransitionCohorts[0].site.replaceAll(".", "-")}-to-app-${currentTransitionCohorts[0].app.replaceAll(".", "-")}`;
 
 import { parseDocument } from "yaml";
-import { localizedFixtureGit, localizedNavigationPaths, observabilityTransportPaths, readArchivedGeneratedFixture, withPriorLocalizedNavigation, withPriorObservabilityTransport, withPriorRoutingSpecification, withPriorSiteDependencyPolicy } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
+import { bookingBrowserSpecificationPath, localizedFixtureGit, localizedNavigationPaths, observabilityTransportPaths, readArchivedGeneratedFixture, withPriorBookingBrowserSpecification, withPriorLocalizedNavigation, withPriorObservabilityTransport, withPriorRoutingSpecification, withPriorSiteDependencyPolicy } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
 import { createBuilderStateSurfaces } from "../dist/generation/builder-state-surfaces.js";
 import { fingerprintJsonValue } from "../dist/ownership/fingerprint.js";
 import {
@@ -515,6 +515,40 @@ test("site app execution preserves customized UI, locale values and unrelated pa
   assert.equal(merged.scripts.custom, manifest.scripts.custom);
   assert.deepEqual(repository.files.get(uiPath), source.get(uiPath));
   assert.deepEqual(repository.files.get(localePath), source.get(localePath));
+});
+
+test("site-to-app preserves the installed Calendly browser specification and authored locale copy", async () => {
+  const fresh = await appTransitionSource("site", 3);
+  const prior = await withPriorBookingBrowserSpecification(fresh);
+  const path = bookingBrowserSpecificationPath;
+  assert.notDeepEqual(fresh.get(path), prior.get(path));
+  for (const source of [fresh, prior]) {
+    const localeCopy = [
+      ["apps/web/content/en-CA/booking-calendly.yaml", "Booking at this studio is paused for the season."],
+      ["apps/web/content/fr-CA/booking-calendly.yaml", "Les rendez-vous en ligne sont suspendus pour cet atelier !"],
+    ];
+    for (const [localePath, value] of localeCopy) {
+      const previous = decode(source.get(localePath));
+      const edited = previous.replace(/^unavailable: [^\n]+$/mu, () => `unavailable: ${JSON.stringify(value)}`);
+      assert.notEqual(previous, edited);
+      source.set(localePath, bytes(edited));
+    }
+    const declaration = JSON.parse(decode(source.get(".egeria/state.json"))).managedSurfaces
+      .find(surface => surface.path === path);
+    const repository = createRepository(source);
+    const plan = await approvedAppPlan(repository.reader);
+    assert.ok(plan.dispositions.some(entry => entry.path === path && entry.kind === "preserve-file"));
+    const execution = await runAppTransition(repository);
+    assert.equal(execution.result.ok, true, JSON.stringify(execution.result));
+    assert.deepEqual(execution.verifierCalls, [root]);
+    assert.deepEqual(repository.files.get(path), source.get(path));
+    for (const [localePath] of localeCopy) assert.deepEqual(repository.files.get(localePath), source.get(localePath));
+    const state = JSON.parse(decode(repository.files.get(".egeria/state.json")));
+    assert.deepEqual(state.managedSurfaces.find(surface => surface.path === path), declaration);
+    const snapshot = await core.readVerifiedProjectSnapshot(repository.reader);
+    assert.equal(snapshot.ok, true, JSON.stringify(snapshot));
+    assert.equal(snapshot.value.renderingContext.retainBookingBrowserSpecification === true, source === prior);
+  }
 });
 
 test("app execution retains actual atomic-writer prefixes for every transformation action kind", async () => {

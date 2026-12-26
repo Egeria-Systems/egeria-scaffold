@@ -483,6 +483,7 @@ process.exitCode = await runCli(process.argv.slice(2), {
       "booking-calendly/application-environments/apps/web/tests/component/booking-availability.test.tsx",
       "booking-calendly/application-environments/apps/web/tests/e2e/calendly-booking.spec.ts",
       "booking-calendly/application-environments/apps/web/tests/unit/booking-configuration.test.ts",
+      "booking-calendly/application-environments/authored-fallback/apps/web/tests/e2e/calendly-booking.spec.ts",
       "booking-calendly/application-environments/docs/booking-calendly.md",
       "booking-calendly/application-environments/public-content-and-routing/apps/web/content/fr-CA/booking-calendly.yaml",
       "booking-calendly/apps/web/app/page.tsx",

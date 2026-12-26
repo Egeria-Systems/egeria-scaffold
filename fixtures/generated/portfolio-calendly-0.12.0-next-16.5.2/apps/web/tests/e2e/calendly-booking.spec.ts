@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import AxeBuilder from "@axe-core/playwright";
+import { parse } from "yaml";
 import { expect, test } from "./application-test";
 import { type BrowserContext, type Request } from "@playwright/test";
 
@@ -7,11 +9,23 @@ const bookingMode = process.env.BOOKING_TEST_MODE;
 if (bookingMode !== "link" && bookingMode !== "inline" && bookingMode !== "popup") {
   throw new Error("BOOKING_TEST_MODE:invalid");
 }
-const locales = process.env.BOOKING_TEST_MULTILINGUAL === "true" ? ["en-CA", "fr-CA"] : ["en-CA"];
+const bookingContentSources = {
+  "en-CA": new URL("../../content/en-CA/booking-calendly.yaml", import.meta.url),
+  "fr-CA": new URL("../../content/fr-CA/booking-calendly.yaml", import.meta.url),
+} as const;
+type BookingLocale = keyof typeof bookingContentSources;
+const locales: readonly BookingLocale[] = process.env.BOOKING_TEST_MULTILINGUAL === "true" ? ["en-CA", "fr-CA"] : ["en-CA"];
 const configured = expectedUrl !== "";
 const expectedRequestUrl = configured ? new URL(expectedUrl).href : "";
 const schedulingDocument = '<!doctype html><html lang="en"><head><title>Synthetic scheduling</title><link rel="icon" href="data:,"></head><body><main>Synthetic scheduling document</main></body></html>';
 const audits = new WeakMap<BrowserContext, Awaited<ReturnType<typeof controlProviders>>>();
+
+function readUnavailableCopy(locale: BookingLocale): string {
+  const content: unknown = parse(readFileSync(bookingContentSources[locale], "utf8"));
+  const unavailable: unknown = typeof content === "object" && content !== null ? Reflect.get(content, "unavailable") : undefined;
+  if (typeof unavailable !== "string" || unavailable.trim().length === 0) throw new Error("BOOKING_TEST_CONTENT_INVALID");
+  return unavailable;
+}
 
 test.use({ serviceWorkers: "block" });
 
@@ -66,6 +80,7 @@ test("blocks an unexpected provider destination", async ({ browser, baseURL }, i
 
 for (const locale of locales) {
   const path = locales.length === 1 ? "./" : `/${locale}`;
+  const unavailableCopy = readUnavailableCopy(locale);
   test.describe(locale, () => {
     test("unavailable booking stays local after interaction and at narrow width", async ({ openApplicationPage, page, context, baseURL }) => {
       test.skip(configured);
@@ -74,9 +89,9 @@ for (const locale of locales) {
       await openApplicationPage(page, path);
       const section = page.getByTestId("booking-unavailable");
       await section.scrollIntoViewIfNeeded();
-      await expect(section).toContainText(locale === "fr-CA"
-        ? "La prise de rendez-vous en ligne est actuellement indisponible. Veuillez utiliser les coordonnées ci-dessous."
-        : "Online booking is currently unavailable. Please use the contact details below.");
+      const paragraph = section.locator("p");
+      await expect(paragraph).toBeVisible();
+      await expect(paragraph).toHaveText(unavailableCopy);
       await expect(section.locator("a, button, iframe, dialog")).toHaveCount(0);
       await expect(page.getByTestId("booking-link")).toHaveCount(0);
       await expect(page.getByTestId("booking-frame")).toHaveCount(0);
@@ -144,7 +159,11 @@ for (const locale of locales) {
           expect(audit.requests).toHaveLength(1);
           expect(audit.requests[0]?.frame()).toBe(page.mainFrame());
         } else {
-          await expect(page.getByTestId("booking-unavailable")).toBeVisible();
+          const section = page.getByTestId("booking-unavailable");
+          await expect(section).toBeVisible();
+          const paragraph = section.locator("p");
+          await expect(paragraph).toBeVisible();
+          await expect(paragraph).toHaveText(unavailableCopy);
           await expect(page.getByTestId("booking-link")).toHaveCount(0);
           expect(audit.attempts).toEqual([]);
         }

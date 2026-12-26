@@ -1590,12 +1590,12 @@ function contractForIdentifier(identifier) {
 
 const currentFixtureDigests = Object.freeze({
   "portfolio": "c0ce00a141a30e9faaca2e520a916ad247760b4abba43deedd2e77e236d0dcf8",
-  "portfolio-calendly": "12a26c2d20975be2f4909edc367eaeccdb7c2deabaef3049c89f3800849d53d9",
+  "portfolio-calendly": "306fcaa9956ef14b7549123b9d65985fdbf1c3e4d39e5ecefa2eaf4d69c29286",
   "site": "f199710b4b245c81e47648251e9c6a97289061e4c0cf87ec941bb9fd9e305902",
   "site-multilingual": "b741f208b61efa59904c451ba5160efb391429b515c1b632c1f81bd2cdfe722b",
-  "site-public-integrations": "516e413c4802809c8d316597f6d3ba9a80d84f40340a3d2e15eda1c4b3fbfb32",
+  "site-public-integrations": "bea60234973397b68f7e695c7916abccc84858d4e8391c1d8e6e931817906c36",
   "app": "952b98af5c65a4effabeacd6cc408afb32c8cc6a45a9272ee6840231a9bbb17b",
-  "app-all-optional-integrations": "b6327e60ddbfcdca4e9bbfcc10fdecac71043f2092bb96965a5dcd0c3fdb3da0",
+  "app-all-optional-integrations": "18818c14a78784b0047da556cac1aee8b34637910d6d9595e43f1542f0be6ca0",
   "app-persistence": "68d97fa7344d36468bfe0909857a02ad4f31fa8cb6e265c6cc05e38028dac473",
   "portfolio-email": "bd5a8c04bfa14778aa01308ba736c4bdc55021d70b0e6e5ed538bc225af70ddb",
   "app-persistence-email": "6204d00836603114f4f69200f44401fdc962b9ec8fe09e5e4621ef2a749f30b6",

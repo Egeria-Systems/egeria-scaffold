@@ -3,7 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { localizedNavigationPaths, withPriorLocalizedNavigation } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
+import { bookingBrowserSpecificationPath, localizedNavigationPaths, withPriorBookingBrowserSpecification, withPriorLocalizedNavigation } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
 import { assertInstalledConsent, assertPriorContactApproval, readConsentView, withRetainedConsentView } from "./helpers/analytics-consent-view.mjs";
 import { createGenerationRenderingContext } from "../dist/catalog/verified-package-versions.js";
 const currentRenderingContext = createGenerationRenderingContext();
@@ -2650,6 +2650,180 @@ const environmentAnalyticsSelection = {
   providers: { cloudflareWebAnalytics: true, googleAnalytics4: true, microsoftClarity: { audience: "not-directed-to-minors" } },
   operationalIntegrations: { googleSearchConsole: true, lookerStudio: { connector: "google-analytics-4" } },
 };
+
+function bookingBrowserDeclaration(files) {
+  return JSON.parse(files.get(".egeria/state.json")).managedSurfaces
+    .find(surface => surface.path === bookingBrowserSpecificationPath);
+}
+
+async function applyBookingViewOperation(repository, operation, checks) {
+  const plan = await planAppOperation(repository, operation);
+  assert.equal(plan.ok, true, JSON.stringify(plan));
+  const beforeState = repository.files.get(".egeria/state.json");
+  const beforeMigrations = repository.files.get(".egeria/migrations.jsonl");
+  const calls = [];
+  const verifier = successfulVerifier(calls, checks);
+  const result = await applyAppOperation(repository, operation, plan.value, {
+    verifier: {
+      ...verifier,
+      async verifyInIsolatedCopy(root) {
+        assert.equal(repository.files.get(".egeria/state.json"), beforeState);
+        assert.equal(repository.files.get(".egeria/migrations.jsonl"), beforeMigrations);
+        return verifier.verifyInIsolatedCopy(root);
+      },
+    },
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(calls, [root]);
+  assert.deepEqual(repository.writes.slice(-2).map(batch => batch.map(({ path }) => path)),
+    [[".egeria/migrations.jsonl"], [".egeria/state.json"]]);
+  return plan.value;
+}
+
+test("pristine prior Calendly browser specifications remove and re-add with exact source and state", async () => {
+  for (const [profile, mode] of [["portfolio", "link"], ["site", "popup"], ["app", "inline"]]) {
+    const checks = profile === "app" ? core.appGenerationVerificationChecks : core.ordinaryGenerationVerificationChecks;
+    for (const retainDeployment of [false, true]) {
+      const fresh = await environmentContactEntries(profile, { booking: mode, multilingual: profile === "site", retainDeployment });
+      const prior = await withPriorBookingBrowserSpecification(fresh);
+      const path = bookingBrowserSpecificationPath;
+      assert.notEqual(prior.get(path), fresh.get(path));
+      const repository = createRepository(prior);
+      const removed = await applyBookingViewOperation(repository, { kind: "removal", capability: "booking-calendly" }, checks);
+      assert.equal(removed.actions.find(action => action.path === path)?.kind, "delete-file");
+      assert.equal(repository.files.has(path), false);
+      assert.equal(bookingBrowserDeclaration(repository.files), undefined);
+      const absent = await core.readVerifiedProjectSnapshot(repository.reader);
+      assert.equal(absent.ok, true, JSON.stringify(absent));
+      assert.equal(Object.hasOwn(absent.value.renderingContext, "retainBookingBrowserSpecification"), false);
+      await applyBookingViewOperation(repository, { kind: "addition", capability: "booking-calendly", settings: { mode } }, checks);
+      assert.equal(repository.files.get(path), fresh.get(path));
+      assert.deepEqual(bookingBrowserDeclaration(repository.files), bookingBrowserDeclaration(fresh));
+      assert.deepEqual(JSON.parse(repository.files.get(".egeria/state.json")).appliedMigrations,
+        ["remove-booking-calendly-0-2-0", "add-booking-calendly-0-2-0"]);
+      assert.equal(repository.files.get("pnpm-lock.yaml"), prior.get("pnpm-lock.yaml"));
+      const restored = await core.readVerifiedProjectSnapshot(repository.reader);
+      assert.equal(restored.ok, true, JSON.stringify(restored));
+      assert.equal(Object.hasOwn(restored.value.renderingContext, "retainBookingBrowserSpecification"), false);
+    }
+  }
+});
+
+test("neighboring capability changes preserve the installed Calendly browser specification", async () => {
+  for (const [profile, mode] of [["portfolio", "link"], ["site", "popup"], ["app", "inline"]]) {
+    const checks = profile === "app" ? core.appGenerationVerificationChecks : core.ordinaryGenerationVerificationChecks;
+    for (const retainDeployment of [false, true]) {
+      const fresh = await environmentContactEntries(profile, {
+        booking: mode, analytics: environmentAnalyticsSelection, multilingual: profile === "site", retainDeployment,
+      });
+      const prior = await withPriorBookingBrowserSpecification(fresh);
+      const path = bookingBrowserSpecificationPath;
+      const repository = createRepository(prior);
+      for (const operation of [
+        { kind: "removal", capability: "analytics" },
+        { kind: "addition", capability: "contact-form-web3forms" },
+      ]) {
+        const plan = await applyBookingViewOperation(repository, operation, checks);
+        assert.equal(core.fingerprintFileContent(encoder.encode(repository.files.get(path))),
+          bookingBrowserDeclaration(prior).fingerprint, "unchanged installed booking specification bytes");
+        assert.equal(repository.files.get(path), prior.get(path));
+        assert.deepEqual(bookingBrowserDeclaration(repository.files), bookingBrowserDeclaration(prior));
+        assert.ok(plan.actions.every(action => action.path !== path));
+        const installed = await core.readVerifiedProjectSnapshot(repository.reader);
+        assert.equal(installed.ok, true, JSON.stringify(installed));
+        assert.equal(installed.value.renderingContext.retainBookingBrowserSpecification, true);
+      }
+      const removed = await applyBookingViewOperation(repository, { kind: "removal", capability: "booking-calendly" }, checks);
+      assert.equal(removed.actions.find(action => action.path === path)?.kind, "delete-file");
+      assert.equal(repository.files.has(path), false);
+      assert.equal(bookingBrowserDeclaration(repository.files), undefined);
+      await applyBookingViewOperation(repository, { kind: "addition", capability: "booking-calendly", settings: { mode } }, checks);
+      assert.equal(repository.files.get(path), fresh.get(path));
+      assert.deepEqual(bookingBrowserDeclaration(repository.files), bookingBrowserDeclaration(fresh));
+    }
+  }
+});
+
+test("booking removal preserves prior edited specifications and refuses surviving authored catalog references", async () => {
+  const fresh = await environmentContactEntries("site", { booking: "popup", multilingual: true });
+  const prior = await withPriorBookingBrowserSpecification(fresh);
+  const path = bookingBrowserSpecificationPath;
+  const removal = { kind: "removal", capability: "booking-calendly" };
+  const addition = { kind: "addition", capability: "booking-calendly", settings: { mode: "popup" } };
+  const custom = 'import { expect, test } from "./application-test";\n' +
+    'test("retained site coverage", async ({ page }) => { await expect(page).toHaveTitle(/Studio/); });\n';
+
+  for (const alreadyEjected of [false, true]) {
+    const repository = createRepository(prior);
+    repository.files.set(path, custom);
+    if (alreadyEjected) {
+      const project = core.parseProjectYaml(repository.files.get(".egeria/project.yaml"));
+      const state = core.parseStateJson(repository.files.get(".egeria/state.json"));
+      assert.equal(project.ok, true);
+      assert.equal(state.ok, true);
+      const projectSource = core.serializeProjectYaml({ ...project.value, ejectedAreas: [path] });
+      repository.files.set(".egeria/project.yaml", projectSource);
+      repository.files.set(".egeria/state.json", core.serializeStateJson({
+        ...state.value, ejections: [path],
+        managedSurfaces: state.value.managedSurfaces.map(surface => surface.path === path
+          ? { ...surface, ownership: "ejected" }
+          : surface.path === ".egeria/project.yaml"
+            ? { ...surface, fingerprint: core.fingerprintFileContent(encoder.encode(projectSource)) }
+            : surface),
+      }));
+    }
+    const installed = await core.readVerifiedProjectSnapshot(repository.reader);
+    assert.equal(installed.ok, true, JSON.stringify(installed));
+    assert.equal(installed.value.renderingContext.retainBookingBrowserSpecification, true);
+    const removed = await applyBookingViewOperation(repository, removal, core.ordinaryGenerationVerificationChecks);
+    assert.equal(removed.actions.find(action => action.path === path)?.kind, "preserve-file-and-eject");
+    assert.equal(repository.files.get(path), custom);
+    assert.equal(bookingBrowserDeclaration(repository.files).ownership, "ejected");
+    assert.equal(bookingBrowserDeclaration(repository.files).fingerprint, bookingBrowserDeclaration(prior).fingerprint);
+    const refused = await planAppOperation(repository, addition);
+    assert.equal(refused.ok, false);
+    assert.equal(refused.issues[0].code, "PROJECT_EJECTION_UNSUPPORTED");
+  }
+
+  const repository = createRepository(fresh);
+  const pristine = await planAppOperation(repository, removal);
+  assert.equal(pristine.ok, true, JSON.stringify(pristine));
+  repository.files.set(path, fresh.get(path) + "\n// Application-specific booking coverage.\n");
+  const before = new Map(repository.files);
+  const refused = await planAppOperation(repository, removal);
+  assert.equal(refused.ok, false, JSON.stringify(refused));
+  assert.deepEqual(refused.issues.map(issue => [issue.code, issue.path]), [
+    ["CAPABILITY_REMOVAL_REFERENCE_CONFLICT", [path]],
+  ]);
+  const calls = [];
+  const applied = await applyAppOperation(repository, removal, pristine.value, {
+    verifier: successfulVerifier(calls),
+  });
+  assert.deepEqual(applied, { ok: false, code: "CAPABILITY_REMOVAL_REFERENCE_CONFLICT", conflicts: [path],
+    phase: "precondition", recovery: "not-required" });
+  assert.deepEqual(repository.files, before);
+  assert.deepEqual(repository.writes, []);
+  assert.deepEqual(calls, []);
+
+  const state = core.parseStateJson(prior.get(".egeria/state.json"));
+  assert.equal(state.ok, true);
+  for (const { controls, code } of [
+    { controls: { managedSurfaces: state.value.managedSurfaces.filter(surface => surface.path !== path) },
+      code: "PROJECT_DRIFT_DETECTED" },
+    { controls: { managedSurfaces: state.value.managedSurfaces.map(surface => surface.path === path
+      ? { ...surface, fingerprint: core.fingerprintFileContent(encoder.encode("Unknown prior specification")) } : surface) },
+      code: "PROJECT_DRIFT_DETECTED" },
+    { controls: { ejections: [path], managedSurfaces: state.value.managedSurfaces.map(surface => surface.path === path
+      ? { ...surface, ownership: "ejected" } : surface) }, code: "PROJECT_EJECTION_INVALID" },
+  ]) {
+    const invalid = createRepository(prior);
+    invalid.files.set(".egeria/state.json", core.serializeStateJson({ ...state.value, ...controls }));
+    const drift = await planAppOperation(invalid, removal);
+    assert.equal(drift.ok, false);
+    assert.equal(drift.issues[0].code, code);
+    assert.deepEqual(invalid.writes, []);
+  }
+});
 
 test("environment analytics lifecycle preserves all provider installation orders and profile neighbors", async () => {
   const renderingContext = core.createApplicationEnvironmentRenderingContext();

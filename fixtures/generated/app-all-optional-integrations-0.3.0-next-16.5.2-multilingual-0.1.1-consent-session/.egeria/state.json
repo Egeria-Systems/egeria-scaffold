@@ -655,7 +655,7 @@
       "path": "apps/web/tests/component/booking-availability.test.tsx"
     },
     {
-      "fingerprint": "sha256:2681c0d37352ce70a34009af8776800c5b1fe153419128fea84358616a9f264d",
+      "fingerprint": "sha256:27c7d70240f440b184f11eabdbea2f04102eeb54227551784f72132acb948fd1",
       "fingerprintTarget": {
         "kind": "file"
       },

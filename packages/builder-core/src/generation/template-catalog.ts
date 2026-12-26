@@ -260,6 +260,12 @@ export const freshAnalyticsConsentView = "authoredNotices";
 export type RetainedAnalyticsConsentView = typeof retainedAnalyticsConsentViews[number];
 export type AnalyticsConsentView = RetainedAnalyticsConsentView | typeof freshAnalyticsConsentView;
 
+export const bookingBrowserSpecification = {
+  identifier: "booking-calendly-browser-specification",
+  path: "apps/web/tests/e2e/calendly-booking.spec.ts",
+  retainedFingerprint: "sha256:2681c0d37352ce70a34009af8776800c5b1fe153419128fea84358616a9f264d",
+} as const;
+
 function consentTemplate(
   identifier: string,
   path: string,
@@ -558,6 +564,7 @@ export function createTemplateCatalog(
   retainResendTransport?: true,
   releasedStandards = false,
   retainRoutingSpecification?: true,
+  retainBookingBrowserSpecification?: true,
 ): ValidationResult<readonly TemplateCatalogEntry[]> {
   if (recipeVersion !== applicationEnvironmentRecipeVersions[profile]) {
     return { ok: false, issues: [{ code: "TEMPLATE_CATALOG_INVALID", path: ["recipeVersion"], context: { reason: "unsupported-recipe" } }] };
@@ -822,6 +829,10 @@ export function createTemplateCatalog(
       }
     }
     if (includeBookingCalendly) {
+      if (entry.source === `booking-calendly/${bookingBrowserSpecification.path}`) {
+        const directory = retainBookingBrowserSpecification ? "" : "authored-fallback/";
+        return { ...entry, source: `booking-calendly/application-environments/${directory}${bookingBrowserSpecification.path}`, destinationSource: entry.destinationSource ?? entry.source };
+      }
       if (entry.source === "common/apps/web/next.config.ts") {
         return { ...entry, source: `booking-calendly/application-environments/apps/web/next${includeWeb3Forms ? ".contact" : ".config"}.ts`, destinationSource: entry.source };
       }
@@ -833,7 +844,6 @@ export function createTemplateCatalog(
         "booking-calendly/apps/web/src/integrations/booking-calendly/booking-content.ts",
         "booking-calendly/apps/web/src/integrations/booking-calendly/booking-settings.ts.template",
         "booking-calendly/apps/web/src/integrations/booking-calendly/calendly-booking.tsx",
-        "booking-calendly/apps/web/tests/e2e/calendly-booking.spec.ts",
         "multilingual/apps/web/app/[locale]/[[...segments]]/page.tsx",
         "multilingual/apps/web/src/integrations/booking/localized-booking.calendly.tsx",
       ].includes(entry.source)) {

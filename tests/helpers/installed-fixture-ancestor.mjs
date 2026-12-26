@@ -23,6 +23,8 @@ export const observabilityTransportPaths = [
   "apps/web/tests/unit/observability-environment.test.ts",
 ];
 
+export const bookingBrowserSpecificationPath = "apps/web/tests/e2e/calendly-booking.spec.ts";
+
 // Git identity used when the predecessor's approval fingerprints were captured.
 export const localizedFixtureGit = Object.freeze({
   ok: true,
@@ -119,6 +121,21 @@ export function withPriorRoutingSpecification(files, archived) {
 export function withPriorObservabilityTransport(files) {
   return withEarlierSourceFiles(files, observabilityTransportPaths,
     "packages/builder-core/templates/common/application-environments/", "application-owned");
+}
+
+export async function withPriorBookingBrowserSpecification(files) {
+  const template = new URL("packages/builder-core/templates/booking-calendly/application-environments/" +
+    bookingBrowserSpecificationPath, repositoryRoot);
+  const archivedState = JSON.parse(await readFile(new URL(
+    "tests/generated-fixtures/fixtures/installed-ancestor-controls/portfolio-calendly-state.json",
+    repositoryRoot,
+  ), "utf8"));
+  const declaration = archivedState.managedSurfaces.find(surface => surface.path === bookingBrowserSpecificationPath);
+  assert.ok(declaration, bookingBrowserSpecificationPath);
+  const restored = withEarlierFiles(files, [[bookingBrowserSpecificationPath, await readFile(template)]], "application-owned");
+  const state = JSON.parse(Buffer.from(restored.get(".egeria/state.json")).toString());
+  assert.deepEqual(state.managedSurfaces.find(surface => surface.path === bookingBrowserSpecificationPath), declaration);
+  return restored;
 }
 
 const retainedFixtureDigests = Object.freeze({

@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { parseDocument } from "yaml";
 import { assertInstalledConsent, consentComponentSpecification, consentWitnesses, readConsentView } from "./helpers/analytics-consent-view.mjs";
+import { bookingBrowserSpecificationPath, withPriorBookingBrowserSpecification } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
 
 import { packageVersionsFor, renderingContextForApproval, withCurrentDependencyPolicy, withStandardsView } from "../dist/catalog/verified-package-versions.js";
 import { createTemplateCatalog } from "../dist/generation/template-catalog.js";
@@ -7333,6 +7334,60 @@ test("environment booking rendering preserves independent selections and mode-on
         assert.equal(files.get("apps/web/.env.example").includes("NEXT_PUBLIC_WEB3FORMS_ACCESS_KEY="), composed);
         assert.doesNotMatch(files.get("apps/web/.dev.vars.example"), /CALENDLY|WEB3FORMS/u);
         assert.equal(rendered.surfaces.filter(({ owner }) => owner.kind === "capability" && owner.identifier === "booking-calendly").length, 9);
+      }
+    }
+  }
+});
+
+test("Calendly browser specification selection preserves exact installed views", async () => {
+  const core = await import("../dist/index.js");
+  const { createVerifiedProjectSnapshot, isApplicationEnvironmentRenderingContext } =
+    await import("../dist/catalog/verified-package-versions.js");
+  const { currentNextDependencyPolicy } = await import("../dist/generation/recipe-lockfile-versions.js");
+  const legacy = core.createApplicationEnvironmentRenderingContext();
+  const current = withCurrentDependencyPolicy(legacy);
+  const contexts = [legacy, { ...current, retainDependencyPolicy: currentNextDependencyPolicy }, current];
+  const path = bookingBrowserSpecificationPath;
+  const freshBytes = await readFile(new URL(
+    "../templates/booking-calendly/application-environments/authored-fallback/" + path, import.meta.url,
+  ));
+  for (const context of contexts) {
+    const retained = { ...context, retainBookingBrowserSpecification: true };
+    assert.equal(isApplicationEnvironmentRenderingContext(retained), true);
+    assert.deepEqual(renderingContextForApproval(retained), renderingContextForApproval(context));
+    for (const invalid of [false, "true", null, 1]) {
+      assert.equal(isApplicationEnvironmentRenderingContext({ ...context, retainBookingBrowserSpecification: invalid }), false);
+    }
+    for (const profile of ["portfolio", "site", "app"]) {
+      for (const multilingual of [false, true]) {
+        const request = { profile, projectName: "booking-specification", displayName: "Booking Specification",
+          packageVersions: packageVersionsFor(context.catalogSnapshot), ...(multilingual ? { multilingual: true } : {}) };
+        const omitted = assertSuccess(await core.renderSkeleton(request, context));
+        const omittedRetainedContext = assertSuccess(await core.renderSkeleton(request, retained));
+        assert.deepEqual(omittedRetainedContext.files, omitted.files);
+        assert.ok(omitted.files.every(file => file.path !== path));
+        const omittedSnapshot = assertSuccess(createVerifiedProjectSnapshot(omitted.project, renderingState(core, omitted)));
+        assert.equal(Object.hasOwn(omittedSnapshot.renderingContext, "retainBookingBrowserSpecification"), false);
+        for (const mode of ["link", "inline", "popup"]) {
+          const bookingRequest = { ...request, bookingCalendly: { mode } };
+          const fresh = assertSuccess(await core.renderSkeleton(bookingRequest, context));
+          const state = renderingState(core, fresh);
+          const freshSnapshot = assertSuccess(createVerifiedProjectSnapshot(fresh.project, state));
+          assert.equal(Object.hasOwn(freshSnapshot.renderingContext, "retainBookingBrowserSpecification"), false);
+          const files = new Map(fresh.files.map(file => [file.path, Buffer.from(file.content)]));
+          assert.deepEqual(files.get(path), freshBytes);
+          files.set(".egeria/state.json", Buffer.from(JSON.stringify(state)));
+          const prior = await withPriorBookingBrowserSpecification(files);
+          assert.notDeepEqual(prior.get(path), freshBytes);
+          const installedState = JSON.parse(Buffer.from(prior.get(".egeria/state.json")).toString());
+          const snapshot = assertSuccess(createVerifiedProjectSnapshot(fresh.project, installedState));
+          assert.equal(snapshot.renderingContext.retainBookingBrowserSpecification, true);
+          assert.deepEqual(renderingContextForApproval(snapshot.renderingContext), renderingContextForApproval(freshSnapshot.renderingContext));
+          const replay = assertSuccess(await core.renderSkeleton(bookingRequest, snapshot.renderingContext));
+          assert.deepEqual(replay.surfaces, fresh.surfaces);
+          assert.deepEqual(replay.files.map(file => file.path), fresh.files.map(file => file.path));
+          for (const file of replay.files) assert.deepEqual(Buffer.from(file.content), Buffer.from(prior.get(file.path)), file.path);
+        }
       }
     }
   }

@@ -6,7 +6,7 @@ import { installedStateSchema, type InstalledState } from "../contracts/state.js
 import type { ApplicationEnvironmentRenderingContext } from "../generation/render-skeleton.js";
 import { declaredNextVersion, declaredOpenNextVersion, globModuleEntriesPatch, hasCompetingStandardsDeclaration, installedRecipeLockfileVersion, parsePackageManifest, recordedBuilderFileFingerprint } from "../generation/recipe-lockfiles.js";
 import { currentLegacyDependencyPolicy, currentNextDependencyPolicy, currentNextVersion, currentParse5DependencyPolicy, currentViteDependencyPolicy, nextVersionForDependencyPolicy, openNextVersionForDependencyPolicy, previousDependencyPolicy, retainedDependencyPolicy, retainedReleasedDependencyPolicy, type RetainedDependencyPolicy } from "../generation/recipe-lockfile-versions.js";
-import { analyticsConsentTemplates, freshAnalyticsConsentView, healthDeliveryTemplates, observabilityTransportTemplates, resendTransportTemplates, retainedAnalyticsConsentViews, retainedSectionTemplates, routingSpecificationPath, type AnalyticsConsentView, type RetainedAnalyticsConsentView } from "../generation/template-catalog.js";
+import { analyticsConsentTemplates, bookingBrowserSpecification, freshAnalyticsConsentView, healthDeliveryTemplates, observabilityTransportTemplates, resendTransportTemplates, retainedAnalyticsConsentViews, retainedSectionTemplates, routingSpecificationPath, type AnalyticsConsentView, type RetainedAnalyticsConsentView } from "../generation/template-catalog.js";
 import { createApplicationEnvironmentProfileRecipes } from "../profiles/profile-recipes.js";
 import { createCachingRepositoryReader } from "../repository/cache-reader.js";
 import type { RepositoryReader } from "../repository/repository-reader.js";
@@ -87,6 +87,7 @@ function withInstalledChoices(
   retainObservabilityTransport: boolean,
   retainResendTransport: boolean,
   retainRoutingSpecification = false,
+  retainBookingBrowserSpecification = false,
 ): ApplicationEnvironmentRenderingContext {
   return {
     ...(nextVersionForDependencyPolicy(retainDependencyPolicy) === currentNextVersion ? withCurrentDependencyPolicy(context) : context),
@@ -97,6 +98,7 @@ function withInstalledChoices(
     ...(retainObservabilityTransport ? { retainObservabilityTransport: true } : {}),
     ...(retainResendTransport ? { retainResendTransport: true } : {}),
     ...(retainRoutingSpecification ? { retainRoutingSpecification: true } : {}),
+    ...(retainBookingBrowserSpecification ? { retainBookingBrowserSpecification: true } : {}),
   };
 }
 
@@ -124,6 +126,7 @@ export function renderingContextForApproval(context: ApplicationEnvironmentRende
   delete approvalContext.retainObservabilityTransport;
   delete approvalContext.retainResendTransport;
   delete approvalContext.retainRoutingSpecification;
+  delete approvalContext.retainBookingBrowserSpecification;
   // Earlier pre-session approval fingerprints also include this legacy field.
   return {
     ...approvalContext,
@@ -158,6 +161,7 @@ export function createCapabilityChangeRenderingContext(
     installed.retainObservabilityTransport === true,
     installed.retainResendTransport === true,
     installed.retainRoutingSpecification === true,
+    installed.retainBookingBrowserSpecification === true,
   );
 }
 
@@ -426,9 +430,15 @@ export function createVerifiedProjectSnapshot(
   if (observabilityTransport === undefined) return invalidProjectSnapshot();
   const resendTransport = installedResendTransportView(projectValue, stateValue);
   if (resendTransport === undefined) return invalidProjectSnapshot();
+  const retainBookingBrowserSpecification = projectValue.selectedCapabilities.includes("booking-calendly") &&
+    recordedSourceFingerprint(stateValue, "booking-calendly", bookingBrowserSpecification.identifier,
+      bookingBrowserSpecification.path, "application-owned",
+      projectValue.ejectedAreas.includes(bookingBrowserSpecification.path) &&
+      stateValue.ejections.includes(bookingBrowserSpecification.path)) === bookingBrowserSpecification.retainedFingerprint;
   const renderingContext = withInstalledChoices(
     context, consentView === freshAnalyticsConsentView ? undefined : consentView, installedPolicy, healthDelivery === "retained",
     publicContentRouting.retainDuplicateLocalizedNavigation, observabilityTransport === "retained", resendTransport === "retained",
+    false, retainBookingBrowserSpecification,
   );
   return { ok: true, value: { catalog: catalog.value, profiles: renderingContext.profiles, renderingContext } };
 }
@@ -534,6 +544,8 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
       "retainResendTransport" in value && value.retainResendTransport === true;
     const retainRoutingSpecification = typeof value === "object" && value !== null &&
       "retainRoutingSpecification" in value && value.retainRoutingSpecification === true;
+    const retainBookingBrowserSpecification = typeof value === "object" && value !== null &&
+      "retainBookingBrowserSpecification" in value && value.retainBookingBrowserSpecification === true;
     const snapshot = typeof value === "object" && value !== null && "catalogSnapshot" in value ? value.catalogSnapshot : undefined;
     const standardsVersion = typeof snapshot === "object" && snapshot !== null && "standards" in snapshot ? snapshot.standards : undefined;
     const serialized = stringifyCanonicalJson(value);
@@ -555,7 +567,7 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
           ), standardsView);
           return serialized === stringifyCanonicalJson(withInstalledChoices(
             context, retainedAnalyticsConsentView, retainDependencyPolicy, retainHealthDelivery, retainDuplicateLocalizedNavigation,
-            retainObservabilityTransport, retainResendTransport, retainRoutingSpecification,
+            retainObservabilityTransport, retainResendTransport, retainRoutingSpecification, retainBookingBrowserSpecification,
           ));
         }))),
     );

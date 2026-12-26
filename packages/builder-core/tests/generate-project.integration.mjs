@@ -1087,6 +1087,23 @@ for (const [profile, bookingMode, contact, multilingual] of [
     const project = join(owner, "browser-proof");
     await cp(destination, project, { recursive: true, force: false, errorOnExist: true, dereference: false });
     const app = join(project, "apps/web");
+    const authoredCopy = [["en-CA", "Booking at this studio is paused for the season."],
+      ...(multilingual ? [["fr-CA", "Les rendez-vous en ligne sont suspendus pour cet atelier !"]] : [])];
+    const authoredCopyEvidence = [];
+    for (const [locale, unavailable] of authoredCopy) {
+      const path = `content/${locale}/booking-calendly.yaml`;
+      const original = await readFile(join(app, path), "utf8");
+      const expected = parse(original);
+      const edited = original.replace(/^unavailable: [^\n]+$/mu, () => `unavailable: ${JSON.stringify(unavailable)}`);
+      assert.notEqual(edited, original, path);
+      await writeFile(join(app, path), edited);
+      const readback = await readFile(join(app, path), "utf8");
+      assert.deepEqual(parse(readback), { ...expected, unavailable }, path);
+      authoredCopyEvidence.push({ locale, path, unavailable,
+        originalDigest: createHash("sha256").update(original).digest("hex"),
+        authoredDigest: createHash("sha256").update(readback).digest("hex") });
+    }
+    await writeFile(join(owner, "authored-booking-copy.json"), JSON.stringify(authoredCopyEvidence, null, 2));
 
     async function run(name, arguments_, additions = {}, succeeds = true) {
       let result;
