@@ -9,6 +9,8 @@ import { parseStagingReconciliationScope, reconciliationArtifactNames, requireOr
 import { requireObservabilityStagingOrigin, selectObservabilityStagingArtifact } from "../observability-staging-worker.mjs";
 import { isAnalyticsWorkersDevHostname, requireAnalyticsStagingOrigin } from "./analytics-staging-origin.mjs";
 
+import { standingEnvironment, standingWorkflow } from "./clarity-standing-admission.mjs";
+
 const shared = "test-deploy";
 const integration = "integration-test-deploy";
 const synthetic = "synthetic-client-staging";
@@ -36,6 +38,7 @@ export const liveTestRoutes = new Map([
   [calendly, integration, [deployJob], ["exercise"]],
   [web3forms, integration, [deployJob], ["exercise"]],
   [clarityCertificationWorkflow, integration, [deployJob], ["exercise"]],
+  [standingWorkflow, standingEnvironment, ["exercise", "verify-closure"], ["exercise"]],
   [clarityPreflight, integration, ["inspect-preflight"], ["inspect"]],
   ["synthetic-client-journey.yml", synthetic, [deployJob], ["exercise"]],
   [topology, queue, ["inspect-topology"], ["inspect"]],

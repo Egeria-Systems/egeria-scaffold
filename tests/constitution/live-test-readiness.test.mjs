@@ -7,6 +7,9 @@ import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { test } from "node:test";
+import {
+  standingDigest, standingEffects, standingEnvironment, standingSecrets, standingWorkflow,
+} from "../../scripts/lib/clarity-standing-admission.mjs";
 
 const execute = promisify(execFile);
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -219,7 +222,7 @@ async function fixture(t, workflow = diagnostic, runCase = "inspect", environmen
     const result = JSON.parse(execution.stdout);
     const publicKeys = new Set(["status", "workflow", "environment", "revision", "workflowSha256", "case", "job",
       "approvalKey", "reviewKey", "inputsSha256", "expiresAt", "runUrl", "reviewUrl", "blockers", "missingInputs", "missingPrerequisites",
-      "missingCredentials", "missingVariables"]);
+      "missingCredentials", "missingVariables", "inputs", "attemptNumber"]);
     assert.ok(Object.keys(result).every(key => publicKeys.has(key)));
     assert.equal(execution.code ?? 0, result.status === "blocked" ? 1 : 0);
     assert.doesNotMatch(execution.stdout, /integration-test-deploy\.demo\.workers\.dev|raw-private-error|private owner record|initiator/u);
@@ -752,6 +755,56 @@ async function admittedCase(t, row) {
   return current;
 }
 
+async function standingQueueFixture(t) {
+  const current = await fixture(t, standingWorkflow, "exercise", standingEnvironment);
+  const { content, envPath, metadata, request, stage, workflowSha256 } = current;
+  delete request.inputs;
+  delete request.scope;
+  Object.assign(request, { authority: "standing", intent: { source: "private owner record", sha256: scope } });
+  delete stage.lease;
+  metadata.protection_rules = [{ type: "branch_policy" }];
+  const rules = [
+    { type: "required_signatures", ruleset_id: 71 },
+    { type: "pull_request", ruleset_id: 71, parameters: { require_code_owner_review: true, required_approving_review_count: 1 } },
+    { type: "required_status_checks", ruleset_id: 71, parameters: { strict_required_status_checks_policy: true,
+      required_status_checks: [{ context: "builder-and-packages", integration_id: 202 }] } },
+  ];
+  const checks = run(600, "repository-quality.yml", { workflow_id: 700, event: "push" });
+  const requiredJobs = ["scope", "builder-and-packages", "cli-lifecycle", "generated-projects", "generated-jobs", "generated-fixtures"];
+  const steps = ["Test repository constitution", "Test CLI contracts", "Test capability certification contracts", "Check capability admission"];
+  const grant = {
+    schemaVersion: 1, repository, workflow: standingWorkflow, case: "exercise", ref: "refs/heads/main", grantId: identity,
+    ownerId: reviewer, dispatcherId: actor, ownerSourceSha256: identity, workflowId, workflowSha256, qualityRunId: checks.id,
+    revision, environmentId: metadata.id, intentSha256: scope, startsAt, validUntil: expiry, revoked: false, attemptNumber: 1,
+    target: { worker: "integration-test-deploy", accountSha256: hash("new-account"), manualAccountSha256: hash("old-account"),
+      originSha256: hash("new-origin"), manualOriginSha256: hash("old-origin"), projectSha256: hash("new-project"),
+      manualProjectSha256: hash("old-project"), baselineSha256: identity, settingsSha256: identity, qualificationSha256: identity,
+      zoneInventoryScopeSha256: identity },
+    protection: { rulesSha256: standingDigest(rules), administratorEvidenceSha256: identity, validUntil: expiry },
+    anchor: { through: 0, runId: null, closureSha256: identity },
+    credentials: Object.fromEntries(standingSecrets.map(name => [name, { scopeSha256: identity, updatedAt: observed, validUntil: expiry }])),
+    effects: [...standingEffects], cost: "no-incremental-spend", activeSeconds: 1_200, closureSeconds: 120,
+    effectsQualificationSha256: identity,
+  };
+  const serialized = JSON.stringify(grant);
+  stage.standing = { grantSha256: hash(serialized), ownerSourceSha256: identity };
+  content[envPath + "/variables/CLARITY_STANDING_GRANT"] = { name: "CLARITY_STANDING_GRANT", value: serialized, updated_at: observed };
+  content[envPath + "/secrets?per_page=100"] = { total_count: standingSecrets.length,
+    secrets: standingSecrets.map(name => ({ name, updated_at: observed })) };
+  content["rules/branches/main"] = rules;
+  content["git/commits/" + revision] = { sha: revision, verification: { verified: true, reason: "valid" } };
+  content["actions/workflows/repository-quality.yml"] = { id: checks.workflow_id, path: checks.path, state: "active" };
+  content["actions/runs/" + checks.id] = checks;
+  content["actions/runs/" + checks.id + "/attempts/1/jobs?per_page=100"] = {
+    total_count: requiredJobs.length, jobs: requiredJobs.map((name, index) => ({
+      name, id: 701 + index, run_id: checks.id, run_attempt: 1, head_sha: revision, status: "completed", conclusion: "success",
+      ...(name === "builder-and-packages" ? { steps: steps.map(step => ({ name: step, status: "completed", conclusion: "success" })) } : {}),
+    })),
+  };
+  content["actions/workflows/" + standingWorkflow + "/runs?per_page=100"] = { total_count: 0, workflow_runs: [] };
+  return current;
+}
+
 test("the real workflow inventory and all supported dispatch cases reach their owning gate", async t => {
   const { createRequire } = await import("node:module");
   const require = createRequire(join(root, "packages/builder-core/package.json"));
@@ -763,7 +816,7 @@ test("the real workflow inventory and all supported dispatch cases reach their o
     if (workflow.on?.workflow_dispatch && Object.values(workflow.jobs).some(job => job.environment) &&
         name !== "package-release.yml") live.push(name);
   }
-  assert.deepEqual([...new Set(admissions.map(([name]) => name))].sort(), live.sort());
+  assert.deepEqual([...new Set([...admissions.map(([name]) => name), standingWorkflow])].sort(), live.sort());
   for (const row of admissions) {
     const [file, mode, lane] = row;
     await t.test(file + " " + mode + " " + Object.keys(row[3]).join(","), async child => {
@@ -775,6 +828,30 @@ test("the real workflow inventory and all supported dispatch cases reach their o
       assert.doesNotMatch(JSON.stringify(result), /eaeadadabbbbccccddddeeeeaaaabbbb|initiator|G-DEMOAB1|staging_fixture_123|project1234/u);
     });
   }
+  await t.test("the standing intent refuses a grant whose ingress scope does not match its credential", async child => {
+    const queued = await standingQueueFixture(child);
+    const grantProjection = queued.content[queued.envPath + "/variables/CLARITY_STANDING_GRANT"];
+    const grant = JSON.parse(grantProjection.value);
+    grant.credentials.CLARITY_STANDING_WORKER_READ.scopeSha256 = hash("incomplete-zone-reader");
+    grantProjection.value = JSON.stringify(grant);
+    queued.stage.standing.grantSha256 = hash(grantProjection.value);
+    assert.deepEqual((await queued.invoke()).result.blockers, ["credentials_unverified"]);
+  });
+  await t.test("the dedicated standing exercise queues without a custody lease", async child => {
+    const queued = await standingQueueFixture(child);
+    const { result } = await queued.invoke();
+    const inputs = { expected_revision: revision, grant_sha256: queued.stage.standing.grantSha256, intent_sha256: scope };
+    assert.equal(result.status, "ready_to_queue_standing", JSON.stringify(result));
+    assert.deepEqual(result.inputs, inputs);
+    assert.equal(result.inputsSha256, standingDigest(inputs));
+    assert.equal(result.attemptNumber, 1);
+    assert.equal(result.approvalKey, undefined);
+
+    queued.content["actions/workflows/" + standingWorkflow + "/runs?per_page=100"] = {
+      total_count: 1, workflow_runs: [run(21, standingWorkflow, { run_number: 1, status: "queued" })],
+    };
+    assert.deepEqual((await queued.invoke()).result.blockers, ["attempt_unverified"]);
+  });
 });
 
 test("the recorded compatibility posture is required for direct approval", async t => {
@@ -1717,4 +1794,30 @@ test("Clarity Worker trace needs a current workflow grant and normalized trace i
   current.request.inputs.inspect_provider_tag = true;
   grant.inputDigests.inspect_provider_tag = hash("true");
   assert.ok((await current.invoke()).result.blockers.includes("case_inputs_invalid"));
+});
+
+test("a pending live intent preserves provenance without a staging lease or a main lookup", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "live-intent-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const requestPath = join(directory, "intent.json");
+  const route = "clarity-unattended-certification.yml";
+  for (const authority of ["standing", "manual"]) {
+    const request = {
+      schemaVersion: 1, workflow: authority === "standing" ? route : clarityExercise, case: "exercise", authority,
+      intent: { source: "/private/staging/intent", sha256: scope },
+    };
+    await writeFile(requestPath, JSON.stringify(request), { mode: 0o600 });
+    const { stdout } = await execute(process.execPath, [cli, "--intent", "--request", requestPath], { env: { PATH: directory } });
+    assert.deepEqual(JSON.parse(stdout), {
+      status: "intent_only", workflow: request.workflow, case: "exercise", authority, intentSha256: scope,
+    });
+  }
+  await writeFile(requestPath, JSON.stringify({
+    schemaVersion: 1, workflow: clarityExercise, case: "exercise", authority: "standing",
+    intent: { source: "/private/staging/intent", sha256: scope },
+  }));
+  await assert.rejects(execute(process.execPath, [cli, "--intent", "--request", requestPath], { env: { PATH: directory } }), error => {
+    assert.deepEqual(JSON.parse(error.stdout).blockers, ["standing_route_ineligible"]);
+    return true;
+  });
 });

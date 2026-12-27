@@ -3019,7 +3019,15 @@ test("the Clarity workflow cannot deploy without its compiled checks, exact pred
     ["Deploy closed Worker", deployment], ["Open protected Worker route", deployment], ["Verify protected readiness", access],
     ["Test protected Clarity journey", access], ["Close protected Worker route", deployment],
   ]);
-  const steps = Object.fromEntries(protectedJob.steps.map(step => [step.name, step]));
+  const preparation = parse(await readRepositoryFile(".github/actions/prepare-clarity-certification/action.yml"));
+  const call = protectedJob.steps.find(step => step.name === "Prepare controlled Clarity candidate");
+  assert.deepEqual(call, {
+    name: "Prepare controlled Clarity candidate", uses: "./.github/actions/prepare-clarity-certification",
+    with: { "project-id": "${{ vars.MICROSOFT_CLARITY_PROJECT_ID }}", authority: "manual" },
+  });
+  assert.doesNotMatch(JSON.stringify(preparation), /secrets\.|github\.token/u);
+  const effectiveSteps = protectedJob.steps.flatMap(step => step === call ? preparation.runs.steps : [step]);
+  const steps = Object.fromEntries(effectiveSteps.map(step => [step.name, step]));
   const order = [
     "Verify approved revision", "Set runner work paths", "Validate protected inputs", "Verify closed staging predecessor",
     "Prepare exact generated app", "Install generated dependencies", "Verify generated peer dependencies",
@@ -3029,8 +3037,8 @@ test("the Clarity workflow cannot deploy without its compiled checks, exact pred
     "Record protected browser outcomes", "Close protected Worker route", "Verify closed anonymous access", "Upload staging closure evidence",
     "Upload protected staging receipt", "Report protected traffic checkpoint",
   ];
-  assert.deepEqual(protectedJob.steps.map(step => step.name).filter(name => order.includes(name)), order);
-  for (const step of protectedJob.steps) {
+  assert.deepEqual(effectiveSteps.map(step => step.name).filter(name => order.includes(name)), order);
+  for (const step of effectiveSteps) {
     const serialized = JSON.stringify(step);
     const bindings = [...serialized.matchAll(/secrets\.([A-Z_]+)/gu)].map(([, key]) => key).sort();
     assert.deepEqual(bindings, [...(secrets.get(step.name) ?? [])].sort(), step.name);
@@ -6306,7 +6314,8 @@ test("Clarity retains controlled and compiled proof separately before any live a
   const workflow = parse(await readRepositoryFile(".github/workflows/clarity-certification.yml"));
   const protectedSteps = workflow.jobs["verify-and-deploy"].steps;
   const upload = protectedSteps.findIndex(step => step.name === "Upload controlled Clarity preparation proof");
-  assert.ok(upload > protectedSteps.findIndex(step => step.name === "Test controlled preview"));
+  const preparation = protectedSteps.findIndex(step => step.name === "Prepare controlled Clarity candidate");
+  assert.ok(preparation >= 0 && upload > preparation);
   assert.ok(upload < protectedSteps.findIndex(step => step.name === "Deploy closed Worker"));
   assert.equal(protectedSteps[upload].if, undefined);
   assert.equal(protectedSteps[upload].with["if-no-files-found"], "error");
@@ -6321,4 +6330,33 @@ test("Clarity retains controlled and compiled proof separately before any live a
   const compiled = workflow.jobs["verify-compiled-cli"].steps;
   assert.ok(compiled.findIndex(step => step.name === "Upload compiled Clarity qualification proof") >
     compiled.findIndex(step => step.name === "Test compiled CLI scope"));
+});
+
+test("the unattended Clarity workflow keeps environment entry behind public preflight", async () => {
+  const workflow = parse(await readRepositoryFile(".github/workflows/clarity-unattended-certification.yml"));
+  assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
+  assert.deepEqual(Object.keys(workflow.on.workflow_dispatch.inputs), ["expected_revision", "grant_sha256", "intent_sha256"]);
+  assert.equal(workflow.jobs["verify-environment"].environment, undefined);
+  assert.doesNotMatch(JSON.stringify(workflow.jobs["verify-environment"]), /secrets\.|github\.token/u);
+  assert.equal(workflow.concurrency.group, "clarity-certification-unattended");
+  assert.equal(workflow.concurrency["cancel-in-progress"], false);
+  assert.ok(workflow.jobs.exercise.needs.includes("verify-environment"));
+  const readback = workflow.jobs["verify-closure"];
+  assert.ok(readback.needs.includes("exercise"));
+  assert.match(readback.if, /^always\(\)/u);
+  const closureStep = readback.steps.find(step => step.run === "node scripts/clarity-unattended-staging.mjs verify-closure");
+  assert.equal(closureStep.env.STANDING_EXERCISE_RESULT, "${{ needs.exercise.result }}");
+  for (const name of ["exercise", "verify-closure"]) {
+    const job = workflow.jobs[name];
+    assert.doesNotMatch(JSON.stringify(job), /vars\.CLARITY_STANDING_(?:ACCOUNT_ID|ORIGIN|PROJECT_ID)/u);
+    const load = job.steps.findIndex(step => step.run === "node scripts/clarity-unattended-staging.mjs load-target");
+    assert.ok(load >= 0, name);
+    assert.doesNotMatch(JSON.stringify(job.steps.slice(0, load)), /NEXT_PUBLIC_SITE_URL|MICROSOFT_CLARITY_PROJECT_ID|STANDING_WORKER_ACCOUNT/u);
+    assert.equal(job.env?.STANDING_WORKER_READ, undefined);
+    const commandsWithCredential = key => job.steps.filter(step => step.env?.[key]).map(step => step.run.split(" ").at(-1));
+    const exercise = name === "exercise";
+    assert.deepEqual(commandsWithCredential("STANDING_WORKER_READ"),
+      exercise ? ["admit", "upload", "activate", "open", "close"] : ["verify-closure"]);
+    assert.deepEqual(commandsWithCredential("STANDING_WORKER_WRITE"), exercise ? ["upload", "activate", "open", "close"] : []);
+  }
 });

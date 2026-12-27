@@ -2,6 +2,10 @@ import { createHash } from "node:crypto";
 import { clarityCertificationWorkflow, clarityWorkflows, hasClaritySameRevisionPredecessor } from "../clarity-staging.mjs";
 import { allowedStagingSlots, approvalWindow, liveTestCase, liveTestRoutes, requiredHostedSlots, stagingConfigurationMatches } from "./live-test-routes.mjs";
 
+import {
+  isDigest, requireQueueSlot, standingEnvironment, standingWorkflow,
+} from "./clarity-standing-admission.mjs";
+
 export const repository = "Egeria-Systems/egeria-scaffold";
 
 const hex = /^[a-f0-9]{64}$/u;
@@ -32,6 +36,44 @@ function scopeFingerprint(value) {
 
 export function blocked(blockers, context = {}, details = {}) {
   return { status: "blocked", ...context, blockers: [...new Set(blockers)], ...details };
+}
+
+export function describeLiveIntent(request) {
+  const route = liveTestRoutes.get(request?.workflow);
+  if (!route) return blocked(["unsupported_workflow"]);
+  const { workflow, case: runCase, authority } = request;
+  if (!route.cases.includes(runCase)) return blocked(["unsupported_case"], { workflow });
+  if (request.schemaVersion !== 1 || !["standing", "manual"].includes(authority) ||
+      !source(request.intent?.source) || !isDigest(request.intent?.sha256)) return blocked(["intent_unverified"], { workflow });
+  if (authority === "standing" && workflow !== standingWorkflow) return blocked(["standing_route_ineligible"], { workflow });
+  return { status: "intent_only", workflow, case: runCase, authority, intentSha256: request.intent.sha256 };
+}
+
+export function evaluateStandingQueue(request, staging, definition, approved) {
+  const intent = describeLiveIntent(request);
+  const { grant, grantSha256, workflowRuns } = approved;
+  const context = { workflow: standingWorkflow, case: "exercise", environment: standingEnvironment, revision: grant.revision };
+  if (intent.status === "blocked") return intent;
+  if (intent.authority !== "standing" || intent.workflow !== standingWorkflow) return blocked(["standing_route_ineligible"], context);
+  if (request.dispatch !== undefined || request.inputs !== undefined) return blocked(["intent_unverified"], context);
+  const privateGrant = staging?.lanes?.[standingEnvironment]?.standing;
+  if (staging?.schemaVersion !== 1 || privateGrant?.grantSha256 !== grantSha256 ||
+      privateGrant?.ownerSourceSha256 !== grant.ownerSourceSha256 || intent.intentSha256 !== grant.intentSha256) {
+    return blocked(["grant_unverified"], context);
+  }
+  const inputNames = ["expected_revision", "grant_sha256", "intent_sha256"];
+  const dispatchInputs = definition?.on?.workflow_dispatch?.inputs;
+  if (!standingInputContract(definition, dispatchInputs, inputNames)) return blocked(["workflow_contract_changed"], context);
+  requireQueueSlot(grant, workflowRuns);
+  const inputs = { expected_revision: grant.revision, grant_sha256: grantSha256, intent_sha256: intent.intentSha256 };
+  return { ...context, status: "ready_to_queue_standing", inputsSha256: scopeFingerprint(inputs),
+    inputs, attemptNumber: grant.attemptNumber, expiresAt: grant.validUntil };
+}
+
+function standingInputContract(definition, inputs, names) {
+  return Object.keys(definition?.on ?? {}).length === 1 &&
+    Object.keys(inputs ?? {}).length === names.length &&
+    names.every(name => inputs[name]?.type === "string" && inputs[name].required === true);
 }
 
 export function currentRevision(ref) {

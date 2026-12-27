@@ -460,7 +460,7 @@ function requirePassedSteps(env, names) {
   if (names.some(name => env[name] !== "success")) throw stagingError("EVIDENCE_INVALID");
 }
 
-async function writePreparationProof(command, env, dispatch) {
+export async function writeClarityPreparationProof(command, env, dispatch) {
   const { revision, currentRunId, scopeSha256 } = dispatch;
   const { GITHUB_WORKSPACE: workspace, RUNNER_TEMP: runnerTemp } = env;
   const toolchain = { node: process.versions.node,
@@ -511,7 +511,7 @@ async function runCommand(command, env) {
       revision !== env.EXPECTED_REVISION || !runnerTemp || !isAbsolute(runnerTemp)) throw stagingError("DISPATCH_INVALID");
 
   const dispatch = readClarityDispatchInputs(env);
-  if (command === "compiled-proof" || command === "prepared-proof") return writePreparationProof(command, env, dispatch);
+  if (command === "compiled-proof" || command === "prepared-proof") return writeClarityPreparationProof(command, env, dispatch);
   const { hostname } = requireObservabilityStagingOrigin(origin);
   const directory = join(runnerTemp, "clarity-staging");
   const read = async (name) => JSON.parse(await readBoundedFile(join(directory, name)));

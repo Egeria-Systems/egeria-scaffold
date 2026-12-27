@@ -4,8 +4,10 @@ import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { promisify } from "node:util";
-import { blocked, currentRevision, describeRequest, evaluateReadiness, evidenceRuns, fingerprint, repository } from "./lib/live-test-readiness.mjs";
+import { blocked, currentRevision, describeLiveIntent, describeRequest, evaluateReadiness, evaluateStandingQueue, evidenceRuns, fingerprint, repository } from "./lib/live-test-readiness.mjs";
 import { activeStatuses, liveTestRoutes, runHistories } from "./lib/live-test-routes.mjs";
+import { standingWorkflow } from "./lib/clarity-standing-admission.mjs";
+import { readCurrentStanding } from "./clarity-unattended-staging.mjs";
 
 const execute = promisify(execFile);
 const maximumInputBytes = 256 * 1024;
@@ -86,6 +88,13 @@ async function readDispatch(id) {
 }
 
 async function prepare(args) {
+  if (args.length === 3 && args[0] === "--intent" && args[1] === "--request") {
+    try {
+      return describeLiveIntent(await privateJson(args[2]));
+    } catch {
+      return blocked(["private_record_unreadable"]);
+    }
+  }
   if (args.length !== 4 || args[0] !== "--request" || args[2] !== "--staging") return blocked(["usage_invalid"]);
   let request, staging;
   try {
@@ -99,6 +108,15 @@ async function prepare(args) {
   const workflowPath = ".github/workflows/" + request.workflow;
   const source = workflowDefinition(await get("contents/" + workflowPath + "?ref=" + revision), workflowPath);
   if (!source) return blocked(["workflow_definition_unverified"], { workflow: request.workflow, revision });
+  if (request.workflow === standingWorkflow) {
+    try {
+      const snapshot = await readCurrentStanding(get, get, revision, { workflowSha256: source.workflowSha256 });
+      return evaluateStandingQueue(request, staging, source.definition, snapshot);
+    } catch (error) {
+      const reason = /^CLARITY_STANDING_([A-Z_]+)$/u.exec(error?.code ?? "")?.[1];
+      return blocked([reason?.toLowerCase() ?? "standing_readiness_unverified"], { workflow: request.workflow, revision });
+    }
+  }
   const description = describeRequest(request, staging, source, revision, Date.now());
   if (description.status === "blocked") return description;
   const environmentPath = "environments/" + description.context.environment;
