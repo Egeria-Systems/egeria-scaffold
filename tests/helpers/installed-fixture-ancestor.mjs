@@ -24,6 +24,7 @@ export const observabilityTransportPaths = [
 ];
 
 export const bookingBrowserSpecificationPath = "apps/web/tests/e2e/calendly-booking.spec.ts";
+export const contactBrowserSpecificationPath = "apps/web/tests/e2e/web3forms-contact.spec.ts";
 
 // Git identity used when the predecessor's approval fingerprints were captured.
 export const localizedFixtureGit = Object.freeze({
@@ -58,6 +59,29 @@ async function withEarlierSourceFiles(files, paths, templateDirectory, ownership
   const templates = new URL(templateDirectory, repositoryRoot);
   const replacements = await Promise.all(paths.map(async path => [path, await readFile(new URL(path, templates))]));
   return withEarlierFiles(files, replacements, ownership);
+}
+
+export async function withPriorContactBrowserSpecification(files) {
+  const path = contactBrowserSpecificationPath;
+  const content = await readFile(new URL(
+    `packages/builder-core/templates/contact-form-web3forms/application-environments/${path}`, repositoryRoot,
+  ));
+  const archivedState = JSON.parse(await readFile(new URL(
+    "tests/generated-fixtures/fixtures/installed-ancestor-controls/site-contact-form-state.json", repositoryRoot,
+  ), "utf8"));
+  const declarations = archivedState.managedSurfaces.filter(surface => surface.path === path || surface.identifier === "contact-browser-tests");
+  assert.equal(declarations.length, 1);
+  const [declaration] = declarations;
+  assert.deepEqual(declaration, {
+    identifier: "contact-browser-tests", path, owner: { kind: "capability", identifier: "contact-form-web3forms" },
+    ownership: "application-owned", fingerprintTarget: { kind: "file" }, mergeStrategy: "replace-file",
+    fingerprint: "sha256:a1c7df901de953aeb7a40c7591075374ee787cc53bb616a27e7a64b8ecd93fa2",
+  });
+  assert.equal(core.fingerprintFileContent(content), declaration.fingerprint);
+  const restored = withEarlierFiles(files, [[path, content]], "application-owned");
+  const restoredState = JSON.parse(Buffer.from(restored.get(".egeria/state.json")).toString("utf8"));
+  assert.deepEqual(restoredState.managedSurfaces.find(surface => surface.path === path), declaration);
+  return restored;
 }
 
 export async function withPriorSiteDependencyPolicy(files) {

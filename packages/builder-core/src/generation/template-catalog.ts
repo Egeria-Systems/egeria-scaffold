@@ -254,8 +254,8 @@ const web3FormsTemplateSources = textTemplateSources([
   "contact-form-web3forms/docs/contact-form-web3forms.md",
 ]);
 
-export const retainedAnalyticsConsentViews = ["preSession", "session", "withdrawal"] as const;
-export const freshAnalyticsConsentView = "authoredNotices";
+export const retainedAnalyticsConsentViews = ["preSession", "session", "withdrawal", "authoredNotices"] as const;
+export const freshAnalyticsConsentView = "cookieJarAssertions";
 
 export type RetainedAnalyticsConsentView = typeof retainedAnalyticsConsentViews[number];
 export type AnalyticsConsentView = RetainedAnalyticsConsentView | typeof freshAnalyticsConsentView;
@@ -266,6 +266,12 @@ export const bookingBrowserSpecification = {
   retainedFingerprint: "sha256:2681c0d37352ce70a34009af8776800c5b1fe153419128fea84358616a9f264d",
 } as const;
 
+export const contactBrowserSpecification = {
+  identifier: "contact-browser-tests",
+  path: "apps/web/tests/e2e/web3forms-contact.spec.ts",
+  retainedFingerprint: "sha256:a1c7df901de953aeb7a40c7591075374ee787cc53bb616a27e7a64b8ecd93fa2",
+} as const;
+
 function consentTemplate(
   identifier: string,
   path: string,
@@ -273,17 +279,20 @@ function consentTemplate(
   session: string,
   withdrawal = session,
   authoredNotices = withdrawal,
+  cookieJarAssertions = authoredNotices,
 ) {
   const withdrawalDirectory = withdrawal === session ? "consent-session/" : "consent-withdrawal/";
+  const authoredNoticesDirectory = authoredNotices === withdrawal ? withdrawalDirectory : "authored-notices/";
   return {
     identifier,
     path,
-    fingerprints: { preSession, session, withdrawal, authoredNotices },
+    fingerprints: { preSession, session, withdrawal, authoredNotices, cookieJarAssertions },
     directories: {
       preSession: "",
       session: "consent-session/",
       withdrawal: withdrawalDirectory,
-      authoredNotices: authoredNotices === withdrawal ? withdrawalDirectory : "authored-notices/",
+      authoredNotices: authoredNoticesDirectory,
+      cookieJarAssertions: cookieJarAssertions === authoredNotices ? authoredNoticesDirectory : "cookie-jar-assertions/",
     },
   };
 }
@@ -308,7 +317,9 @@ export const analyticsConsentTemplates = [
     "sha256:e4fa3ae43f8d408e7d0d7214453f6c9bec6da67a40607dbbc3f1f93f99d6476f"),
   consentTemplate("analytics-browser-specification", "apps/web/tests/e2e/analytics-consent.spec.ts",
     "sha256:ad6c1bfe450fe2c12d06ce1650495381e108eec0c1c61d996ef9594393811035",
-    "sha256:95865e541192d280b6de84cf4c0f71791331d8b564368f96d64a7b6179a527d5"),
+    "sha256:95865e541192d280b6de84cf4c0f71791331d8b564368f96d64a7b6179a527d5",
+    undefined, undefined,
+    "sha256:2b93c34cfd43e06f8c3d360f964c1aed01e9e9d06d5ab1062c3f2c0d63baee87"),
 ] as const;
 
 export const retainedSectionTemplates = [
@@ -565,6 +576,7 @@ export function createTemplateCatalog(
   releasedStandards = false,
   retainRoutingSpecification?: true,
   retainBookingBrowserSpecification?: true,
+  retainContactBrowserSpecification?: true,
 ): ValidationResult<readonly TemplateCatalogEntry[]> {
   if (recipeVersion !== applicationEnvironmentRecipeVersions[profile]) {
     return { ok: false, issues: [{ code: "TEMPLATE_CATALOG_INVALID", path: ["recipeVersion"], context: { reason: "unsupported-recipe" } }] };
@@ -852,6 +864,10 @@ export function createTemplateCatalog(
       }
     }
     if (includeWeb3Forms) {
+      if (entry.source === `contact-form-web3forms/${contactBrowserSpecification.path}`) {
+        const directory = retainContactBrowserSpecification ? "" : "authored-wording/";
+        return { ...entry, source: `contact-form-web3forms/application-environments/${directory}${contactBrowserSpecification.path}`, destinationSource: entry.destinationSource ?? entry.source };
+      }
       if (["common/apps/web/next.config.ts", "common/apps/web/scripts/check-application-environment.mjs"].includes(entry.source)) {
         return { ...entry, source: entry.source.replace("common/", "contact-form-web3forms/application-environments/"), destinationSource: entry.source };
       }
@@ -862,7 +878,6 @@ export function createTemplateCatalog(
         "contact-form-web3forms/apps/web/content/en-CA/contact-form-web3forms.yaml",
         "contact-form-web3forms/apps/web/content/fr-CA/contact-form-web3forms.yaml",
         "contact-form-web3forms/apps/web/tests/component/web3forms-contact.test.tsx",
-        "contact-form-web3forms/apps/web/tests/e2e/web3forms-contact.spec.ts",
         "contact-form-web3forms/docs/contact-form-web3forms.md",
       ].includes(entry.source)) {
         return { ...entry, source: entry.source.replace("contact-form-web3forms/", "contact-form-web3forms/application-environments/").replace(/\.template$/u, ""), destinationSource: entry.source };

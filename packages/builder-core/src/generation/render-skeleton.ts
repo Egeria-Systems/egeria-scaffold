@@ -95,6 +95,7 @@ export type SkeletonRenderingContext = Readonly<{
   retainResendTransport?: true;
   retainRoutingSpecification?: true;
   retainBookingBrowserSpecification?: true;
+  retainContactBrowserSpecification?: true;
 }>;
 
 export type ApplicationEnvironmentRenderingContext = SkeletonRenderingContext;
@@ -597,6 +598,7 @@ export async function renderProjectTemplates(
   releasedStandards = false,
   retainRoutingSpecification?: true,
   retainBookingBrowserSpecification?: true,
+  retainContactBrowserSpecification?: true,
 ): Promise<ValidationResult<GeneratedFile[]>> {
   const selected = project.selectedCapabilities;
   const analytics = project.capabilitySettings.analytics;
@@ -629,6 +631,7 @@ export async function renderProjectTemplates(
     releasedStandards,
     retainRoutingSpecification,
     retainBookingBrowserSpecification,
+    retainContactBrowserSpecification,
   );
   if (!templateCatalogResult.ok) {
     return templateCatalogResult;
@@ -805,7 +808,8 @@ export async function renderSkeleton(
     renderingContext.retainSections, renderingContext.retainPublicContentRouting, renderingContext.retainPersistenceTarget,
     renderingContext.retainDependencyPolicy, renderingContext.retainHealthDelivery, renderingContext.retainDuplicateLocalizedNavigation,
     renderingContext.retainObservabilityTransport, renderingContext.retainResendTransport, standardsView === "released",
-    renderingContext.retainRoutingSpecification, renderingContext.retainBookingBrowserSpecification);
+    renderingContext.retainRoutingSpecification, renderingContext.retainBookingBrowserSpecification,
+    renderingContext.retainContactBrowserSpecification);
   if (!templates.ok) return templates;
   const files = templates.value;
   {

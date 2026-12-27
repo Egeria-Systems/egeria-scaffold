@@ -122,7 +122,7 @@
   },
   "managedSurfaces": [
     {
-      "fingerprint": "sha256:95865e541192d280b6de84cf4c0f71791331d8b564368f96d64a7b6179a527d5",
+      "fingerprint": "sha256:2b93c34cfd43e06f8c3d360f964c1aed01e9e9d06d5ab1062c3f2c0d63baee87",
       "fingerprintTarget": {
         "kind": "file"
       },
@@ -1015,7 +1015,7 @@
       "path": "apps/web/tests/component/contact-availability.test.tsx"
     },
     {
-      "fingerprint": "sha256:a1c7df901de953aeb7a40c7591075374ee787cc53bb616a27e7a64b8ecd93fa2",
+      "fingerprint": "sha256:244e4ce6f02cf3e9b6f58d450257657e5fb74204d42095fed929a54ab40d1a63",
       "fingerprintTarget": {
         "kind": "file"
       },
