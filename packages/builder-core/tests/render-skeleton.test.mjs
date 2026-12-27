@@ -23,6 +23,99 @@ const tokens = {
   workerName: "acme-studio-web",
 };
 
+test("fresh contact browser specifications select authored wording", async () => {
+  const core = await import("../dist/index.js");
+  const path = "apps/web/tests/e2e/web3forms-contact.spec.ts";
+  const directory = "../templates/contact-form-web3forms/application-environments/";
+  const prior = await readFile(new URL(directory + path, import.meta.url));
+  const authored = await readFile(new URL(directory + "authored-wording/" + path, import.meta.url));
+  const expected = core.fingerprintFileContent(authored);
+  assert.equal(core.fingerprintFileContent(prior), "sha256:a1c7df901de953aeb7a40c7591075374ee787cc53bb616a27e7a64b8ecd93fa2");
+  assert.notEqual(expected, core.fingerprintFileContent(prior));
+  for (const profile of ["portfolio", "site", "app"]) {
+    for (const multilingual of [false, true]) {
+      const rendered = assertSuccess(await core.renderSkeleton({
+        profile, projectName: "contact-example", displayName: "Contact Example",
+        packageVersions: core.verifiedCapabilityPackageVersions,
+        contactFormWeb3Forms: true, ...(multilingual ? { multilingual: true } : {}),
+      }));
+      const specification = rendered.files.find(file => file.path === path);
+      assert.ok(specification, path);
+      assert.equal(core.fingerprintFileContent(specification.content), expected, `${profile}, multilingual=${multilingual}`);
+      const surface = rendered.surfaces.find(surface => surface.path === path);
+      assert.equal(surface?.identifier, "contact-browser-tests");
+      assert.equal(surface?.ownership, "application-owned");
+      assert.deepEqual(surface?.owner, { kind: "capability", identifier: "contact-form-web3forms" });
+    }
+  }
+});
+
+test("contact browser rendering preserves exact retained specifications across installed views", async () => {
+  const core = await import("../dist/index.js");
+  const { createVerifiedProjectSnapshot, isApplicationEnvironmentRenderingContext } = await import("../dist/catalog/verified-package-versions.js");
+  const path = "apps/web/tests/e2e/web3forms-contact.spec.ts";
+  const prior = await readFile(new URL(`../templates/contact-form-web3forms/application-environments/${path}`, import.meta.url));
+  const fresh = await readFile(new URL(`../templates/contact-form-web3forms/application-environments/authored-wording/${path}`, import.meta.url));
+  const retainedStructure = core.createApplicationEnvironmentRenderingContext(false, false, false, undefined, false, true, true);
+  const contexts = [withCurrentDependencyPolicy(core.createApplicationEnvironmentRenderingContext()), retainedStructure];
+
+  for (const profile of ["portfolio", "site", "app"]) {
+    for (const multilingual of [false, true]) {
+      for (const context of contexts) {
+        const request = {
+          profile, projectName: "contact-view", displayName: "Contact View",
+          packageVersions: packageVersionsFor(context.catalogSnapshot), contactFormWeb3Forms: true,
+          ...(multilingual ? { multilingual: true } : {}),
+        };
+        const current = assertSuccess(await core.renderSkeleton(request, context));
+        const retained = assertSuccess(await core.renderSkeleton(request, { ...context, retainContactBrowserSpecification: true }));
+        const currentFiles = new Map(current.files.map(file => [file.path, Buffer.from(file.content)]));
+        const retainedFiles = new Map(retained.files.map(file => [file.path, Buffer.from(file.content)]));
+        assert.deepEqual(currentFiles.get(path), fresh);
+        assert.deepEqual(retainedFiles.get(path), prior);
+        currentFiles.delete(path);
+        retainedFiles.delete(path);
+        assert.deepEqual(retainedFiles, currentFiles);
+
+        const state = renderingState(core, retained);
+        const currentState = renderingState(core, current);
+        const installed = assertSuccess(createVerifiedProjectSnapshot(retained.project, state));
+        assert.equal(installed.renderingContext.retainContactBrowserSpecification, true);
+        assert.equal(assertSuccess(createVerifiedProjectSnapshot(current.project, currentState)).renderingContext.retainContactBrowserSpecification, undefined);
+        assert.equal(isApplicationEnvironmentRenderingContext(installed.renderingContext), true);
+        assert.equal(isApplicationEnvironmentRenderingContext({ ...installed.renderingContext, retainContactBrowserSpecification: false }), false);
+        assert.equal(isApplicationEnvironmentRenderingContext({ ...installed.renderingContext, retainContactBrowserSpecification: "retained" }), false);
+        const replay = assertSuccess(await core.renderSkeleton(request, installed.renderingContext));
+        assert.deepEqual(replay.files, retained.files);
+        assert.deepEqual(renderingContextForApproval(installed.renderingContext),
+          renderingContextForApproval(assertSuccess(createVerifiedProjectSnapshot(current.project, currentState)).renderingContext));
+
+        const declaration = state.managedSurfaces.find(surface => surface.path === path);
+        const ejected = { ...state, ejections: [path], managedSurfaces: state.managedSurfaces.map(surface => surface.path === path
+          ? { ...surface, ownership: "ejected" } : surface) };
+        const ejectedProject = { ...retained.project, ejectedAreas: [path] };
+        assert.equal(assertSuccess(createVerifiedProjectSnapshot(ejectedProject, ejected)).renderingContext.retainContactBrowserSpecification, true);
+        for (const modified of [
+          state.managedSurfaces.filter(surface => surface.path !== path),
+          state.managedSurfaces.map(surface => surface.path === path ? { ...declaration, owner: { kind: "builder-kernel" } } : surface),
+          state.managedSurfaces.map(surface => surface.path === path ? { ...declaration, fingerprint: `sha256:${"0".repeat(64)}` } : surface),
+        ]) {
+          const invalid = createVerifiedProjectSnapshot(retained.project, { ...state, managedSurfaces: modified });
+          assert.ok(!invalid.ok || invalid.value.renderingContext.retainContactBrowserSpecification === undefined);
+        }
+        const inconsistentEjection = createVerifiedProjectSnapshot(retained.project, ejected);
+        assert.ok(!inconsistentEjection.ok || inconsistentEjection.value.renderingContext.retainContactBrowserSpecification === undefined);
+
+        const noContact = { ...request };
+        delete noContact.contactFormWeb3Forms;
+        const omitted = assertSuccess(await core.renderSkeleton(noContact, { ...context, retainContactBrowserSpecification: true }));
+        assert.equal(omitted.files.some(file => file.path === path), false);
+        assert.equal(assertSuccess(createVerifiedProjectSnapshot(omitted.project, renderingState(core, omitted))).renderingContext.retainContactBrowserSpecification, undefined);
+      }
+    }
+  }
+});
+
 test("fresh deployment rendering selects the renewed adapter while retained contexts keep their exact package", async () => {
   const core = await import("../dist/index.js");
   for (const [persistence, jobs, previousVersion, currentVersion] of [
@@ -141,6 +234,69 @@ function renderingState(core, rendered) {
     lastSuccessfulVerification: { kind: "generation", checks: ["contracts", "pre-state-inference", ...checks, "post-state-inference"] },
   };
 }
+
+test("installed contact, booking, and routing selections coexist across Next dependency policies", async () => {
+  const core = await import("../dist/index.js");
+  const { createCapabilityChangeRenderingContext } = await import("../dist/catalog/verified-package-versions.js");
+  const { currentNextDependencyPolicy, currentParse5DependencyPolicy } = await import("../dist/generation/recipe-lockfile-versions.js");
+  const contactPath = "apps/web/tests/e2e/web3forms-contact.spec.ts";
+  const bookingPath = "apps/web/tests/e2e/calendly-booking.spec.ts";
+  const routingPath = "apps/web/tests/e2e/site-routing.spec.ts";
+  const priorContact = await readFile(new URL("../templates/contact-form-web3forms/application-environments/" + contactPath, import.meta.url));
+  const priorBooking = await readFile(new URL("../templates/booking-calendly/application-environments/" + bookingPath, import.meta.url));
+  const current = withCurrentDependencyPolicy(core.createApplicationEnvironmentRenderingContext());
+  const request = {
+    profile: "site", projectName: "combined-site", displayName: "Combined Site",
+    packageVersions: packageVersionsFor(current.catalogSnapshot),
+    bookingCalendly: { mode: "popup" }, contactFormWeb3Forms: true,
+  };
+  const expectedRouting = async (source) => {
+    const template = await readFile(new URL("../templates/" + source + routingPath + ".template", import.meta.url), "utf8");
+    return Buffer.from(template.replace("{{displayNameJson}}", () => JSON.stringify(request.displayName)));
+  };
+  const monoRouting = await expectedRouting("site/application-environments/retained-routing-specification/");
+  const localizedRouting = await expectedRouting("multilingual/application-environments/retained-routing-specification/site/");
+  assert.notDeepEqual(monoRouting, localizedRouting);
+
+  for (const policy of [currentNextDependencyPolicy, currentParse5DependencyPolicy]) {
+    const dependencyContext = { ...current, retainDependencyPolicy: policy };
+    const rendered = assertSuccess(await core.renderSkeleton(request, {
+      ...dependencyContext,
+      retainContactBrowserSpecification: true,
+      retainBookingBrowserSpecification: true,
+      retainRoutingSpecification: true,
+    }));
+    const files = indexFiles(rendered.files);
+    const state = renderingState(core, rendered);
+    const installed = assertSuccess(await core.readVerifiedProjectSnapshot(core.createInMemoryRepositoryReader({
+      ".egeria/project.yaml": core.serializeProjectYaml(rendered.project),
+      ".egeria/state.json": core.serializeStateJson(state),
+      "apps/web/package.json": files.get("apps/web/package.json"),
+    })));
+    assert.equal(installed.renderingContext.retainDependencyPolicy, policy);
+    assert.equal(installed.renderingContext.retainContactBrowserSpecification, true);
+    assert.equal(installed.renderingContext.retainBookingBrowserSpecification, true);
+    assert.equal(installed.renderingContext.retainRoutingSpecification, true);
+    assert.deepEqual(Buffer.from(files.get(contactPath)), priorContact);
+    assert.deepEqual(Buffer.from(files.get(bookingPath)), priorBooking);
+    assert.deepEqual(Buffer.from(files.get(routingPath)), monoRouting);
+
+    const target = createCapabilityChangeRenderingContext(installed.renderingContext, {
+      applicationPersistence: false, retainAppFoundation: false, preserveInstalledAnalyticsConsent: true,
+    });
+    assert.equal(target.retainDependencyPolicy, policy);
+    assert.deepEqual(renderingContextForApproval(target), renderingContextForApproval(dependencyContext));
+    const localized = { ...request, multilingual: true };
+    const replay = indexFiles(assertSuccess(await core.renderSkeleton(localized, target)).files);
+    const fresh = indexFiles(assertSuccess(await core.renderSkeleton(localized, dependencyContext)).files);
+    assert.deepEqual(Buffer.from(replay.get(contactPath)), priorContact);
+    assert.deepEqual(Buffer.from(replay.get(bookingPath)), priorBooking);
+    assert.deepEqual(Buffer.from(replay.get(routingPath)), localizedRouting);
+    for (const path of ["apps/web/package.json", "pnpm-workspace.yaml", "pnpm-lock.yaml"]) {
+      assert.deepEqual(replay.get(path), fresh.get(path), path);
+    }
+  }
+});
 
 test("installed routing specifications select exact historical or current template bytes", async (context) => {
   const core = await import("../dist/index.js");
@@ -6804,11 +6960,23 @@ test("current Next projects reconstruct each complete installed consent view", a
   const { createVerifiedProjectSnapshot, isApplicationEnvironmentRenderingContext } = await import("../dist/catalog/verified-package-versions.js");
   const { currentNextDependencyPolicy, currentParse5DependencyPolicy } = await import("../dist/generation/recipe-lockfile-versions.js");
   const retainedContext = core.createApplicationEnvironmentRenderingContext();
+  const consentBrowserSpecification = "apps/web/tests/e2e/analytics-consent.spec.ts";
+  const expectedFresh = await readConsentView("cookieJarAssertions");
+  const freshSample = assertSuccess(await core.renderSkeleton({
+    profile: "site", projectName: "consent-rendering", displayName: "Consent rendering",
+    packageVersions: core.verifiedCapabilityPackageVersions, analytics: analyticsSettings,
+  }, withCurrentDependencyPolicy(retainedContext)));
+  const freshBrowserSpecification = freshSample.files.find(({ path }) => path === consentBrowserSpecification);
+  assert.ok(freshBrowserSpecification);
+  assert.equal(core.fingerprintFileContent(freshBrowserSpecification.content),
+    core.fingerprintFileContent(expectedFresh.get(consentBrowserSpecification)),
+    "fresh generation must select the cookie-jar browser specification");
   const retainedContexts = {
     preSession: core.createApplicationEnvironmentRenderingContext(false, false, false, true),
     session: { ...retainedContext, retainedAnalyticsConsentView: "session" },
     withdrawal: { ...retainedContext, retainedAnalyticsConsentView: "withdrawal" },
-    authoredNotices: retainedContext,
+    authoredNotices: { ...retainedContext, retainedAnalyticsConsentView: "authoredNotices" },
+    cookieJarAssertions: retainedContext,
   };
   const currentContexts = Object.fromEntries(Object.entries(retainedContexts).map(
     ([view, context]) => [view, withCurrentDependencyPolicy(context)],
@@ -6817,13 +6985,33 @@ test("current Next projects reconstruct each complete installed consent view", a
     ([view, context]) => [view, { ...context, retainDependencyPolicy: currentNextDependencyPolicy }],
   ));
   const withdrawal = await readConsentView("withdrawal");
+  const authoredNotices = await readConsentView("authoredNotices");
+  assert.notDeepEqual(expectedFresh.get(consentBrowserSpecification), authoredNotices.get(consentBrowserSpecification));
+  for (const witness of consentWitnesses) {
+    if (witness.path !== consentBrowserSpecification) {
+      assert.deepEqual(expectedFresh.get(witness.path), authoredNotices.get(witness.path), witness.path);
+    }
+  }
+  const freshState = renderingState(core, freshSample);
+  const mixedState = {
+    ...freshState,
+    managedSurfaces: freshState.managedSurfaces.map(surface => surface.path === consentComponentSpecification
+      ? { ...surface, fingerprint: core.fingerprintFileContent(withdrawal.get(consentComponentSpecification)) } : surface),
+  };
+  const ejectedState = { ...freshState, ejections: [consentBrowserSpecification] };
+  for (const invalidState of [mixedState, ejectedState]) {
+    assert.deepEqual(createVerifiedProjectSnapshot(freshSample.project, invalidState), {
+      ok: false,
+      issues: [{ code: "PROJECT_INSPECTION_INVALID", path: [], context: { reason: "installed-controls-invalid" } }],
+    });
+  }
   for (const [contexts, expectedNext, expectedAdapter, expectedDeployment, expectedPolicy] of [
     [retainedContexts, "16.4.5", "1.20.12", "0.13.0", undefined],
     [priorContexts, "16.5.2", "1.20.20", "0.13.1", currentNextDependencyPolicy],
     [currentContexts, "16.5.2", "1.20.20", "0.13.1", currentParse5DependencyPolicy],
   ]) {
-    const freshContext = contexts.authoredNotices;
-    for (const invalid of ["unknown", "authoredNotices", true, ["preSession", "session"]]) {
+    const freshContext = contexts.cookieJarAssertions;
+    for (const invalid of ["unknown", "cookieJarAssertions", true, ["preSession", "session"]]) {
       assert.equal(isApplicationEnvironmentRenderingContext({ ...freshContext, retainedAnalyticsConsentView: invalid }), false);
     }
     assert.equal(isApplicationEnvironmentRenderingContext({ ...contexts.preSession, retainAnalyticsConsentSession: true }), false);
@@ -6831,7 +7019,7 @@ test("current Next projects reconstruct each complete installed consent view", a
     delete expectedApproval.retainDependencyPolicy;
     assert.equal(expectedApproval.catalogSnapshot.deploymentCloudflare, expectedDeployment);
     assert.deepEqual(renderingContextForApproval(contexts.preSession), { ...expectedApproval, retainAnalyticsConsent: true });
-    for (const view of ["session", "withdrawal", "authoredNotices"]) {
+    for (const view of ["session", "withdrawal", "authoredNotices", "cookieJarAssertions"]) {
       assert.deepEqual(renderingContextForApproval(contexts[view]), expectedApproval);
     }
     for (const profile of ["portfolio", "site", "app"]) {
@@ -6894,7 +7082,7 @@ test("installed consent views preserve the selected Semver workspace and lock pa
     ["parse5ReleasedAuthored", "released", currentParse5DependencyPolicy, "16.5.2", "1.20.20", "0.13.1", "sha256:3fd482858ee28ca1565b827e2a4d1af14dfb29d15e2fd983829685fa9088d99c", "pnpm-lock.standards-0.3.0-parse5-8.1.1-minimatch-11.0.10.yaml", "authoredNotices"],
     ["parse5LegacyWithdrawal", "legacy", currentParse5DependencyPolicy, "16.5.2", "1.20.20", "0.13.1", "sha256:3fd482858ee28ca1565b827e2a4d1af14dfb29d15e2fd983829685fa9088d99c", "pnpm-lock.standards-0.1.0-parse5-8.1.1-minimatch-11.0.10.yaml", "withdrawal"],
   ]) {
-    const retainedView = view === "authoredNotices" ? undefined : view;
+    const retainedView = view;
     const baseContext = withStandardsView(retainedContext, standardsView);
     const dependencyContext = policy === currentNextDependencyPolicy || policy === currentParse5DependencyPolicy
       ? { ...withCurrentDependencyPolicy(baseContext), retainDependencyPolicy: policy }
@@ -6912,7 +7100,7 @@ test("installed consent views preserve the selected Semver workspace and lock pa
     assert.equal(dependencies["@opennextjs/cloudflare"], expectedAdapter);
     if (view === "authoredNotices") {
       assert.equal(core.fingerprintFileContent(files.get(consentComponentSpecification)),
-        "sha256:e4fa3ae43f8d408e7d0d7214453f6c9bec6da67a40607dbbc3f1f93f99d6476f", "fresh authored notice spec");
+        "sha256:e4fa3ae43f8d408e7d0d7214453f6c9bec6da67a40607dbbc3f1f93f99d6476f", "retained authored notice spec");
     }
     assert.equal(core.fingerprintFileContent(files.get("pnpm-workspace.yaml")), expectedWorkspace, expectedLockfile);
     const lockRoot = new URL("../lockfiles/web-recipe-site-0.13.0-next-" + expectedNext + "/", import.meta.url);

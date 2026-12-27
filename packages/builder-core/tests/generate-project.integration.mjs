@@ -947,6 +947,23 @@ test("environment contact builds freeze selected public values in controlled bro
   await cp(destination, project, { recursive: true, force: false, errorOnExist: true, dereference: false });
   const app = join(project, "apps/web");
 
+  async function authorContactWording(root, locale, heading, unavailable) {
+    const path = join(root, "apps/web/content", locale, "contact-form-web3forms.yaml");
+    const source = await readFile(path, "utf8");
+    const before = parse(source);
+    const authored = source
+      .replace(/^heading: ".*"$/mu, `heading: ${JSON.stringify(heading)}`)
+      .replace(/^unavailable: ".*"$/mu, `unavailable: ${JSON.stringify(unavailable)}`);
+    assert.notEqual(before.heading, heading);
+    assert.notEqual(before.unavailable, unavailable);
+    assert.deepEqual(parse(authored), { ...before, heading, unavailable });
+    await writeFile(path, authored);
+    assert.deepEqual(parse(await readFile(path, "utf8")), { ...before, heading, unavailable });
+  }
+
+  await authorContactWording(project, "en-CA", "Contact the studio", "This studio form is unavailable today.");
+  await authorContactWording(project, "fr-CA", "Contacter l’atelier", "Le formulaire de l’atelier est indisponible aujourd’hui.");
+
   async function run(name, arguments_, additions = {}, succeeds = true, cwd = project) {
     let result;
     try {
@@ -1049,6 +1066,7 @@ test("environment contact builds freeze selected public values in controlled bro
   assertSuccess(await generateProject({ request: { profile: "portfolio", projectName: "contact-portfolio", displayName: "Contact Portfolio", contactFormWeb3Forms: true },
     destination: portfolio, renderingContext, verifier: createPnpmGeneratedProjectVerifier({ pnpmExecutable: "pnpm" }),
   }));
+  await authorContactWording(portfolio, "en-CA", "Contact the workshop", "The workshop contact form is paused today.");
   await run("portfolio-install", ["install", "--frozen-lockfile", "--store-dir", support.store], {}, true, portfolio);
   await browser("portfolio-configured", "dev", "development", keyA, keyA, portfolio);
   context.diagnostic(JSON.stringify({ owner, artifacts, portfolio: "configured one-page home and fallback; all provider requests intercepted" }));
@@ -1885,3 +1903,422 @@ for (const [profile, selection] of [
     await writeFile(join(owner, "prepared-target-evidence.json"), JSON.stringify(verification, null, 2));
   });
 }
+
+
+test("compiled site verifies authored public integrations and routing together", { timeout: 90 * 60 * 1000 }, async (context) => {
+  const owner = await realpath(await mkdtemp(join(tmpdir(), "egeria-authored-public-site-")));
+  context.diagnostic("Retained authored public Site evidence: " + owner);
+  const project = join(owner, "project");
+  const app = join(project, "apps/web");
+  const supportRoot = join(owner, "support");
+  const support = await prepareLiveSupport(supportRoot);
+  const globalNpmrc = join(supportRoot, "global-npmrc");
+  await writeFile(globalNpmrc, "", { flag: "wx", mode: 0o600 });
+  const environment = {
+    ...support.environment,
+    ...await derivePnpmToolEnvironment("pnpm"),
+    NPM_CONFIG_GLOBALCONFIG: globalNpmrc,
+    PLAYWRIGHT_BROWSERS_PATH: join(supportRoot, "chromium"),
+    pnpm_config_strict_peer_dependencies: "true",
+    pnpm_config_verify_store_integrity: "true",
+    BUILD_SOURCE_REVISION: "a".repeat(40),
+    WRANGLER_SEND_METRICS: "false",
+  };
+  const cli = fileURLToPath(new URL("../../../apps/cli/dist/index.js", import.meta.url));
+  const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+  const record = (name, value) => writeFile(join(owner, name), JSON.stringify(value, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+  const commands = [];
+  async function observe(label, action) {
+    const started = new Date().toISOString();
+    try {
+      const output = await action();
+      commands.push({ label, started, ended: new Date().toISOString(), exitCode: 0 });
+      return { ...output, exitCode: 0 };
+    } catch (error) {
+      const exitCode = Number.isInteger(error.code) ? error.code : null;
+      commands.push({ label, started, ended: new Date().toISOString(), exitCode, signal: error.signal ?? null });
+      return { exitCode };
+    } finally {
+      await writeFile(join(owner, "command-statuses.json"), JSON.stringify(commands, null, 2) + "\n", { mode: 0o600 });
+    }
+  }
+
+  async function pnpm(label, args, additions = {}) {
+    const result = await observe(label, () => runPnpm(["--dir", "apps/web", ...args], { cwd: project, env: { ...environment, ...additions } }));
+    assert.equal(result.exitCode, 0, label);
+    return result.stdout;
+  }
+
+  const created = await observe("create-authored-site", () => execFileAsync(process.execPath, [
+    cli, "create", "--profile", "site", "--name", "authored-public-site", "--display-name", "Authored public site",
+    "--directory", project, "--multilingual", "--booking-calendly", "--calendly-mode", "popup",
+    "--contact-form-web3forms", "--google-analytics-4", "--google-search-console",
+  ], { cwd: owner, env: environment, encoding: "utf8", timeout: 20 * 60 * 1000 }));
+  assert.equal(created.exitCode, 0, "create-authored-site");
+  const createResult = JSON.parse(created.stdout);
+  assert.equal(createResult.ok, true);
+  assert.equal(createResult.destination, project);
+  assert.equal(createResult.profile, "site");
+  const configuration = parse(await readFile(join(project, ".egeria/project.yaml"), "utf8"));
+  assert.deepEqual(configuration.selectedCapabilities, [
+    "standards", "content-files", "section-composition", "deployment-cloudflare", "observability",
+    "site-routing", "contact-form-web3forms", "analytics", "booking-calendly", "multilingual",
+  ]);
+  assert.deepEqual(configuration.capabilitySettings.analytics, {
+    consent: { policy: "explicit-opt-in" },
+    providers: { googleAnalytics4: true },
+    operationalIntegrations: { googleSearchConsole: true },
+  });
+  assert.deepEqual(configuration.capabilitySettings["booking-calendly"], { mode: "popup" });
+  const stateBytes = await readFile(join(project, ".egeria/state.json"));
+  const state = JSON.parse(stateBytes);
+  assert.ok(state.lastSuccessfulVerification.checks.includes("component-tests"));
+  assert.deepEqual(state.installedCapabilities.map(({ identifier }) => identifier), configuration.selectedCapabilities);
+
+  const paths = (await readdir(project, { recursive: true, withFileTypes: true })).map(entry => {
+    assert.ok(entry.isFile() || entry.isDirectory(), "Generated source must contain ordinary files and directories");
+    return entry.isFile() ? join(entry.parentPath, entry.name) : undefined;
+  }).filter(Boolean).sort();
+  const sourceHashes = async () => Object.fromEntries(await Promise.all(paths.map(async path => [
+    path.slice(project.length + 1).replaceAll("\\", "/"), hash(await readFile(path)),
+  ])));
+  const initial = await sourceHashes();
+
+  const installed = await observe("install-authored-site", () => runPnpm([
+    "install", "--frozen-lockfile", "--strict-peer-dependencies", "--store-dir", support.store,
+  ], { cwd: project, env: { ...environment, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" } }));
+  assert.equal(installed.exitCode, 0, "install-authored-site");
+  await pnpm("install-chromium", ["run", "browser:install"]);
+  const browserPackage = JSON.parse(await readFile(join(app, "node_modules/@playwright/test/package.json"), "utf8"));
+  const appManifest = JSON.parse(await readFile(join(app, "package.json"), "utf8"));
+  assert.equal(browserPackage.version, appManifest.devDependencies["@playwright/test"]);
+  await record("project-inputs.json", {
+    create: createResult,
+    project: configuration,
+    state: hash(stateBytes),
+    lock: initial["pnpm-lock.yaml"],
+    workspace: initial["pnpm-workspace.yaml"],
+    playwright: browserPackage.version,
+  });
+
+  const authored = {
+    "en-CA": {
+      notice: "Audience measurement is paused at this studio.",
+      work: "Studio work",
+      home: "Studio home",
+      bookingUnavailable: "Studio appointments are paused for the season.",
+      heading: "Contact the studio",
+      unavailable: "This studio form is unavailable today.",
+    },
+    "fr-CA": {
+      notice: "La mesure d’audience de cet atelier est suspendue.",
+      work: "Travaux de l’atelier",
+      home: "Accueil de l’atelier",
+      bookingUnavailable: "Les rendez-vous de l’atelier sont suspendus pour la saison.",
+      heading: "Contacter l’atelier",
+      unavailable: "Le formulaire de l’atelier est indisponible aujourd’hui.",
+    },
+  };
+  const editedPaths = [];
+  async function edit(locale, name, changeText, expectedData) {
+    const relative = "apps/web/content/" + locale + "/" + name + ".yaml";
+    const path = join(project, relative);
+    const before = await readFile(path, "utf8");
+    const after = changeText(before);
+    assert.notEqual(after, before, relative);
+    assert.deepEqual(parse(after), expectedData(parse(before)), relative);
+    await writeFile(path, after);
+    editedPaths.push(relative);
+  }
+  function replaceOnce(text, pattern, replacement) {
+    assert.equal([...text.matchAll(pattern)].length, 1);
+    return text.replace(pattern, () => replacement);
+  }
+  function editField(locale, file, key, value) {
+    return edit(locale, file,
+      text => replaceOnce(text, new RegExp("^" + key + ": .+$", "gmu"), key + ": " + JSON.stringify(value)),
+      old => ({ ...old, [key]: value }));
+  }
+  for (const [locale, values] of Object.entries(authored)) {
+    const navigation = [
+      { href: "/" + locale + "/work/featured", label: values.work },
+      { href: "/" + locale, label: values.home },
+    ];
+    await editField(locale, "analytics", "collectionDisabledNotice", values.notice);
+    const menuYaml = "navigation:\n" + navigation.map(({ href, label }) =>
+      "  - href: " + href + "\n    label: " + JSON.stringify(label) + "\n").join("");
+    await edit(locale, "localized-content",
+      text => replaceOnce(text, /^navigation:\n(?: {2,}.+\n)+/gmu, menuYaml),
+      old => {
+        assert.deepEqual(old.navigation.map(item => item.href), ["/" + locale, "/" + locale + "/about", "/" + locale + "/work/featured"]);
+        return { ...old, navigation };
+      });
+    await editField(locale, "booking-calendly", "unavailable", values.bookingUnavailable);
+    await edit(locale, "contact-form-web3forms",
+      text => replaceOnce(
+        replaceOnce(text, /^heading: .+$/gmu, "heading: " + JSON.stringify(values.heading)),
+        /^unavailable: .+$/gmu, "unavailable: " + JSON.stringify(values.unavailable),
+      ),
+      old => ({ ...old, heading: values.heading, unavailable: values.unavailable }));
+  }
+  const finalSources = await sourceHashes();
+  assert.deepEqual(Object.keys(initial).filter(path => initial[path] !== finalSources[path]).sort(), editedPaths.sort());
+  assert.equal(editedPaths.length, 8);
+  await record("authored-inputs.json", { authored, before: initial, after: finalSources, editedPaths });
+
+  const componentOutput = await pnpm("authored-component-suite", ["run", "test:component", "--reporter=verbose"]);
+  for (const locale of Object.keys(authored)) {
+    assert.ok(componentOutput.includes("keeps " + locale + " choices usable while the compiled collection flag is off"));
+    assert.ok(componentOutput.includes("omits the " + locale + " disabled notice when enabled inputs are complete"));
+  }
+  await writeFile(join(owner, "authored-components.stdout"), componentOutput, { flag: "wx", mode: 0o600 });
+
+  const specs = [
+    "site-routing.spec.ts", "calendly-booking.spec.ts", "web3forms-contact.spec.ts",
+    "analytics-consent.spec.ts", "environment-composition.spec.ts",
+  ];
+  const compositionPath = join(app, "tests/e2e/environment-composition.spec.ts");
+  const compositionSource = new URL("../../../tests/client-journey/environment-composition.spec.ts", import.meta.url);
+  const synthetic = {
+    ga4: "G-TEST123456",
+    contact: "00000000-0000-4000-8000-000000000001",
+    booking: "https://calendly.com/egeria-synthetic-nonproduction/intro",
+  };
+  function inputs(mode, configured) {
+    const origin = mode === "dev" ? "http://127.0.0.1:3100" : "http://localhost:3101";
+    const flag = configured ? "true" : "false";
+    const build = {
+      APPLICATION_ENVIRONMENT: "development",
+      NEXT_PUBLIC_SITE_URL: origin,
+      NEXT_PUBLIC_ANALYTICS_ENABLED: flag,
+      NEXT_PUBLIC_CLOUDFLARE_WEB_ANALYTICS_TOKEN: "",
+      NEXT_PUBLIC_GA4_MEASUREMENT_ID: configured ? synthetic.ga4 : "",
+      NEXT_PUBLIC_CLARITY_PROJECT_ID: "",
+      NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION: "synthetic-nonproduction-verification",
+      NEXT_PUBLIC_WEB3FORMS_ACCESS_KEY: configured ? synthetic.contact : "",
+      NEXT_PUBLIC_CALENDLY_URL: configured ? synthetic.booking : "",
+    };
+    const expected = {
+      ANALYTICS_TEST_TARGET: "development",
+      ANALYTICS_TEST_BUILD_FLAG: flag,
+      ANALYTICS_TEST_EXPECTED_SITE_ORIGIN: origin,
+      ANALYTICS_TEST_EXPECTED_CLOUDFLARE_TOKEN: "",
+      ANALYTICS_TEST_EXPECTED_GA4_ID: configured ? "G-TEST123456" : "",
+      ANALYTICS_TEST_EXPECTED_CLARITY_ID: "",
+      ANALYTICS_TEST_EXPECTED_VERIFICATION: "",
+      CONTACT_TEST_EXPECTED_ACCESS_KEY: configured ? "00000000-0000-4000-8000-000000000001" : "",
+      BOOKING_TEST_EXPECTED_URL: configured ? "https://calendly.com/egeria-synthetic-nonproduction/intro" : "",
+      BOOKING_TEST_MODE: "popup",
+      BOOKING_TEST_MULTILINGUAL: "true",
+    };
+    return { origin, flag, build, expected };
+  }
+
+  function collectCases(report, results = [], group = []) {
+    for (const spec of report.specs ?? []) {
+      const file = spec.file.split(/[\\/]/u).at(-1);
+      for (const test of spec.tests) {
+        const result = test.results[0];
+        assert.ok(specs.includes(file));
+        assert.equal(test.results.length, 1, spec.title);
+        assert.equal(result.retry, 0, spec.title);
+        assert.equal(test.projectName, "chromium");
+        const evidence = { file, group, project: test.projectName, title: spec.title, status: result.status, duration: result.duration };
+        const audits = result.attachments.filter(attachment => attachment.name === "composition-provider-audit");
+        if (audits.length === 1) {
+          const audit = JSON.parse(Buffer.from(audits[0].body, "base64").toString("utf8"));
+          assert.ok(["en-CA", "fr-CA"].includes(audit.locale));
+          for (const key of ["analytics", "challenge", "booking", "preflightCount", "postCount", "earlyPostCount", "unexpectedCount"]) {
+            assert.ok(Number.isInteger(audit[key]) && audit[key] >= 0);
+          }
+          assert.ok(audit.submissions.every(submission => ["recipientMatches", "tokenMatches", "sixFieldShapeMatches"].every(key => typeof submission[key] === "boolean")));
+          evidence.composition = {
+            locale: audit.locale,
+            analytics: audit.analytics,
+            challenge: audit.challenge,
+            booking: audit.booking,
+            preflightCount: audit.preflightCount,
+            postCount: audit.postCount,
+            earlyPostCount: audit.earlyPostCount,
+            unexpectedCount: audit.unexpectedCount,
+            submissions: audit.submissions.map(({ recipientMatches, tokenMatches, sixFieldShapeMatches }) =>
+              ({ recipientMatches, tokenMatches, sixFieldShapeMatches })),
+          };
+        } else {
+          assert.equal(audits.length, 0);
+        }
+        if (file === "web3forms-contact.spec.ts") {
+          const contactAudits = result.attachments.filter(attachment => attachment.name === "provider-request-audit");
+          assert.ok(contactAudits.length <= 1);
+          if (contactAudits.length === 1) {
+            const audit = JSON.parse(Buffer.from(contactAudits[0].body, "base64").toString("utf8"));
+            const { postCount, preflightCount, earlySubmitAttempts, unexpected, submissions } = audit;
+            for (const count of [postCount, preflightCount, earlySubmitAttempts]) assert.ok(Number.isInteger(count) && count >= 0);
+            assert.ok(Array.isArray(unexpected) && Array.isArray(submissions));
+            evidence.contact = {
+              postCount, preflightCount, earlySubmitAttempts, unexpectedCount: unexpected.length,
+              submissions: submissions.map(({ recipientMatches, tokenMatches, sixFieldShapeMatches }) => {
+                assert.ok([recipientMatches, tokenMatches, sixFieldShapeMatches].every(value => typeof value === "boolean"));
+                return { recipientMatches, tokenMatches, sixFieldShapeMatches };
+              }),
+            };
+          }
+        }
+        results.push(evidence);
+      }
+    }
+    for (const suite of report.suites ?? []) {
+      collectCases(suite, results, group.length > 0 || report.file !== undefined ? [...group, suite.title] : []);
+    }
+    return results;
+  }
+
+  const transient = await mkdtemp(join(owner, "browser-raw-"));
+  const transientIdentity = await lstat(transient, { bigint: true });
+  let activeStage = "composition-copy";
+  let retainTransient = false;
+  async function readBrowserReport(reportName, result, rawReport) {
+    retainTransient = true;
+    let bytes;
+    try {
+      const before = await lstat(rawReport, { bigint: true });
+      assert.ok(before.isFile() && before.size <= 64n * 1024n * 1024n && await realpath(rawReport) === rawReport);
+      bytes = await readFile(rawReport);
+      const after = await lstat(rawReport, { bigint: true });
+      assert.ok(before.dev === after.dev && before.ino === after.ino && before.mtimeNs === after.mtimeNs &&
+        before.size === after.size && BigInt(bytes.length) === after.size);
+    } catch {
+      await record(reportName + "-raw-report-hold.json", { exitCode: result.exitCode, reason: "raw-report-unavailable-or-unbound" });
+      throw new Error("COMBINED_BROWSER_REPORT_CUSTODY");
+    }
+    await record(reportName + "-raw-report-receipt.json", { exitCode: result.exitCode, bytes: bytes.length, sha256: hash(bytes) });
+    retainTransient = false;
+    try {
+      return JSON.parse(bytes.toString("utf8"));
+    } catch {
+      throw new Error("COMBINED_BROWSER_REPORT_JSON");
+    }
+  }
+  async function browser(mode, configured) {
+    const reportName = mode + (configured ? "-configured" : "-disabled");
+    const { origin, flag, build, expected } = inputs(mode, configured);
+    const rawReport = join(transient, reportName + ".json");
+    const result = await observe(reportName, () => runPnpm([
+      "--dir", "apps/web", "run", "test:e2e:" + mode, "--retries=0", "--workers=1", "--reporter=json",
+      "--trace", "off", "--output", join(transient, reportName), ...specs,
+    ], { cwd: project, env: { ...environment, ...build, ...expected, PLAYWRIGHT_JSON_OUTPUT_FILE: rawReport } }));
+    const report = await readBrowserReport(reportName, result, rawReport);
+    return { report, origin, flag, result };
+  }
+
+  try {
+    await writeFile(compositionPath, await readFile(compositionSource), { flag: "wx", mode: 0o644 });
+    const compositionHash = hash(await readFile(compositionPath));
+    await record("composition-source.json", { sha256: compositionHash });
+    for (const mode of ["dev", "preview"]) {
+      for (const configured of [false, true]) {
+        const label = mode + (configured ? "-configured" : "-disabled");
+        activeStage = label + "-preparation";
+        const { build } = inputs(mode, configured);
+        const receiptPath = join(app, ".open-next/prepared-artifact.json");
+        const prepared = operation => [
+          "run", "check:prepared-artifact", operation, "development", environment.BUILD_SOURCE_REVISION, "--local",
+        ];
+        let receipt;
+        if (mode === "preview") {
+          await assertAbsent(receiptPath);
+          await pnpm(label + "-next", ["run", "build"], build);
+          await pnpm(label + "-opennext", ["exec", "opennextjs-cloudflare", "build", "--skipNextBuild"], build);
+          await pnpm(label + "-prepared-record", prepared("record"), build);
+          await pnpm(label + "-prepared-before", prepared("verify"), build);
+          receipt = await readFile(receiptPath);
+          await record(label + "-prepared.json", JSON.parse(receipt.toString("utf8")));
+        }
+
+        activeStage = label + "-browser-report";
+        const { report, origin, flag, result } = await browser(mode, configured);
+        activeStage = label + "-case-qualification";
+        const cases = collectCases(report);
+        await record(label + "-safe-report.json", {
+          origin, flag, configured, exitCode: result.exitCode, stats: report.stats, cases,
+          deliberatelyOmitted: ["raw requests and attachments", "raw browser stdout and stderr", "traces and failure images"],
+        });
+        assert.equal(result.exitCode, 0, label);
+        assert.equal(report.stats.unexpected, 0, label);
+        assert.equal(report.stats.flaky, 0, label);
+        const expectedByFile = configured ? [[2, 0], [11, 4], [7, 2], [18, 0], [4, 0]] : [[2, 0], [4, 11], [3, 6], [16, 0], [2, 0]];
+        for (const [index, file] of specs.entries()) {
+          const actual = cases.filter(item => item.file === file);
+          const totals = ["passed", "skipped"].map(status => actual.filter(item => item.status === status).length);
+          assert.deepEqual(totals, expectedByFile[index], label + " " + file);
+          assert.equal(actual.length, totals[0] + totals[1], label + " " + file);
+        }
+        const contact = cases.filter(item => item.file === "web3forms-contact.spec.ts" && item.status === "passed");
+        for (const item of contact) {
+          assert.ok(item.contact, item.title);
+          assert.equal(item.contact.earlySubmitAttempts, 0, item.title);
+          assert.equal(item.contact.unexpectedCount, 0, item.title);
+          assert.equal(item.contact.submissions.length, item.contact.postCount, item.title);
+          assert.ok(item.contact.submissions.every(values => Object.values(values).every(Boolean)), item.title);
+        }
+        const composition = cases.filter(item => item.file === "environment-composition.spec.ts");
+        for (const item of composition) {
+          assert.ok(item.composition, item.title);
+          assert.equal(item.composition.postCount, configured ? 1 : 0, item.title);
+          assert.equal(item.composition.earlyPostCount, 0, item.title);
+          assert.equal(item.composition.unexpectedCount, 0, item.title);
+          if (configured) assert.deepEqual(item.composition.submissions, [{ recipientMatches: true, tokenMatches: true, sixFieldShapeMatches: true }], item.title);
+        }
+        assert.deepEqual(await sourceHashes(), finalSources);
+        assert.equal(hash(await readFile(compositionPath)), compositionHash);
+        if (mode === "preview") {
+          await pnpm(label + "-prepared-after", prepared("verify"), build);
+          assert.deepEqual(await readFile(receiptPath), receipt);
+          if (!configured) {
+            activeStage = "preview-disabled-closed-artifact-retention";
+            const { rename } = await import("node:fs/promises");
+            const retained = join(owner, "preview-disabled-artifacts");
+            await mkdir(retained, { mode: 0o700 });
+            const directoryIdentities = {};
+            for (const name of [".next", ".open-next"]) {
+              const beforePath = join(app, name);
+              const afterPath = join(retained, name);
+              const before = await lstat(beforePath, { bigint: true });
+              assert.ok(before.isDirectory() && before.dev === (await lstat(retained, { bigint: true })).dev);
+              assert.equal(await realpath(beforePath), beforePath);
+              await assertAbsent(afterPath);
+              await rename(beforePath, afterPath);
+              const after = await lstat(afterPath, { bigint: true });
+              assert.ok(after.isDirectory() && after.dev === before.dev && after.ino === before.ino);
+              directoryIdentities[name] = { device: String(after.dev), inode: String(after.ino) };
+            }
+            const artifact = JSON.parse(receipt.toString("utf8"));
+            assert.deepEqual(await readFile(join(retained, ".open-next/prepared-artifact.json")), receipt);
+            assert.equal((await readFile(join(retained, ".next/BUILD_ID"), "utf8")).trim(), artifact.buildId);
+            const movedFiles = artifact.files.filter(file => file.path.startsWith(".open-next/") || file.path.startsWith(".next/"));
+            for (const file of movedFiles) {
+              assert.ok(file.path.split("/").every(segment => segment !== "." && segment !== ".."));
+              assert.equal(hash(await readFile(join(retained, file.path))), file.sha256, file.path);
+            }
+            assert.ok(movedFiles.some(file => file.path === ".open-next/worker.js"));
+            assert.ok(movedFiles.some(file => file.path === ".open-next/assets/BUILD_ID"));
+            await record("first-preview-retained.json", { directoryIdentities, preparedSha256: hash(receipt), buildId: artifact.buildId,
+              matchedArtifactFiles: movedFiles.length });
+          }
+        }
+      }
+    }
+  } catch {
+    try {
+      await record("bounded-runtime-hold.json", { stage: activeStage, reason: "required-proof-check-failed", rawRetained: retainTransient });
+    } catch {
+      retainTransient = true;
+    }
+    throw new Error("COMBINED_SITE_PROOF_HELD at " + activeStage);
+  } finally {
+    const current = await lstat(transient, { bigint: true });
+    assert.ok(current.isDirectory() && current.dev === transientIdentity.dev && current.ino === transientIdentity.ino);
+    assert.equal(await realpath(transient), transient);
+    if (!retainTransient) await rm(transient, { recursive: true });
+  }
+});

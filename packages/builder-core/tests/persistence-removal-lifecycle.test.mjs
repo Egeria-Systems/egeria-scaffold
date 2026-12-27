@@ -588,6 +588,10 @@ test("eligible archived app operations retain their health source and invalidate
   const statePath = ".egeria/state.json";
   const projectPath = ".egeria/project.yaml";
   const deliveryPath = "apps/web/src/delivery/health-route.ts";
+  const contactPath = "apps/web/tests/e2e/web3forms-contact.spec.ts";
+  const authoredContact = new Uint8Array(await readFile(new URL(
+    `../templates/contact-form-web3forms/application-environments/authored-wording/${contactPath}`, import.meta.url,
+  )));
   const freshBytes = new Map(await Promise.all(healthPaths.map(async path =>
     [path, new Uint8Array(await readFile(new URL(path, fixture)))],
   )));
@@ -662,6 +666,11 @@ test("eligible archived app operations retain their health source and invalidate
     assert.deepEqual(repo.writes.slice(-2), [[".egeria/migrations.jsonl"], [statePath]]);
     assert.deepEqual(repo.files.get("pnpm-lock.yaml"), archive.get("pnpm-lock.yaml"));
     const state = stateOf(repo);
+    if (capability === "contact-form-web3forms") {
+      assert.deepEqual(repo.files.get(contactPath), authoredContact);
+      assert.equal(state.managedSurfaces.find(surface => surface.path === contactPath)?.fingerprint,
+        core.fingerprintFileContent(authoredContact));
+    }
     for (const path of healthPaths) {
       assert.deepEqual(repo.files.get(path), expectedBytes.get(path), path);
       assert.equal(state.managedSurfaces.find(surface => surface.path === path)?.fingerprint,
@@ -674,15 +683,24 @@ test("eligible archived app operations retain their health source and invalidate
       const retained = repoOf();
       const original = await plan(common(retained, capability));
       assert.equal(original.ok, true, JSON.stringify(original));
-      assert.equal(original.value.planFingerprint, originalApproval);
-      await execute(retained, capability, apply, originalApproval, undefined, archive);
+      const approved = original.value.planFingerprint;
+      if (capability === "contact-form-web3forms") {
+        assert.notEqual(approved, originalApproval);
+        await execute(retained, capability, apply, originalApproval, "CAPABILITY_PLAN_APPROVAL_INVALID");
+      } else {
+        assert.equal(approved, originalApproval);
+      }
+      await execute(retained, capability, apply, approved, undefined, archive);
 
       const edited = repoOf();
       edited.files.set(statePath, encoder.encode(decoder.decode(edited.files.get(statePath)) + "\n"));
       const editedPlan = await plan(common(edited, capability));
       assert.equal(editedPlan.ok, true, JSON.stringify(editedPlan));
-      assert.notEqual(editedPlan.value.planFingerprint, originalApproval);
-      await execute(edited, capability, apply, originalApproval, "CAPABILITY_PLAN_APPROVAL_INVALID");
+      assert.notEqual(editedPlan.value.planFingerprint, approved);
+      await execute(edited, capability, apply, approved, "CAPABILITY_PLAN_APPROVAL_INVALID");
+      if (capability === "contact-form-web3forms") {
+        await execute(edited, capability, apply, editedPlan.value.planFingerprint, undefined, archive);
+      }
 
       const mixed = repoOf();
       const mixedState = stateOf(mixed);
@@ -704,8 +722,8 @@ test("eligible archived app operations retain their health source and invalidate
       saveState(current, currentState);
       const replanned = await plan(common(current, capability));
       assert.equal(replanned.ok, true, JSON.stringify(replanned));
-      assert.notEqual(replanned.value.planFingerprint, originalApproval);
-      await execute(current, capability, apply, originalApproval, "CAPABILITY_PLAN_APPROVAL_INVALID");
+      assert.notEqual(replanned.value.planFingerprint, approved);
+      await execute(current, capability, apply, approved, "CAPABILITY_PLAN_APPROVAL_INVALID");
       await execute(current, capability, apply, replanned.value.planFingerprint, undefined, freshBytes);
     });
   }
@@ -728,12 +746,17 @@ test("eligible archived app operations retain their health source and invalidate
   });
 
   for (const [label, capability, plan, apply, , omittedApproval] of cases) {
-    await context.test(`${label} preserves the historical approval when the app recipe supplies foundation`, async () => {
+    await context.test(`${label} verifies the historical approval when the app recipe supplies foundation`, async () => {
       const omitted = omitDesiredFoundation(repoOf());
       const planned = await plan(common(omitted, capability));
       assert.equal(planned.ok, true, JSON.stringify(planned));
-      assert.equal(planned.value.planFingerprint, omittedApproval);
-      await execute(omitted, capability, apply, omittedApproval, undefined, archive);
+      if (capability === "contact-form-web3forms") {
+        assert.notEqual(planned.value.planFingerprint, omittedApproval);
+        await execute(omitted, capability, apply, omittedApproval, "CAPABILITY_PLAN_APPROVAL_INVALID");
+      } else {
+        assert.equal(planned.value.planFingerprint, omittedApproval);
+      }
+      await execute(omitted, capability, apply, planned.value.planFingerprint, undefined, archive);
     });
 
     await context.test(`${label} refuses mixed implicit foundation before lifecycle ports`, async () => {

@@ -8,14 +8,14 @@ import * as core from "../../dist/index.js";
 import { createFileSystemCapabilityAdditionWriter } from "../../dist/lifecycle/capability-addition-writer.js";
 import { createFileSystemCapabilityRemovalWriter } from "../../dist/lifecycle/capability-removal-writer.js";
 import { generatedFixtureContracts } from "../../../../scripts/verify-generated-skeletons.mjs";
-import { bookingBrowserSpecificationPath, localizedNavigationPaths, observabilityTransportPaths, readArchivedGeneratedFixture, routingSpecificationPath, withPriorBookingBrowserSpecification, withPriorLocalizedNavigation, withPriorObservabilityTransport, withPriorRoutingSpecification } from "../../../../tests/helpers/installed-fixture-ancestor.mjs";
+import { bookingBrowserSpecificationPath, contactBrowserSpecificationPath, localizedNavigationPaths, observabilityTransportPaths, readArchivedGeneratedFixture, routingSpecificationPath, withPriorBookingBrowserSpecification, withPriorContactBrowserSpecification, withPriorLocalizedNavigation, withPriorObservabilityTransport, withPriorRoutingSpecification } from "../../../../tests/helpers/installed-fixture-ancestor.mjs";
 
 const repository = new URL("../../../../", import.meta.url);
 const templates = new URL("../../templates/analytics/application-environments/", import.meta.url);
 const statePath = ".egeria/state.json";
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 
-// Independent fingerprints of the three retained five-file views from the archived fixtures.
+// Independent fingerprints for the retained and fresh five-file views.
 export const consentWitnesses = [
   { id: "analytics-runtime", path: "apps/web/src/integrations/analytics/analytics-runtime.ts",
     preSession: "sha256:3dd7170ac3d7e58bc8d6d1cee9fa91c1e7bd4fbbd89b656958f0f750a940f2d2",
@@ -32,11 +32,13 @@ export const consentWitnesses = [
   { id: "analytics-consent-component-specification", path: "apps/web/tests/component/analytics-consent.test.tsx",
     preSession: "sha256:40eee3323e4fca5ff60675b1a1d6abd661e594e040ff54703fc1b92936d3dbe1",
     session: "sha256:d0eac47052d66732dac31d8405793d66d82d9b4e695c670237034d910f019cdc",
-    withdrawal: "sha256:d0eac47052d66732dac31d8405793d66d82d9b4e695c670237034d910f019cdc" },
+    withdrawal: "sha256:d0eac47052d66732dac31d8405793d66d82d9b4e695c670237034d910f019cdc",
+    authoredNotices: "sha256:e4fa3ae43f8d408e7d0d7214453f6c9bec6da67a40607dbbc3f1f93f99d6476f" },
   { id: "analytics-browser-specification", path: "apps/web/tests/e2e/analytics-consent.spec.ts",
     preSession: "sha256:ad6c1bfe450fe2c12d06ce1650495381e108eec0c1c61d996ef9594393811035",
     session: "sha256:95865e541192d280b6de84cf4c0f71791331d8b564368f96d64a7b6179a527d5",
-    withdrawal: "sha256:95865e541192d280b6de84cf4c0f71791331d8b564368f96d64a7b6179a527d5" },
+    withdrawal: "sha256:95865e541192d280b6de84cf4c0f71791331d8b564368f96d64a7b6179a527d5",
+    cookieJarAssertions: "sha256:2b93c34cfd43e06f8c3d360f964c1aed01e9e9d06d5ab1062c3f2c0d63baee87" },
 ];
 
 export const consentComponentSpecification = "apps/web/tests/component/analytics-consent.test.tsx";
@@ -45,18 +47,20 @@ export async function readConsentView(view) {
   const files = new Map();
   for (const witness of consentWitnesses) {
     const withdrawalDirectory = witness.withdrawal === witness.session ? "consent-session/" : "consent-withdrawal/";
+    const authoredNoticesDirectory = witness.authoredNotices === undefined ? withdrawalDirectory : "authored-notices/";
     const directories = {
       preSession: "",
       session: "consent-session/",
       withdrawal: withdrawalDirectory,
-      authoredNotices: witness.path === consentComponentSpecification ? "authored-notices/" : withdrawalDirectory,
+      authoredNotices: authoredNoticesDirectory,
+      cookieJarAssertions: witness.cookieJarAssertions === undefined ? authoredNoticesDirectory : "cookie-jar-assertions/",
     };
     assert.ok(Object.hasOwn(directories, view), view);
     const bytes = await readFile(new URL(directories[view] + witness.path, templates));
-    if (view !== "authoredNotices" || witness.path !== consentComponentSpecification) {
-      const expected = view === "authoredNotices" ? witness.withdrawal : witness[view];
-      assert.equal("sha256:" + digest(bytes), expected, witness.path);
-    }
+    const authoredNotices = witness.authoredNotices ?? witness.withdrawal;
+    const expected = view === "cookieJarAssertions" ? witness.cookieJarAssertions ?? authoredNotices
+      : view === "authoredNotices" ? authoredNotices : witness[view];
+    assert.equal("sha256:" + digest(bytes), expected, witness.path);
     files.set(witness.path, bytes);
   }
   return files;
@@ -82,7 +86,7 @@ export function assertInstalledConsent(files, expected) {
 
 // Install the exact old sources and declarations on otherwise unchanged fixture inputs.
 export async function withRetainedConsentView(files, view) {
-  assert.ok(["preSession", "session", "withdrawal"].includes(view), view);
+  assert.ok(["preSession", "session", "withdrawal", "authoredNotices"].includes(view), view);
   const restored = new Map(files);
   const state = JSON.parse(Buffer.from(files.get(statePath)).toString());
   const text = typeof files.get(statePath) === "string";
@@ -114,7 +118,9 @@ async function priorConsentFixture(testContext, identifier) {
   const priorTransport = await withPriorObservabilityTransport(priorNavigation);
   const archived = await readArchivedGeneratedFixture(identifier);
   const priorRouting = withPriorRoutingSpecification(priorTransport, archived);
-  const restored = await withPriorBookingBrowserSpecification(priorRouting);
+  const priorBooking = await withPriorBookingBrowserSpecification(priorRouting);
+  const contactPaths = priorBooking.has(contactBrowserSpecificationPath) ? [contactBrowserSpecificationPath] : [];
+  const restored = contactPaths.length === 0 ? priorBooking : await withPriorContactBrowserSpecification(priorBooking);
   const state = JSON.parse(Buffer.from(restored.get(statePath)).toString());
   const archivedState = JSON.parse(Buffer.from(archived.get(statePath)).toString());
   assert.deepEqual(Buffer.from(restored.get(bookingBrowserSpecificationPath)), Buffer.from(archived.get(bookingBrowserSpecificationPath)));
@@ -168,7 +174,7 @@ async function priorConsentFixture(testContext, identifier) {
   };
   assert.equal(digest(JSON.stringify(inventory)), fixtureDigests[identifier]);
   for (const path of [statePath, routingSpecificationPath, ...dependencyPaths, ...standardsPaths, ...healthPaths, ...localizedNavigationPaths,
-    ...observabilityTransportPaths, bookingBrowserSpecificationPath, ...consentWitnesses.map(w => w.path)]) {
+    ...observabilityTransportPaths, bookingBrowserSpecificationPath, ...consentWitnesses.map(w => w.path), ...contactPaths]) {
     await writeFile(join(root, path), restored.get(path));
   }
   return { root, paths };
@@ -192,11 +198,12 @@ export async function assertPriorContactApproval(testContext, operation, git) {
   assert.equal(approved.ok, true, JSON.stringify(approved.issues));
   const { planFingerprint, ...body } = approved.value;
   assert.equal(digest(JSON.stringify(body)), initial.body);
-  assert.equal(planFingerprint, initial.approval);
+  if (add) assert.notEqual(planFingerprint, initial.approval);
+  else assert.equal(planFingerprint, initial.approval);
   const writer = add ? createFileSystemCapabilityAdditionWriter(fixture.root) : createFileSystemCapabilityRemovalWriter(fixture.root);
   const batches = [];
   let verifications = 0;
-  const execution = { ...common, root: fixture.root, approvedPlanFingerprint: initial.approval,
+  const execution = { ...common, root: fixture.root, approvedPlanFingerprint: planFingerprint,
     inspectWorktree: async () => git, inspectCreateTargets: async () => ({ ok: true }), inspectExpectedChanges: async () => ({ ok: true }),
     writer: { async write(changes) { batches.push(changes.map(c => c.path)); return writer.write(changes); } },
     verifier: { async verifyInIsolatedCopy() {
@@ -205,12 +212,20 @@ export async function assertPriorContactApproval(testContext, operation, git) {
       return { ok: true, value: { checks: add ? core.appGenerationVerificationChecks : core.ordinaryGenerationVerificationChecks } };
     } },
   };
+  if (add) {
+    const before = new Map(await Promise.all(fixture.paths.map(async path => [path, await readFile(join(fixture.root, path))])));
+    const refused = await apply({ ...execution, approvedPlanFingerprint: initial.approval });
+    assert.deepEqual(refused, { ok: false, code: "CAPABILITY_PLAN_APPROVAL_INVALID", phase: "precondition", recovery: "not-required" });
+    assert.deepEqual(batches, []);
+    assert.equal(verifications, 0);
+    for (const [path, bytes] of before) assert.deepEqual(await readFile(join(fixture.root, path)), bytes, path);
+  }
   const changedPath = join(fixture.root, initial.changedPath);
   const previous = await readFile(changedPath, "utf8");
   await writeFile(changedPath, previous + initial.edit);
   const changed = await plan(common);
   assert.equal(changed.ok, true, JSON.stringify(changed.issues));
-  assert.notEqual(changed.value.planFingerprint, initial.approval);
+  assert.notEqual(changed.value.planFingerprint, planFingerprint);
   const refused = await apply(execution);
   assert.deepEqual(refused, { ok: false, code: "CAPABILITY_PLAN_APPROVAL_INVALID", phase: "precondition", recovery: "not-required" });
   assert.deepEqual(batches, []);
@@ -225,6 +240,16 @@ export async function assertPriorContactApproval(testContext, operation, git) {
   assertInstalledConsent(files, await readConsentView("session"));
   const state = JSON.parse(files.get(statePath));
   assert.deepEqual(state.appliedMigrations, [operation + "-contact-form-web3forms-0-2-0"]);
+  const contactPath = join(fixture.root, contactBrowserSpecificationPath);
+  const declaration = state.managedSurfaces.find(surface => surface.path === contactBrowserSpecificationPath);
+  if (add) {
+    const expected = await readFile(new URL("packages/builder-core/templates/contact-form-web3forms/application-environments/authored-wording/" + contactBrowserSpecificationPath, repository));
+    assert.deepEqual(await readFile(contactPath), expected);
+    assert.equal(declaration?.fingerprint, core.fingerprintFileContent(expected));
+  } else {
+    await assert.rejects(readFile(contactPath), { code: "ENOENT" });
+    assert.equal(declaration, undefined);
+  }
   const snapshot = await core.readVerifiedProjectSnapshot(reader);
   assert.equal(snapshot.ok, true);
   const inferred = await core.inferRepository({ reader, catalog: snapshot.value.catalog });

@@ -3,7 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { bookingBrowserSpecificationPath, localizedNavigationPaths, withPriorBookingBrowserSpecification, withPriorLocalizedNavigation } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
+import { bookingBrowserSpecificationPath, contactBrowserSpecificationPath, localizedNavigationPaths, withPriorBookingBrowserSpecification, withPriorContactBrowserSpecification, withPriorLocalizedNavigation } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
 import { assertInstalledConsent, assertPriorContactApproval, readConsentView, withRetainedConsentView } from "./helpers/analytics-consent-view.mjs";
 import { createGenerationRenderingContext } from "../dist/catalog/verified-package-versions.js";
 const currentRenderingContext = createGenerationRenderingContext();
@@ -2825,6 +2825,173 @@ test("booking removal preserves prior edited specifications and refuses survivin
   }
 });
 
+function contactBrowserDeclaration(files) {
+  return JSON.parse(files.get(".egeria/state.json")).managedSurfaces.find(surface => surface.path === contactBrowserSpecificationPath);
+}
+
+async function applyContactViewOperation(repository, operation, checks, expectedPlan = undefined) {
+  const before = new Map(repository.files);
+  const plan = expectedPlan ?? await planAppOperation(repository, operation);
+  assert.deepEqual(repository.files, before, "planning must leave source and controls unchanged");
+  assert.equal(plan.ok, true, JSON.stringify(plan));
+  const calls = [];
+  const verifier = successfulVerifier(calls, checks);
+  const result = await applyAppOperation(repository, operation, plan.value, {
+    verifier: {
+      ...verifier,
+      async verifyInIsolatedCopy(directory) {
+        assert.equal(repository.files.get(".egeria/state.json"), before.get(".egeria/state.json"));
+        assert.equal(repository.files.get(".egeria/migrations.jsonl"), before.get(".egeria/migrations.jsonl"));
+        return verifier.verifyInIsolatedCopy(directory);
+      },
+    },
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.value.status, "verified-final-diff-approval-required");
+  assert.deepEqual(calls, [root]);
+  assert.deepEqual(repository.writes.slice(-2).map(batch => batch.map(({ path }) => path)), [
+    [".egeria/migrations.jsonl"], [".egeria/state.json"],
+  ]);
+  return plan.value;
+}
+
+const removeContact = { kind: "removal", capability: "contact-form-web3forms" };
+const addContact = { kind: "addition", capability: "contact-form-web3forms" };
+
+test("pristine prior contact browser specifications remove and re-add with exact source and state", async () => {
+  for (const profile of ["portfolio", "site", "app"]) {
+    const checks = profile === "app" ? core.appGenerationVerificationChecks : core.ordinaryGenerationVerificationChecks;
+    for (const multilingual of [false, true]) {
+      for (const retainDeployment of [false, true]) {
+        const fresh = await environmentContactEntries(profile, { contact: true, multilingual, retainDeployment });
+        const prior = await withPriorContactBrowserSpecification(fresh);
+        const path = contactBrowserSpecificationPath;
+        assert.notEqual(prior.get(path), fresh.get(path));
+        const repository = createRepository(prior);
+        const plan = await planAppOperation(repository, removeContact);
+        assert.deepEqual(repository.files, prior);
+        assert.deepEqual(repository.writes, []);
+        assert.equal(plan.ok, true, JSON.stringify(plan));
+        const installed = await core.readVerifiedProjectSnapshot(repository.reader);
+        assert.equal(installed.ok, true, JSON.stringify(installed));
+        assert.equal(installed.value.renderingContext.retainContactBrowserSpecification, true);
+        const removed = await applyContactViewOperation(repository, removeContact, checks, plan);
+        assert.equal(removed.actions.find(action => action.path === path)?.kind, "delete-file");
+        assert.equal(repository.files.has(path), false);
+        assert.equal(contactBrowserDeclaration(repository.files), undefined);
+        const absent = await core.readVerifiedProjectSnapshot(repository.reader);
+        assert.equal(absent.ok, true, JSON.stringify(absent));
+        assert.equal(absent.value.renderingContext.retainContactBrowserSpecification, undefined);
+        await applyContactViewOperation(repository, addContact, checks);
+        assert.equal(repository.files.get(path), fresh.get(path));
+        assert.deepEqual(contactBrowserDeclaration(repository.files), contactBrowserDeclaration(fresh));
+        assert.equal(repository.files.get("pnpm-lock.yaml"), prior.get("pnpm-lock.yaml"));
+        const state = JSON.parse(repository.files.get(".egeria/state.json"));
+        assert.deepEqual(state.appliedMigrations, ["remove-contact-form-web3forms-0-2-0", "add-contact-form-web3forms-0-2-0"]);
+      }
+    }
+  }
+});
+
+test("neighboring operations preserve installed contact browser specifications until contact removal", async () => {
+  const scenarios = [
+    { profile: "site", options: { contact: true }, neighbor: { kind: "addition", capability: "multilingual" } },
+    { profile: "site", options: { contact: true, booking: "popup", multilingual: true, analytics: environmentAnalyticsSelection }, neighbor: { kind: "removal", capability: "analytics" } },
+  ];
+  for (const profile of ["portfolio", "site", "app"]) {
+    for (const multilingual of [false, true]) {
+      scenarios.push({ profile, options: { contact: true, multilingual }, neighbor: { kind: "addition", capability: "booking-calendly", settings: { mode: "popup" } } });
+    }
+  }
+  for (const { profile, options, neighbor } of scenarios) {
+    const checks = profile === "app" ? core.appGenerationVerificationChecks : core.ordinaryGenerationVerificationChecks;
+    const fresh = await environmentContactEntries(profile, options);
+    const prior = await withPriorContactBrowserSpecification(fresh);
+    const repository = createRepository(prior);
+    const path = contactBrowserSpecificationPath;
+    const installed = await core.readVerifiedProjectSnapshot(repository.reader);
+    assert.equal(installed.ok, true, JSON.stringify(installed));
+    assert.equal(installed.value.renderingContext.retainContactBrowserSpecification, true);
+    const plan = await planAppOperation(repository, neighbor);
+    assert.deepEqual(repository.files, prior);
+    assert.deepEqual(repository.writes, []);
+    assert.equal(plan.ok, true, JSON.stringify(plan));
+    assert.equal(plan.value.actions.some(action => action.path === path), false, "unrelated capability operation must not rewrite the installed contact specification");
+    await applyContactViewOperation(repository, neighbor, checks, plan);
+    assert.equal(repository.files.get(path), prior.get(path));
+    assert.deepEqual(contactBrowserDeclaration(repository.files), contactBrowserDeclaration(prior));
+    const afterNeighbor = await core.readVerifiedProjectSnapshot(repository.reader);
+    assert.equal(afterNeighbor.ok, true, JSON.stringify(afterNeighbor));
+    assert.equal(afterNeighbor.value.renderingContext.retainContactBrowserSpecification, true);
+    await applyContactViewOperation(repository, removeContact, checks);
+    assert.equal(repository.files.has(path), false);
+    await applyContactViewOperation(repository, addContact, checks);
+    assert.equal(repository.files.get(path), fresh.get(path));
+    assert.deepEqual(contactBrowserDeclaration(repository.files), contactBrowserDeclaration(fresh));
+    assert.deepEqual(JSON.parse(repository.files.get(".egeria/state.json")).appliedMigrations.slice(-2), [
+      "remove-contact-form-web3forms-0-2-0", "add-contact-form-web3forms-0-2-0",
+    ]);
+  }
+});
+
+test("contact removal preserves edited prior specifications and refuses surviving authored catalog references", async () => {
+  const fresh = await environmentContactEntries("site", { contact: true, multilingual: true });
+  const prior = await withPriorContactBrowserSpecification(fresh);
+  const path = contactBrowserSpecificationPath;
+  const custom = 'import { expect, test } from "./application-test";\n' +
+    'test("retained site coverage", async ({ page }) => { await expect(page).toHaveTitle(/Studio/); });\n';
+
+  for (const alreadyEjected of [false, true]) {
+    const repository = createRepository(prior);
+    repository.files.set(path, custom);
+    if (alreadyEjected) {
+      const project = core.parseProjectYaml(repository.files.get(".egeria/project.yaml"));
+      const state = core.parseStateJson(repository.files.get(".egeria/state.json"));
+      assert.equal(project.ok, true);
+      assert.equal(state.ok, true);
+      const projectSource = core.serializeProjectYaml({ ...project.value, ejectedAreas: [path] });
+      repository.files.set(".egeria/project.yaml", projectSource);
+      repository.files.set(".egeria/state.json", core.serializeStateJson({
+        ...state.value, ejections: [path],
+        managedSurfaces: state.value.managedSurfaces.map(surface => surface.path === path
+          ? { ...surface, ownership: "ejected" }
+          : surface.path === ".egeria/project.yaml"
+            ? { ...surface, fingerprint: core.fingerprintFileContent(encoder.encode(projectSource)) }
+            : surface),
+      }));
+    }
+    const installed = await core.readVerifiedProjectSnapshot(repository.reader);
+    assert.equal(installed.ok, true, JSON.stringify(installed));
+    assert.equal(installed.value.renderingContext.retainContactBrowserSpecification, true);
+    const removed = await applyContactViewOperation(repository, removeContact, core.ordinaryGenerationVerificationChecks);
+    assert.equal(removed.actions.find(action => action.path === path)?.kind, "preserve-file-and-eject");
+    assert.equal(repository.files.get(path), custom);
+    assert.equal(contactBrowserDeclaration(repository.files).ownership, "ejected");
+    assert.equal(contactBrowserDeclaration(repository.files).fingerprint, contactBrowserDeclaration(prior).fingerprint);
+    const refused = await planAppOperation(repository, addContact);
+    assert.equal(refused.ok, false);
+    assert.equal(refused.issues[0].code, "PROJECT_EJECTION_UNSUPPORTED");
+  }
+
+  const repository = createRepository(fresh);
+  const pristine = await planAppOperation(repository, removeContact);
+  assert.equal(pristine.ok, true, JSON.stringify(pristine));
+  repository.files.set(path, fresh.get(path) + "\n// Application-specific contact coverage.\n");
+  const before = new Map(repository.files);
+  const refused = await planAppOperation(repository, removeContact);
+  assert.equal(refused.ok, false, JSON.stringify(refused));
+  assert.deepEqual(refused.issues.map(issue => [issue.code, issue.path]), [
+    ["CAPABILITY_REMOVAL_REFERENCE_CONFLICT", [path]],
+  ]);
+  const calls = [];
+  const applied = await applyAppOperation(repository, removeContact, pristine.value, { verifier: successfulVerifier(calls) });
+  assert.deepEqual(applied, { ok: false, code: "CAPABILITY_REMOVAL_REFERENCE_CONFLICT", conflicts: [path],
+    phase: "precondition", recovery: "not-required" });
+  assert.deepEqual(repository.files, before);
+  assert.deepEqual(repository.writes, []);
+  assert.deepEqual(calls, []);
+});
+
 test("environment analytics lifecycle preserves all provider installation orders and profile neighbors", async () => {
   const renderingContext = core.createApplicationEnvironmentRenderingContext();
   for (const [profile, mode] of [["portfolio", "link"], ["site", "popup"], ["app", "inline"]]) {
@@ -2868,16 +3035,49 @@ test("environment analytics lifecycle preserves all provider installation orders
 test("an unchanged contact removal accepts the prior session approval", t => assertPriorContactApproval(t, "remove", git));
 
 test("removing a neighbor preserves installed consent and re-add chooses the successor", async () => {
-  const authoredNotices = await readConsentView("authoredNotices");
+  const fixture = resolve(repositoryRoot, "fixtures/generated/site-public-integrations-0.13.0-next-16.5.2-multilingual-0.1.1-consent-session");
+  const installedAuthoredNotices = await withRetainedConsentView(await loadTextEntries(fixture), "authoredNotices");
+  const physicalReader = core.createFileSystemRepositoryReader(fixture);
+  const restoredSource = await readConsentView("authoredNotices");
+  const restoredState = installedAuthoredNotices.get(".egeria/state.json");
+  assert.equal(typeof restoredState, "string");
+  restoredSource.set(".egeria/state.json", encoder.encode(restoredState));
+  const reader = {
+    async readText(path) {
+      const content = restoredSource.get(path);
+      return content === undefined
+        ? physicalReader.readText(path)
+        : { kind: "file", content: decoder.decode(content) };
+    },
+    async readBytes(path) {
+      const content = restoredSource.get(path);
+      return content === undefined ? physicalReader.readBytes(path) : { kind: "file", content };
+    },
+  };
+  for (const name of ["home-desktop-chromium-linux.png", "home-mobile-chromium-linux.png"]) {
+    const path = join("apps/web/tests/visual/home-visual.spec.ts-snapshots", name);
+    const image = await reader.readBytes(path);
+    assert.equal(image.kind, "file", path);
+    assert.deepEqual(Buffer.from(image.content), await readFile(join(fixture, path)), path);
+  }
+  const retainedPlan = await core.planCapabilityRemoval({
+    reader,
+    git, capability: "booking-calendly",
+    inspectRepositoryInventory: inventoryInspectorForFiles(installedAuthoredNotices),
+  });
+  assert.equal(retainedPlan.ok, true, JSON.stringify(retainedPlan.issues));
+  assert.equal(retainedPlan.value.planFingerprint,
+    "sha256:0d88363368dfe58644fc3abf24ad8812a3907a2650d95da83f5e3513d92e51e2");
+  const currentConsent = await readConsentView("cookieJarAssertions");
   for (const profile of ["site", "app"]) {
     const checks = profile === "app" ? core.appGenerationVerificationChecks : core.ordinaryGenerationVerificationChecks;
     for (const retainDeployment of [false, true]) {
       const fresh = await environmentContactEntries(profile, {
         analytics: environmentAnalyticsSelection, booking: "popup", retainDeployment,
       });
-      for (const view of ["preSession", "session", "withdrawal", "authoredNotices"]) {
+      for (const view of ["preSession", "session", "withdrawal", "authoredNotices", "cookieJarAssertions"]) {
         const expectedInstalled = await readConsentView(view);
-        const entries = view === "authoredNotices" ? fresh : await withRetainedConsentView(fresh, view);
+        const entries = view === "cookieJarAssertions" ? fresh : await withRetainedConsentView(fresh, view);
         assertInstalledConsent(entries, expectedInstalled);
         const repository = createRepository(entries);
         for (const [capability, add] of [["booking-calendly", false], ["analytics", false], ["analytics", true]]) {
@@ -2919,7 +3119,7 @@ test("removing a neighbor preserves installed consent and re-add chooses the suc
           assert.equal(state.installedCapabilities.find(({ identifier }) => identifier === "deployment-cloudflare").version, retainDeployment ? "0.9.1" : "0.13.1");
           assert.equal(repository.files.has("apps/web/src/configuration/public-build.ts"), !retainDeployment);
           assert.equal(repository.files.has("apps/web/src/configuration/document-metadata.ts"), !retainDeployment);
-          assertInstalledConsent(repository.files, removingNeighbor ? expectedInstalled : add ? authoredNotices : undefined);
+          assertInstalledConsent(repository.files, removingNeighbor ? expectedInstalled : add ? currentConsent : undefined);
           if (add) assert.deepEqual(state.appliedMigrations, ["remove-booking-calendly-0-2-0", "remove-analytics-0-2-0", "add-analytics-0-2-0"]);
         }
       }
@@ -3125,6 +3325,6 @@ test("current multilingual and analytics compose in both installation orders wit
     assert.equal(ordinary.ok, true, JSON.stringify(ordinary));
     assert.equal(repository.files.has(removedLocale), false);
     assert.equal(repository.files.get(analyticsLocale), authoredAnalytics);
-    assertInstalledConsent(repository.files, await readConsentView("authoredNotices"));
+    assertInstalledConsent(repository.files, await readConsentView("cookieJarAssertions"));
   }
 });

@@ -1695,10 +1695,11 @@ test("environment analytics removal preserves neighbors and refuses surviving re
 const consentRuntimePath = "apps/web/src/integrations/analytics/analytics-runtime.ts";
 
 test("intact retained and current consent are removable while actual managed drift still refuses", async () => {
+  const consentBrowserSpecification = "apps/web/tests/e2e/analytics-consent.spec.ts";
   for (const retainDeployment of [false, true]) {
     const generated = await environmentContactEntries("site", { analytics: environmentAnalyticsSelection, multilingual: true, retainDeployment });
-    for (const view of ["preSession", "session", "withdrawal", "authoredNotices"]) {
-      const entries = view === "authoredNotices" ? generated : await withRetainedConsentView(generated, view);
+    for (const view of ["preSession", "session", "withdrawal", "authoredNotices", "cookieJarAssertions"]) {
+      const entries = view === "cookieJarAssertions" ? generated : await withRetainedConsentView(generated, view);
       assertInstalledConsent(entries, await readConsentView(view));
       const fingerprint = JSON.parse(entries.get(".egeria/state.json")).managedSurfaces.find(({ path }) => path === consentRuntimePath).fingerprint;
       const archive = await readFile(resolve(packageRoot, "templates/analytics/application-environments", consentRuntimePath));
@@ -1708,7 +1709,8 @@ test("intact retained and current consent are removable while actual managed dri
       assert.ok(plan.value.actions.some(action => action.path === consentRuntimePath && action.kind === "delete-file"));
       assert.equal(plan.value.actions.some(action => action.path === "apps/web/src/configuration/public-build.ts" && action.kind === "replace-file"), !retainDeployment);
       assert.ok(plan.value.actions.some(action => action.path === consentComponentSpecification && action.kind === "delete-file"));
-      for (const path of [consentRuntimePath, consentComponentSpecification]) {
+      assert.ok(plan.value.actions.some(action => action.path === consentBrowserSpecification && action.kind === "delete-file"));
+      for (const path of [consentRuntimePath, consentComponentSpecification, consentBrowserSpecification]) {
         const modified = new Map(entries);
         modified.set(path, entries.get(path) + "\n// Drift.\n");
         assertFailure(await planFromEntries(modified, { capability: "analytics" }), "PROJECT_DRIFT_DETECTED");

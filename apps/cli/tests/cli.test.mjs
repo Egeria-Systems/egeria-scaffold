@@ -18,7 +18,7 @@ import { delimiter, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import nodeTest from "node:test";
 import { generatedFixtureContracts } from "../../../scripts/verify-generated-skeletons.mjs";
-import { bookingBrowserSpecificationPath, readArchivedGeneratedFixture } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
+import { bookingBrowserSpecificationPath, contactBrowserSpecificationPath, readArchivedGeneratedFixture, withPriorContactBrowserSpecification } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
 import { createGenerationRenderingContext, withCurrentDependencyPolicy } from "../../../packages/builder-core/dist/catalog/verified-package-versions.js";
 import { fingerprintJsonValue } from "../../../packages/builder-core/dist/ownership/fingerprint.js";
 import { createRecipeLockfileUrl, resolveRecipeLockfileVersion } from "../../../packages/builder-core/dist/generation/recipe-lockfiles.js";
@@ -6855,6 +6855,211 @@ for (const [profile, multilingual] of [["portfolio", false], ["site", true], ["a
     }, { multilingual, renderingContext });
   });
 }
+
+testForScope("contact", "compiled contact lifecycle preserves prior browser specifications through neighboring changes", { timeout: 1_800_000 }, async context => {
+  const statePath = ".egeria/state.json";
+  const migrationPath = ".egeria/migrations.jsonl";
+  const specification = contactBrowserSpecificationPath;
+  const freshBytes = await readFile(join(repositoryRoot,
+    "packages/builder-core/templates/contact-form-web3forms/application-environments/authored-wording", specification));
+  const declaration = async root => JSON.parse(await readFile(join(root, statePath), "utf8")).managedSurfaces
+    .find(surface => surface.path === specification);
+
+  async function retainPriorSpecification(primary) {
+    const files = new Map(await Promise.all([statePath, specification].map(async path => [path, await readFile(join(primary, path))])));
+    const prior = await withPriorContactBrowserSpecification(files);
+    for (const [path, bytes] of prior) await writeFile(join(primary, path), bytes);
+  }
+
+  async function sourceFiles(root, snapshot) {
+    const files = await Promise.all(snapshot.tree.filter(entry => entry.kind === "file").map(async ({ path, content }) => {
+      const stats = await lstat(join(root, path));
+      assert.equal(stats.isFile(), true, path);
+      return { path, content, mode: stats.mode & 0o777 };
+    }));
+    return new Map(files.map(file => [file.path, file]));
+  }
+
+  function sourceManifest(files) {
+    return [...files.values()].map(({ path, content, mode }) => ({
+      path, mode, fingerprint: core.fingerprintFileContent(Buffer.from(content, "base64")),
+    })).sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
+  }
+
+  for (const fixture of ["site-contact-form", "site-public-integrations"]) {
+    await withGitFixture(fixture, async ({ linked, primary }) => {
+      const primaryBefore = withoutSharedRefs(await gitRepositorySnapshot(primary));
+      const primaryFiles = await sourceFiles(primary, primaryBefore);
+      assert.deepEqual(await sourceFiles(linked, await gitRepositorySnapshot(linked)), primaryFiles);
+      const oldBytes = await readFile(join(linked, specification));
+      const oldDeclaration = await declaration(linked);
+      const lock = await readFile(join(linked, "pnpm-lock.yaml"));
+      const workspace = await readFile(join(linked, "pnpm-workspace.yaml"));
+      const initialProject = assertSuccess(core.parseProjectYaml(await readFile(join(linked, ".egeria/project.yaml"), "utf8")));
+      const initialState = assertSuccess(core.parseStateJson(await readFile(join(linked, statePath), "utf8")));
+      const selected = new Set(initialProject.selectedCapabilities);
+      const expectedSettings = { ...initialProject.capabilitySettings };
+      let migrationPrefix = await readFile(join(linked, migrationPath));
+      assert.equal(migrationPrefix.length, 0);
+      const selectedLocales = fixture === "site-contact-form" ? ["en-CA"] : ["en-CA", "fr-CA"];
+      const catalogFiles = new Map(await Promise.all(selectedLocales.map(async locale => {
+        const path = `apps/web/content/${locale}/contact-form-web3forms.yaml`;
+        return [path, await readFile(join(linked, path))];
+      })));
+      assert.notDeepEqual(oldBytes, freshBytes);
+      assert.equal(oldDeclaration.fingerprint, core.fingerprintFileContent(oldBytes));
+      const operations = [
+        ...(fixture === "site-public-integrations" ? [["remove", "analytics"]] : []),
+        ["remove", "contact-form-web3forms"], ["add", "contact-form-web3forms"],
+      ];
+      const migrations = [];
+      for (const [operation, capability] of operations) {
+        const arguments_ = ["--directory", linked, "--capability", capability];
+        const before = await gitRepositorySnapshot(linked);
+        assert.equal(before.status.length, 0);
+        const beforeFiles = await sourceFiles(linked, before);
+        const planning = await executeEnvironmentBuilt([`plan-${operation}`, ...arguments_]);
+        assert.equal(planning.exitCode, 0, planning.stderr);
+        assert.equal(planning.stderr, "");
+        const afterPlanning = await gitRepositorySnapshot(linked);
+        assert.deepEqual(afterPlanning, before);
+        assert.deepEqual(await sourceFiles(linked, afterPlanning), beforeFiles);
+        const envelope = JSON.parse(planning.stdout);
+        const plan = operation === "add" ? envelope.result : envelope.plan;
+        assert.deepEqual(plan.capability, { identifier: capability, version: "0.2.0" });
+        assert.equal(plan.profile, initialProject.originProfile);
+        assert.equal(plan.status, "approval-required");
+        assert.equal(plan.baseRevision, Buffer.from(before.head).toString("utf8").trim());
+        assert.match(plan.planFingerprint, /^sha256:[a-f0-9]{64}$/u);
+        assert.deepEqual(plan.currentCapabilities, [...selected].sort());
+        if (operation === "add") selected.add(capability);
+        else selected.delete(capability);
+        assert.deepEqual(plan.desiredCapabilities, [...selected].sort());
+        assert.deepEqual(plan.requiredApprovals, ["transform", "verified-final-diff"]);
+        assert.deepEqual(plan.persistenceOrder, [
+          "transform", "verify", "re-infer", "append-migration-record", "persist-state", "verify-state-and-inference",
+        ]);
+        if (capability === "analytics") assert.ok(plan.actions.every(action => action.path !== specification));
+        const execution = await executeEnvironmentBuilt([`apply-${operation}`, ...arguments_, "--approved-plan", plan.planFingerprint]);
+        assert.equal(execution.exitCode, 0, execution.stderr);
+        assert.equal(execution.stderr, "");
+        const result = JSON.parse(execution.stdout).result;
+        assert.equal(result.status, "verified-final-diff-approval-required");
+        assert.equal(result.baseRevision, plan.baseRevision);
+        assert.deepEqual(result.capability, plan.capability);
+        assert.deepEqual(result.verificationChecks, operation === "add"
+          ? core.capabilityAdditionVerificationChecks : core.capabilityRemovalVerificationChecks);
+        const afterApply = await gitRepositorySnapshot(linked);
+        const afterFiles = await sourceFiles(linked, afterApply);
+        const changedPaths = [...new Set([...beforeFiles.keys(), ...afterFiles.keys()])].filter(path => {
+          const previous = beforeFiles.get(path);
+          const current = afterFiles.get(path);
+          if (previous && current) assert.equal(current.mode, previous.mode, path);
+          return previous?.content !== current?.content;
+        }).sort();
+        assert.deepEqual(changedPaths, [...result.changedPaths].sort());
+        assert.deepEqual(await readFile(join(linked, "pnpm-lock.yaml")), lock);
+        assert.deepEqual(await readFile(join(linked, "pnpm-workspace.yaml")), workspace);
+        migrations.push(`${operation}-${capability}-0-2-0`);
+        assert.equal(result.migration, migrations.at(-1));
+        const migrationSource = await readFile(join(linked, migrationPath));
+        assert.deepEqual(migrationSource.subarray(0, migrationPrefix.length), migrationPrefix);
+        const migrationRecords = assertSuccess(core.parseMigrationLog(migrationSource.toString("utf8")));
+        assert.deepEqual(migrationRecords.map(record => record.identifier), migrations);
+        migrationPrefix = migrationSource;
+        const project = assertSuccess(core.parseProjectYaml(await readFile(join(linked, ".egeria/project.yaml"), "utf8")));
+        const state = assertSuccess(core.parseStateJson(await readFile(join(linked, statePath), "utf8")));
+        assert.equal(project.originProfile, initialProject.originProfile);
+        assert.equal(project.recipeVersion, initialProject.recipeVersion);
+        assert.deepEqual(state.origin, initialState.origin);
+        assert.deepEqual([...project.selectedCapabilities].sort(), [...selected].sort());
+        if (capability === "analytics" && operation === "remove") delete expectedSettings.analytics;
+        assert.deepEqual(project.capabilitySettings, expectedSettings);
+        assert.deepEqual(new Map(state.installedCapabilities.map(entry => [entry.identifier, entry])),
+          new Map(initialState.installedCapabilities.filter(entry => selected.has(entry.identifier)).map(entry => [entry.identifier, entry])));
+        assert.deepEqual(state.appliedMigrations, migrations);
+        const persistedChecks = operation === "add"
+          ? core.capabilityAdditionPersistedVerificationChecks : core.capabilityRemovalPersistedVerificationChecks;
+        assert.deepEqual(migrationRecords.at(-1).verificationChecks, persistedChecks);
+        assert.deepEqual(state.lastSuccessfulVerification.checks, persistedChecks);
+        if (capability === "analytics") {
+          assert.deepEqual(await readFile(join(linked, specification)), oldBytes);
+          assert.deepEqual(await declaration(linked), oldDeclaration);
+          assert.equal(afterFiles.get(specification).mode, primaryFiles.get(specification).mode);
+        } else if (operation === "remove") {
+          await assert.rejects(readFile(join(linked, specification)), { code: "ENOENT" });
+          assert.equal(await declaration(linked), undefined);
+        } else {
+          assert.deepEqual(await readFile(join(linked, specification)), freshBytes);
+          assert.deepEqual(await declaration(linked), { ...oldDeclaration, fingerprint: core.fingerprintFileContent(freshBytes) });
+          assert.equal(afterFiles.get(specification).mode, primaryFiles.get(specification).mode);
+        }
+        if (capability !== "contact-form-web3forms" || operation === "add") {
+          for (const [path, bytes] of catalogFiles) assert.deepEqual(await readFile(join(linked, path)), bytes, path);
+        }
+        await commitAll(linked, `${operation} ${capability}`);
+        const beforeDiagnostics = await gitRepositorySnapshot(linked);
+        assert.equal(beforeDiagnostics.status.length, 0);
+        assert.deepEqual(await sourceFiles(linked, beforeDiagnostics), afterFiles);
+        const diagnostics = new Map();
+        for (const command of ["infer", "doctor", "diff"]) {
+          const execution = await executeEnvironmentBuilt([command, "--directory", linked]);
+          assert.equal(execution.exitCode, 0, execution.stderr);
+          assert.equal(execution.stderr, "");
+          const response = JSON.parse(execution.stdout);
+          assert.equal(response.ok, true);
+          assert.equal(response.command, command);
+          diagnostics.set(command, { exitCode: execution.exitCode, result: response.result });
+        }
+        const inference = diagnostics.get("infer").result;
+        assert.deepEqual(inference.state, { kind: "valid", value: state });
+        assert.deepEqual(inference.capabilities.filter(entry => entry.category === "confirmed").map(entry => entry.identifier).sort(),
+          [...selected].sort());
+        assert.deepEqual(diagnostics.get("doctor").result, { healthy: true, diagnostics: [] });
+        assert.deepEqual(diagnostics.get("diff").result, { equal: true, differences: [] });
+        const afterDiagnostics = await gitRepositorySnapshot(linked);
+        assert.deepEqual(afterDiagnostics, beforeDiagnostics);
+        assert.deepEqual(await sourceFiles(linked, afterDiagnostics), afterFiles);
+        if (process.env.EGERIA_KERNEL_WAIT_TIMINGS === "1") {
+          context.diagnostic(JSON.stringify({
+            fixture, operation, capability, planningExit: planning.exitCode, plan,
+            applicationExit: execution.exitCode, result, migrations,
+            diagnosticExits: Object.fromEntries([...diagnostics].map(([command, { exitCode }]) => [command, exitCode])),
+            confirmed: [...selected].sort(),
+            before: sourceManifest(beforeFiles), after: sourceManifest(afterFiles),
+          }));
+        }
+      }
+      if (fixture === "site-public-integrations") {
+        const arguments_ = ["--directory", linked, "--capability", "contact-form-web3forms"];
+        const pristine = await executeEnvironmentBuilt(["plan-remove", ...arguments_]);
+        assert.equal(pristine.exitCode, 0, pristine.stderr);
+        const plan = JSON.parse(pristine.stdout).plan;
+        await writeFile(join(linked, specification), Buffer.concat([freshBytes, Buffer.from("\n// Local contact coverage.\n")]));
+        await commitAll(linked, "retain edited contact specification");
+        const before = await gitRepositorySnapshot(linked);
+        const beforeFiles = await sourceFiles(linked, before);
+        for (const command of ["plan-remove", "apply-remove"]) {
+          const refused = await executeEnvironmentBuilt([command, ...arguments_,
+            ...(command === "apply-remove" ? ["--approved-plan", plan.planFingerprint] : [])]);
+          assert.equal(refused.exitCode, 1, refused.stderr);
+          const failure = JSON.parse(refused.stderr);
+          assert.equal(failure.code, "CAPABILITY_REMOVAL_REFERENCE_CONFLICT");
+          assert.deepEqual(failure.conflicts, [specification]);
+          const after = await gitRepositorySnapshot(linked);
+          assert.deepEqual(after, before);
+          assert.deepEqual(await sourceFiles(linked, after), beforeFiles);
+          if (process.env.EGERIA_KERNEL_WAIT_TIMINGS === "1") {
+            context.diagnostic(JSON.stringify({ fixture, command, exit: refused.exitCode, failure, approval: plan.planFingerprint }));
+          }
+        }
+      }
+      const primaryAfter = withoutSharedRefs(await gitRepositorySnapshot(primary));
+      assert.deepEqual(primaryAfter, primaryBefore);
+      assert.deepEqual(await sourceFiles(primary, primaryAfter), primaryFiles);
+    }, { preparePrimary: retainPriorSpecification });
+  }
+});
 
 test("jobs lifecycle CLI refuses unavailable operations and review flags before adapters", async () => {
   const base = ["--directory", "/generated/jobs", "--capability", "background-job-delivery"];
