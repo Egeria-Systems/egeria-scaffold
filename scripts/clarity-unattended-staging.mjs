@@ -599,10 +599,11 @@ async function exportApprovedTarget(env, dispatch, transport, mask) {
   await appendFile(env.GITHUB_ENV, entries.map(([key, value]) => key + "=" + value + "\n").join(""));
 }
 
-function output(env, name, value) {
+function writeJobOutputs(env, outputs) {
+  const entries = Object.entries(outputs);
   requireStanding(isAbsolute(env.GITHUB_OUTPUT ?? "") &&
-    (typeof value === "number" ? positiveId(value) : isDigest(value)), "OUTPUT_UNVERIFIED");
-  return appendFile(env.GITHUB_OUTPUT, name + "=" + value + "\n");
+    entries.every(([, value]) => typeof value === "number" ? positiveId(value) : isDigest(value)), "OUTPUT_UNVERIFIED");
+  return appendFile(env.GITHUB_OUTPUT, entries.map(([name, value]) => name + "=" + value + "\n").join(""));
 }
 
 function readLease(record, dispatch) {
@@ -635,7 +636,7 @@ export async function runStandingCommand(command, env, {
 
   if (command === "verify-environment") {
     const id = await hostedEnvironment(githubReader(undefined, fetcher));
-    return output(env, "environment_id", id);
+    return writeJobOutputs(env, { environment_id: id });
   }
   if (command === "compiled-proof" || command === "prepared-proof") {
     return writeClarityPreparationProof(command, env, {
@@ -711,12 +712,7 @@ export async function runStandingCommand(command, env, {
     await requireAdmittedVerifier(env, transport, lease.verifierSlotSha256);
     await requireEmptyWorkerTopology(target, env.STANDING_WORKER_READ, transport, lease.closureUntil);
     requireStanding(clock() < lease.closureUntil && isDeepStrictEqual(closed.worker, worker), "CLOSURE_UNVERIFIED");
-    await output(env, "admission_sha256", standingDigest(lease));
-    await output(env, "worker_sha256", snapshotSha256(worker));
-    await output(env, "target_sha256", target.targetSha256);
-    await output(env, "settings_sha256", lease.settingsSha256);
-    await output(env, "verifier_slot_sha256", lease.verifierSlotSha256);
-    return output(env, "closure_until", lease.closureUntil);
+    return;
   }
 
   requireStanding(safeToken(env.GITHUB_TOKEN) && safeToken(env.STANDING_ENVIRONMENT_READ), "GITHUB_CREDENTIAL_UNVERIFIED");
@@ -874,9 +870,17 @@ export async function runStandingCommand(command, env, {
     const expected = { name: standingWorker, versionId, deploymentId };
     const { worker } = await control.readClosed(lease.settingsSha256);
     requireStanding(isDeepStrictEqual(worker, expected), "ACTIVATION_UNVERIFIED");
+    const workerSha256 = snapshotSha256(worker);
     await journal.write("parked", { worker, activationSha256: standingDigest(activation) });
-    return journal.write("opening-intent", { ...custodyLabel(dispatch), admissionSha256: leaseSha256,
-      workerSha256: snapshotSha256(worker) });
+    await journal.write("opening-intent", { ...custodyLabel(dispatch), admissionSha256: leaseSha256, workerSha256 });
+    return writeJobOutputs(env, {
+      admission_sha256: leaseSha256,
+      worker_sha256: workerSha256,
+      target_sha256: lease.targetSha256,
+      settings_sha256: lease.settingsSha256,
+      verifier_slot_sha256: lease.verifierSlotSha256,
+      closure_until: lease.closureUntil,
+    });
   }
   if (command === "open") {
     requireStanding(!await journal.exists("opening-attempt"), "EFFECT_ALREADY_ATTEMPTED");

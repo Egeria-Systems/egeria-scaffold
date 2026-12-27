@@ -125,12 +125,12 @@ jobs:
       run:
         shell: bash
     outputs:
-      admission_sha256: ${{ steps.close.outputs.admission_sha256 }}
-      worker_sha256: ${{ steps.close.outputs.worker_sha256 }}
-      target_sha256: ${{ steps.close.outputs.target_sha256 }}
-      settings_sha256: ${{ steps.close.outputs.settings_sha256 }}
-      verifier_slot_sha256: ${{ steps.close.outputs.verifier_slot_sha256 }}
-      closure_until: ${{ steps.close.outputs.closure_until }}
+      admission_sha256: ${{ steps.activate.outputs.admission_sha256 }}
+      worker_sha256: ${{ steps.activate.outputs.worker_sha256 }}
+      target_sha256: ${{ steps.activate.outputs.target_sha256 }}
+      settings_sha256: ${{ steps.activate.outputs.settings_sha256 }}
+      verifier_slot_sha256: ${{ steps.activate.outputs.verifier_slot_sha256 }}
+      closure_until: ${{ steps.activate.outputs.closure_until }}
     env:
       APPLICATION_ENVIRONMENT: staging
       CLOUDFLARE_ENV: staging

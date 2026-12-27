@@ -445,8 +445,10 @@ export async function replayStandingBrowserAuthority(directory) {
 }
 
 async function independentClosureArguments(fixture) {
-  const output = Object.fromEntries((await readFile(fixture.processEnvironment.GITHUB_OUTPUT, "utf8")).trim().split("\n")
-    .map(line => line.split("=")));
+  const output = Object.fromEntries((await readFile(fixture.processEnvironment.GITHUB_OUTPUT, "utf8").catch(error => {
+    assert.equal(error.code, "ENOENT");
+    return "";
+  })).trim().split("\n").map(line => line.split("=")));
   const independent = join(fixture.directory, "independent");
   await mkdir(independent);
   return { RUNNER_TEMP: independent, STANDING_WORKER_WRITE: undefined,
@@ -461,11 +463,12 @@ test("one admitted attempt records its boundaries and independently verifies the
   await fixture.command("verify-environment");
   await admitted(fixture);
   await activate(fixture);
+  const closure = await independentClosureArguments(fixture);
+  assert.equal(closure.STANDING_WORKER_SHA256, standingDigest([newDeployment, replacement]));
   await openRoute(fixture);
   await fixture.command("ready", { CF_ACCESS_CLIENT_ID: "synthetic-access-id", CF_ACCESS_CLIENT_SECRET: "synthetic-access-secret" });
   assert.equal(await fixture.command("check-transport"), epoch + 1_200_000);
   await fixture.command("close");
-  const closure = await independentClosureArguments(fixture);
   await fixture.command("verify-closure", closure);
   const receipt = JSON.parse(await readFile(join(closure.RUNNER_TEMP, "clarity-staging", "closure.json"), "utf8"));
   const counts = Object.groupBy(fixture.state.topologyReads, inventory => inventory);
@@ -567,10 +570,9 @@ test("standing ingress drift blocks the next effect and quarantines closure", as
     await assert.rejects(fixture.command("close"), { code: "CLARITY_STANDING_WORKER_DOMAIN_PRESENT" });
     assert.equal(fixture.state.routesOpen, false);
     assert.deepEqual(fixture.state.journal.map(([effect]) => effect), ["native-upload", "activate", "open", "close"]);
-    assert.doesNotMatch(await readFile(fixture.processEnvironment.GITHUB_OUTPUT, "utf8").catch(error => {
-      assert.equal(error.code, "ENOENT");
-      return "";
-    }), /worker_sha256=/u);
+    const closure = { ...await independentClosureArguments(fixture), STANDING_EXERCISE_RESULT: "failure" };
+    await assert.rejects(fixture.command("verify-closure", closure), { code: "CLARITY_STANDING_WORKER_DOMAIN_PRESENT" });
+    await assert.rejects(readFile(join(closure.RUNNER_TEMP, "clarity-staging", "closure.json")), { code: "ENOENT" });
   });
 
   await t.test("a rotated verifier cannot release the lane after containment", async child => {
@@ -789,7 +791,7 @@ test("standing containment reserves one GET retry before the disable", async t =
     assert.ok(!fixture.state.journal.some(([name]) => name === "close"));
   });
 
-  await t.test("a post-disable read failure receives no retry and no disable replay", async child => {
+  await t.test("a failed post-disable read permits only independent containment evidence", async child => {
     const fixture = await opened(child);
     let afterDisable;
     fixture.state.afterDisable = () => {
@@ -799,6 +801,12 @@ test("standing containment reserves one GET retry before the disable", async t =
     await assert.rejects(fixture.command("close"));
     assert.equal(readCount(fixture, activeDeployment, afterDisable), 1);
     assert.equal(fixture.state.routesOpen, false);
+    const closure = { ...await independentClosureArguments(fixture), STANDING_EXERCISE_RESULT: "failure" };
+    await fixture.command("verify-closure", closure);
+    const receipt = JSON.parse(await readFile(join(closure.RUNNER_TEMP, "clarity-staging", "closure.json"), "utf8"));
+    assert.equal(receipt.outcome, "containment-verified");
+    assert.equal(receipt.exerciseResult, "failure");
+    assert.equal(receipt.workerSha256, standingDigest([newDeployment, replacement]));
     await assert.rejects(fixture.command("close"), { code: "CLARITY_STANDING_CLOSURE_UNCERTAIN" });
     assert.equal(fixture.state.journal.filter(([name]) => name === "close").length, 1);
   });
@@ -884,6 +892,9 @@ test("an ambiguous activation or closure is never retried", async t => {
     await admitted(fixture);
     fixture.state.activationStatus = 421;
     await assert.rejects(activate(fixture));
+    const closure = await independentClosureArguments(fixture);
+    assert.equal(closure.STANDING_ADMISSION_SHA256, undefined);
+    assert.equal(closure.STANDING_WORKER_SHA256, undefined);
     await assert.rejects(fixture.command("activate", fixture.envForArtifact("clarity-standing-activation-intent")), { code: "CLARITY_STANDING_EFFECT_ALREADY_ATTEMPTED" });
     await assert.rejects(fixture.command("close"));
     assert.deepEqual(fixture.state.journal.map(([name]) => name), ["native-upload", "activate"]);
@@ -896,6 +907,9 @@ test("an ambiguous activation or closure is never retried", async t => {
     fixture.state.closureStatus = 421;
     await assert.rejects(fixture.command("close"));
     await assert.rejects(fixture.command("close"), { code: "CLARITY_STANDING_CLOSURE_UNCERTAIN" });
+    const closure = { ...await independentClosureArguments(fixture), STANDING_EXERCISE_RESULT: "failure" };
+    await assert.rejects(fixture.command("verify-closure", closure), { code: "OBSERVABILITY_STAGING_WORKER_INVALID" });
+    await assert.rejects(readFile(join(closure.RUNNER_TEMP, "clarity-staging", "closure.json")), { code: "ENOENT" });
     assert.deepEqual(fixture.state.journal.map(([name]) => name), ["native-upload", "activate", "open", "close"]);
     assert.equal(fixture.state.routesOpen, true);
   });

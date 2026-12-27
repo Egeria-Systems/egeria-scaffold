@@ -6344,6 +6344,11 @@ test("the unattended Clarity workflow keeps environment entry behind public pref
   const readback = workflow.jobs["verify-closure"];
   assert.ok(readback.needs.includes("exercise"));
   assert.match(readback.if, /^always\(\)/u);
+  const activation = workflow.jobs.exercise.steps.find(step => step.run === "node scripts/clarity-unattended-staging.mjs activate");
+  const outputNames = ["admission_sha256", "worker_sha256", "target_sha256", "settings_sha256",
+    "verifier_slot_sha256", "closure_until"];
+  assert.deepEqual(workflow.jobs.exercise.outputs, Object.fromEntries(outputNames.map(name =>
+    [name, "${{ steps." + activation.id + ".outputs." + name + " }}"])));
   const closureStep = readback.steps.find(step => step.run === "node scripts/clarity-unattended-staging.mjs verify-closure");
   assert.equal(closureStep.env.STANDING_EXERCISE_RESULT, "${{ needs.exercise.result }}");
   for (const name of ["exercise", "verify-closure"]) {
