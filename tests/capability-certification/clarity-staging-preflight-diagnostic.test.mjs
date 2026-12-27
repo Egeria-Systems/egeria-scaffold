@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import http from "node:http";
 import https from "node:https";
@@ -822,7 +823,7 @@ async function documentRun(t, { loseOpenResponse = false, failClose = false, fai
     return report;
   }
   return {
-    documentEnv, writes, controlReads, controlAttempts, metadataReads, healthReads, documents, discarded, traceCheckpoints, run,
+    documentEnv, dependencies, writes, controlReads, controlAttempts, metadataReads, healthReads, documents, discarded, traceCheckpoints, run,
     intentFile: join(directory, "clarity-document-diagnostic", "retained.json"),
     replaceWorker() { activeRollout = { ...rollout, versions: [{ version_id: otherUuid, percentage: 100 }] }; },
     isEnabled: () => enabled,
@@ -859,8 +860,9 @@ function traceFixture(options = {}) {
     if (typeof options.omit !== "function" || !options.omit(target, profile, marks.length)) {
       const text = JSON.stringify(frame);
       const data = options.binary ? new TextEncoder().encode(text).buffer : text;
-      socket.dispatchEvent(new MessageEvent("message", { data }));
-      if (options.duplicate?.(target, profile)) socket.dispatchEvent(new MessageEvent("message", { data }));
+      const sendFrame = options.sendFrame ?? (payload => socket.dispatchEvent(new MessageEvent("message", { data: payload })));
+      sendFrame(data);
+      if (options.duplicate?.(target, profile)) sendFrame(data);
     }
   }
   return {
@@ -896,7 +898,9 @@ function traceFixture(options = {}) {
           socket.readyState === 1) socket.close();
     },
     onOpen() {
-      if (!options.disconnectBeforeOpen) assert.equal(socket.readyState, 1, "the socket must be ready before the Worker is opened");
+      if (!options.sendFrame && !options.disconnectBeforeOpen) {
+        assert.equal(socket.readyState, 1, "the socket must be ready before the Worker is opened");
+      }
       assert.ok(actions.includes("configure"));
       actions.push("route-open");
       if (options.disconnectWhileOpening) socket.close();
@@ -939,6 +943,238 @@ function traceFixture(options = {}) {
   };
 }
 
+function cliTracePreload(localOrigin) {
+  const stagingWorker = new URL("../../scripts/observability-staging-worker.mjs", import.meta.url);
+  const jobs = { total_count: 1, jobs: [{ id: 153591583381, name: "verify-and-deploy", run_id: priorRun.id,
+    run_attempt: 1, head_sha: priorRun.head_sha, status: "completed", conclusion: "failure", steps: protectedSteps }] };
+  const evidenceModule = "data:text/javascript," + encodeURIComponent(`
+    export * from ${JSON.stringify(stagingWorker.href)};
+    export const readGitHubEvidence = () => ({
+      readRun: id => id === ${JSON.stringify(String(currentId))} ? ${JSON.stringify(currentRun)} : ${JSON.stringify(priorRun)},
+      readMain: () => ({ ref: "refs/heads/main", object: { type: "commit", sha: ${JSON.stringify(revision)} } }),
+      readWorkflow: name => name === "clarity-certification.yml" ?
+        ${JSON.stringify({ id: priorRun.workflow_id, path: priorRun.path, state: "active" })} :
+        ${JSON.stringify({ id: currentRun.workflow_id, path: currentRun.path, state: "active" })},
+      readApprovals: () => ${JSON.stringify(approvals)},
+      readWorkflowRuns: name => name === "clarity-certification.yml" ? { total_count: 0, workflow_runs: [] } :
+        { total_count: 1, workflow_runs: [${JSON.stringify(currentRun)}] },
+      requireAncestor: head => head === ${JSON.stringify(priorRun.head_sha)},
+      readAttemptJobs: () => (${JSON.stringify(jobs)}),
+      readArtifact: (_run, name) => name === "clarity-staging-parked-worker-identity" ?
+        ${JSON.stringify(parked)} : ${JSON.stringify(closure)},
+    });
+  `);
+  return "data:text/javascript," + encodeURIComponent(`
+    import assert from "node:assert/strict";
+    import http from "node:http";
+    import https from "node:https";
+    import { registerHooks } from "node:module";
+    registerHooks({ resolve(specifier, context, nextResolve) {
+      if (context.parentURL === ${JSON.stringify(diagnostic.href)} && specifier === "./observability-staging-worker.mjs") {
+        return { url: ${JSON.stringify(evidenceModule)}, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    } });
+    const local = url => {
+      const target = new URL(url);
+      assert.ok([${JSON.stringify(origin)}, "https://api.cloudflare.com"].includes(target.origin));
+      return new URL(target.pathname + target.search, ${JSON.stringify(localOrigin)});
+    };
+    const nativeFetch = globalThis.fetch;
+    globalThis.fetch = (url, options) => nativeFetch(local(url), options);
+    https.request = (url, options, callback) => http.request(local(url), options, callback);
+    const NativeWebSocket = globalThis.WebSocket;
+    globalThis.WebSocket = function (url, protocol) {
+      assert.equal(String(url), ${JSON.stringify(traceEndpoint)});
+      assert.equal(protocol, "trace-v1");
+      return new NativeWebSocket(${JSON.stringify(localOrigin.replace(/^http:/u, "ws:") + "/tail")}, protocol);
+    };
+  `);
+}
+
+async function traceCliFixture(t, { acknowledgeClose, sendFrames }) {
+  const connections = new Set();
+  const transportErrors = [];
+  let peer;
+  const { promise: configured, resolve: confirmConfigured } = Promise.withResolvers();
+  const trace = traceFixture({ omit: () => !sendFrames, sendFrame(data) {
+    const payload = Buffer.from(data);
+    assert.ok(payload.length >= 126 && payload.length < 65_536);
+    peer.write(Buffer.concat([Buffer.from([0x81, 126, payload.length >> 8, payload.length & 255]), payload]));
+  } });
+  const run = await documentRun(t, { trace });
+  const server = http.createServer(async (incoming, outgoing) => {
+    try {
+      const chunks = await Array.fromAsync(incoming);
+      const options = { method: incoming.method, headers: incoming.headers, agent: false, redirect: "error",
+        signal: AbortSignal.timeout(2000), ...(chunks.length ? { body: Buffer.concat(chunks).toString("utf8") } : {}) };
+      const { controlPlaneFetch, applicationFetch, metadataRequest, documentRequest } = run.dependencies;
+      if (incoming.url.startsWith("/client/v4/")) {
+        const target = "https://api.cloudflare.com" + incoming.url;
+        if (target.includes("/versions/")) {
+          options.headers = { Authorization: incoming.headers.authorization, "Accept-Encoding": incoming.headers["accept-encoding"] };
+          const result = await metadataRequest(target, options);
+          outgoing.writeHead(result.statusCode, result.headers).end(Buffer.concat(await Array.fromAsync(result, chunk => Buffer.from(chunk))));
+          return;
+        }
+        if (target === targets[3] && options.method === "POST" && JSON.parse(options.body).enabled) await configured;
+        const result = await controlPlaneFetch(target, options);
+        outgoing.writeHead(result.status, Object.fromEntries(result.headers)).end(await result.text());
+      } else if (incoming.url === "/api/health") {
+        const result = await applicationFetch(origin + incoming.url, options);
+        outgoing.writeHead(result.status, Object.fromEntries(result.headers)).end(await result.text());
+      } else {
+        const result = await documentRequest(origin + incoming.url, options);
+        outgoing.writeHead(result.statusCode, result.headers).end();
+      }
+    } catch (error) {
+      transportErrors.push(error);
+      outgoing.writeHead(500).end();
+    }
+  });
+  server.on("connection", socket => {
+    connections.add(socket);
+    socket.once("close", () => connections.delete(socket));
+  });
+  server.on("upgrade", (request, socket) => {
+    peer = socket;
+    assert.equal(request.url, "/tail");
+    assert.equal(request.headers["sec-websocket-protocol"], "trace-v1");
+    trace.actions.push("connect");
+    const accept = createHash("sha1").update(request.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+    socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+      "Sec-WebSocket-Protocol: trace-v1\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n");
+    let pending = Buffer.alloc(0);
+    socket.on("data", chunk => {
+      pending = Buffer.concat([pending, chunk]);
+      while (pending.length >= 6) {
+        const length = pending[1] & 127;
+        assert.ok((pending[1] & 128) && length < 126);
+        if (pending.length < 6 + length) break;
+        const opcode = pending[0] & 15;
+        const mask = pending.subarray(2, 6);
+        const payload = pending.subarray(6, 6 + length).map((byte, index) => byte ^ mask[index % 4]);
+        pending = pending.subarray(6 + length);
+        if (opcode === 1) {
+          assert.deepEqual(JSON.parse(payload), { debug: false });
+          trace.actions.push("configure");
+          confirmConfigured();
+        } else {
+          assert.equal(opcode, 8);
+          trace.actions.push("socket-close");
+          if (acknowledgeClose) socket.end(Buffer.from([0x88, 0]));
+        }
+      }
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    for (const socket of connections) socket.destroy();
+    return new Promise(resolve => server.close(resolve));
+  });
+
+  async function invoke(command, { closeStdout = false } = {}) {
+    const preload = cliTracePreload("http://127.0.0.1:" + server.address().port);
+    const child = spawn(process.execPath, ["--import", preload, diagnostic.pathname, command],
+      { env: { ...run.documentEnv, ...traceFlags }, stdio: ["ignore", "pipe", "pipe"] });
+    const stdout = [];
+    const stderr = [];
+    child.stdout.setEncoding("utf8").on("data", chunk => stdout.push(chunk));
+    child.stderr.setEncoding("utf8").on("data", chunk => stderr.push(chunk));
+    if (closeStdout) child.stdout.destroy();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, 8_000);
+    try {
+      const [status, signal] = await once(child, "close");
+      const output = stdout.join("");
+      const reports = output.split("\n").filter(line => line.startsWith("{"));
+      const errorSummary = stderr.join("").split("\n").find(line => /^(?:[A-Z][a-z]*)?Error/u.test(line));
+      assert.deepEqual(transportErrors, []);
+      assert.equal(reports.length, closeStdout ? 0 : 1, errorSummary);
+      assert.doesNotMatch(output, /synthetic-access|credential-sentinel|trace-private-payload|cookie-private|tail\.developers\.workers\.dev/u);
+      if (!closeStdout) assert.ok(output.endsWith("\n"), "the command must finish writing the JSON line");
+      return { status, signal, timedOut, stderr: stderr.join(""), report: reports.length === 1 ? JSON.parse(reports[0]) : null };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return { run, trace, invoke };
+}
+
+test("the trace CLI writes its failed report and exits when the WebSocket peer withholds close", async t => {
+  const { run, trace, invoke } = await traceCliFixture(t, { acknowledgeClose: false, sendFrames: false });
+  const result = await invoke("trace-documents");
+  assert.equal(result.report.passed, false);
+  assert.equal(result.report.versionHealthVerified, true);
+  assert.deepEqual(result.report.observations, []);
+  assert.equal(result.report.closure.socketClosed, false);
+  assert.equal(result.report.closure.worker.parkedVerified, true);
+  assert.equal(result.report.closure.tail.deleteConfirmed, true);
+  assert.equal(result.report.closure.tail.disposition, "absent");
+  assert.deepEqual(run.writes, [true, false]);
+  assert.deepEqual(trace.actions.slice(-5), ["route-close", "socket-close", "GET", "DELETE", "GET"]);
+  const recovery = await invoke("close-trace");
+  assert.equal(recovery.status, 0);
+  assert.equal(recovery.report.passed, true);
+  assert.equal(recovery.report.closure.tail.disposition, "absent");
+  assert.deepEqual(run.writes, [true, false]);
+  assert.equal(trace.actions.filter(action => action === "DELETE").length, 1);
+  assert.deepEqual({ status: result.status, signal: result.signal, timedOut: result.timedOut, stderr: result.stderr },
+    { status: 1, signal: null, timedOut: false, stderr: "" }, "the failed report must be followed by a normal nonzero exit");
+});
+
+test("the trace CLI exits successfully with matching evidence and an acknowledged WebSocket close", async t => {
+  const { run, trace, invoke } = await traceCliFixture(t, { acknowledgeClose: true, sendFrames: true });
+  const result = await invoke("trace-documents");
+  assert.deepEqual({ status: result.status, signal: result.signal, timedOut: result.timedOut, stderr: result.stderr },
+    { status: 0, signal: null, timedOut: false, stderr: "" });
+  assert.equal(result.report.passed, true);
+  assert.equal(result.report.trace.control.disposition, "matched");
+  assert.deepEqual(result.report.observations.map(({ path, profile }) => [path, profile]),
+    ["/", "/en-CA", "/fr-CA"].flatMap(path => [[path, "ordinary"], [path, "navigation"]]));
+  assert.equal(result.report.closure.socketClosed, true);
+  assert.equal(result.report.closure.worker.parkedVerified, true);
+  assert.equal(result.report.closure.tail.disposition, "absent");
+  assert.deepEqual(run.writes, [true, false]);
+  assert.deepEqual(trace.actions.slice(-5), ["route-close", "socket-close", "GET", "DELETE", "GET"]);
+});
+
+test("a trace CLI stdout failure leaves the owned cleanup and independent reconciliation reachable", async t => {
+  const { run, trace, invoke } = await traceCliFixture(t, { acknowledgeClose: false, sendFrames: false });
+  const result = await invoke("trace-documents", { closeStdout: true });
+  assert.deepEqual(run.writes, [true, false]);
+  assert.deepEqual(trace.actions.slice(-5), ["route-close", "socket-close", "GET", "DELETE", "GET"]);
+  const recovery = await invoke("close-trace");
+  assert.equal(recovery.status, 0);
+  assert.equal(recovery.report.closure.tail.disposition, "absent");
+  assert.equal(trace.actions.filter(action => action === "DELETE").length, 1);
+  assert.deepEqual(result, { status: 1, signal: null, timedOut: false, stderr: "", report: null });
+});
+
+test("the trace reports bounded frame counts without attributing an uncorrelated health request", async t => {
+  for (const [name, options, stream, framesObserved, disposition] of [
+    ["no frames", { omit: () => true }, "ready", 0, "unobserved"],
+    ["frame without a marker", { frame: frame => delete frame.event.request.headers[traceHeader] }, "ready", 1, "unobserved"],
+    ["duplicate control", { duplicate: () => true }, "ready", 2, "ambiguous"],
+    ["oversized frame", { frame: frame => { frame.logs[0].message = "x".repeat(64 * 1024); } }, "invalid", 1, "inconclusive"],
+  ]) {
+    await t.test(name, async t => {
+      const run = await documentRun(t, { trace: traceFixture(options) });
+      const report = await run.run("trace-documents", traceFlags);
+      assert.equal(report.passed, false);
+      assert.equal(report.versionHealthVerified, true);
+      assert.deepEqual(report.observations, []);
+      assert.equal(report.closure.worker.parkedVerified, true);
+      assert.equal(report.closure.tail.disposition, "absent");
+      assert.deepEqual(report.trace, { stream, framesObserved, control: { disposition } });
+    });
+  }
+});
+
 test("a traced document 404 is paired to a Worker entry and reconciles both closures", async t => {
   const trace = traceFixture({ binary: true });
   const run = await documentRun(t, { trace, staleHealthOnce: true });
@@ -951,6 +1187,7 @@ test("a traced document 404 is paired to a Worker entry and reconciles both clos
     { disposition: "matched", versionBinding: "session-only", status: 404 });
   assert.equal(report.trace.control.disposition, "matched");
   assert.equal(report.trace.control.status, undefined);
+  assert.equal(report.trace.framesObserved, 8);
   assert.equal(report.closure.worker.parkedVerified, true);
   assert.equal(report.closure.tail.disposition, "absent");
   assert.ok(trace.actions.indexOf("socket-close") < trace.actions.indexOf("DELETE"));
