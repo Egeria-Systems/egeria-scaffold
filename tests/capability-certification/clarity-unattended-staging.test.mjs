@@ -119,6 +119,7 @@ async function standingFixture(t, { workDirectory, fixtureTime = epoch } = {}) {
     prior: [], priorJobs: new Map(), extraCurrent: {}, browserDenied: false, masks: [],
     zones: [], zonePage, internalZones: [], internalZonePage: zonePage,
     domains: [], schedules: [], topologyReads: [], topologyOverrides: {},
+    controlReads: [], controlReadOverrides: new Map(), priorArchiveReads: [],
   };
   const current = () => ({
     id: Number(processEnvironment.GITHUB_RUN_ID), run_number: Number(processEnvironment.GITHUB_RUN_NUMBER), repository: repo,
@@ -278,7 +279,11 @@ async function standingFixture(t, { workDirectory, fixtureTime = epoch } = {}) {
       if (state.recordGitHub) state.recordGitHub[parsed.href] = { status: reply.status, value: await reply.clone().json() };
       return reply;
     }
-    if (parsed.origin === "https://api.cloudflare.com") return cloud(parsed, options.headers);
+    if (parsed.origin === "https://api.cloudflare.com") {
+      state.controlReads.push(parsed.pathname);
+      const override = state.controlReadOverrides.get(parsed.pathname)?.shift();
+      return override ? override() : cloud(parsed, options.headers);
+    }
     assert.equal(parsed.origin, origin);
     if (!options.headers["CF-Access-Client-Id"]) return jsonResponse({}, state.browserDenied ? 200 : 403);
     return jsonResponse({ status: "ok", build: { releaseId: state.worker.versionId } }, state.routesOpen ? 200 : 403);
@@ -301,6 +306,7 @@ async function standingFixture(t, { workDirectory, fixtureTime = epoch } = {}) {
     if (body.enabled && state.openingStatus !== 200) return jsonResponse({}, state.openingStatus);
     if (!body.enabled && state.closureStatus !== 200) return jsonResponse({}, state.closureStatus);
     state.routesOpen = body.enabled;
+    if (!body.enabled) state.afterDisable?.();
     return jsonResponse({ success: true });
   };
 
@@ -354,7 +360,9 @@ async function standingFixture(t, { workDirectory, fixtureTime = epoch } = {}) {
 
   const archiveRows = new Map();
   const archives = { async readArtifact(run, name) {
-    const row = archiveRows.get(run.id + "/" + name);
+    const key = run.id + "/" + name;
+    state.priorArchiveReads.push(key);
+    const row = archiveRows.get(key);
     assert.ok(row, "unplanned prior archive");
     return row;
   } };
@@ -363,8 +371,15 @@ async function standingFixture(t, { workDirectory, fixtureTime = epoch } = {}) {
     command(name, extra = {}) {
       return runStandingCommand(name, { ...processEnvironment, ...extra }, {
         fetcher, sendOnce, run, archives, mask: value => state.masks.push(value),
-        clock: () => state.uploadJournalDelay && existsSync(join(files, "upload-attempt.json"))
-          ? state.now + state.uploadJournalDelay : state.now,
+        clock: () => {
+          if (state.uploadJournalDelay && existsSync(join(files, "upload-attempt.json"))) {
+            return state.now + state.uploadJournalDelay;
+          }
+          if (state.admissionJournalDelay && existsSync(join(files, "baseline.json"))) {
+            return state.now + state.admissionJournalDelay;
+          }
+          return state.now;
+        },
       });
     },
     envForArtifact(name) {
@@ -616,10 +631,14 @@ test("an ambiguous opening receives one containment write but unconfirmed browse
   assert.deepEqual(fixture.state.journal.map(([effect]) => effect), ["native-upload", "activate", "open", "close"]);
   const closure = await independentClosureArguments(fixture);
   const readsBefore = fixture.state.topologyReads.length;
-  await assert.rejects(fixture.command("verify-closure", { ...closure, STANDING_EXERCISE_RESULT: "failure" }),
-    { code: "CLARITY_STANDING_CLOSURE_UNCERTAIN" });
+  await fixture.command("verify-closure", { ...closure, STANDING_EXERCISE_RESULT: "failure" });
   assert.equal(fixture.state.topologyReads.length - readsBefore, 4);
-  await assert.rejects(readFile(join(closure.RUNNER_TEMP, "clarity-staging", "closure.json")), { code: "ENOENT" });
+  const receipt = JSON.parse(await readFile(join(closure.RUNNER_TEMP, "clarity-staging", "closure.json"), "utf8"));
+  assert.equal(receipt.outcome, "containment-verified");
+  assert.equal(receipt.exerciseResult, "failure");
+  assert.equal(receipt.admissionSha256, closure.STANDING_ADMISSION_SHA256);
+  assert.equal(receipt.workerSha256, closure.STANDING_WORKER_SHA256);
+  assert.equal(receipt.anonymousStatus, 403);
 });
 
 test("next standing slot requires the ordered completed exercise even with matching close evidence", async t => {
@@ -629,18 +648,18 @@ test("next standing slot requires the ordered completed exercise even with match
     "Test protected Clarity journey", "Record protected browser outcomes", "Close protected Worker route",
     "Upload protected browser evidence"];
   const browser = "Test protected Clarity journey";
-  for (const outcome of ["success", "cancelled", "timed_out", "missing", "out-of-order"]) {
+  for (const outcome of ["success", "failure", "cancelled", "timed_out", "missing", "out-of-order", "containment-receipt"]) {
     await t.test(outcome, async child => {
       const fixture = await standingFixture(child);
       const grantSha256 = "8".repeat(64);
       const intentSha256 = "9".repeat(64);
       const completedRun = {
         ...fixture.current(), id: 50, run_number: 1, status: "completed",
-        conclusion: ["cancelled", "timed_out"].includes(outcome) ? outcome : "success",
+        conclusion: ["failure", "cancelled", "timed_out"].includes(outcome) ? outcome : "success",
         display_title: standingRunTitle(grantSha256, intentSha256),
       };
       const steps = writerSteps.filter(name => !(outcome === "missing" && name === browser))
-        .map((name, index) => completed(name, name === browser && ["cancelled", "timed_out"].includes(outcome)
+        .map((name, index) => completed(name, name === browser && ["failure", "cancelled", "timed_out"].includes(outcome)
           ? outcome : "success", outcome === "out-of-order" && name === browser ? 1 : index + 1));
       fixture.state.prior.push(completedRun);
       fixture.state.priorJobs.set(completedRun.id, [
@@ -660,7 +679,8 @@ test("next standing slot requires the ordered completed exercise even with match
       fixture.putArtifact(closureArtifact, 802, "6".repeat(64), metadata);
       fixture.archiveRows.set(completedRun.id + "/" + admissionArtifact, marker);
       fixture.archiveRows.set(completedRun.id + "/" + closureArtifact, {
-        ...marker, admissionSha256: standingDigest(marker), outcome: "independently-closed",
+        ...marker, admissionSha256: standingDigest(marker),
+        outcome: ["failure", "containment-receipt"].includes(outcome) ? "containment-verified" : "independently-closed",
         workerSha256: target.baselineSha256, anonymousStatus: 403,
       });
 
@@ -670,10 +690,118 @@ test("next standing slot requires the ordered completed exercise even with match
         await readFile(join(fixture.files, "admission.json"));
       } else {
         await assert.rejects(fixture.command("admit"), { code: "CLARITY_STANDING_CUSTODY_UNVERIFIED" });
+        if (outcome === "containment-receipt") {
+          assert.ok(fixture.state.priorArchiveReads.includes(completedRun.id + "/" + closureArtifact));
+          assert.ok(fixture.state.priorArchiveReads.includes(completedRun.id + "/" + admissionArtifact));
+        } else if (outcome === "failure") {
+          assert.deepEqual(fixture.state.priorArchiveReads, []);
+        }
       }
       assert.deepEqual(fixture.state.journal, []);
     });
   }
+});
+
+test("standing admission loses no custody when the upload runway shrinks while persisting baseline", async t => {
+  const fixture = await standingFixture(t);
+  fixture.evidence.activeSeconds = 186;
+  fixture.rebindGrant();
+  await fixture.prepare();
+  fixture.state.admissionJournalDelay = 1;
+  await assert.rejects(fixture.command("admit"), { code: "CLARITY_STANDING_WINDOW_UNAVAILABLE" });
+  await assert.rejects(readFile(join(fixture.files, "admission.json")), { code: "ENOENT" });
+  assert.deepEqual(fixture.state.journal, []);
+  await fixture.command("record-no-effect");
+  const receipt = JSON.parse(await readFile(join(fixture.files, "no-effect.json"), "utf8"));
+  assert.equal(receipt.outcome, "no-provider-effect");
+});
+
+test("standing containment reserves one GET retry before the disable", async t => {
+  const accountWorkers = "/client/v4/accounts/" + account + "/workers";
+  const accountSubdomain = accountWorkers + "/subdomain";
+  const activeDeployment = accountWorkers + "/scripts/" + standingWorker + "/deployments";
+  const readCount = (fixture, path, offset = 0) => fixture.state.controlReads.slice(offset).filter(read => read === path).length;
+  const unavailable = () => jsonResponse({}, 503);
+  const reset = () => {
+    throw new TypeError("synthetic connection reset", { cause: { code: "ECONNRESET" } });
+  };
+  async function opened(child) {
+    const fixture = await standingFixture(child);
+    await admitted(fixture);
+    await activate(fixture);
+    await openRoute(fixture);
+    fixture.state.controlReads.length = 0;
+    return fixture;
+  }
+
+  await t.test("one temporary response recovers and sends exactly one disable", async child => {
+    const fixture = await opened(child);
+    fixture.state.controlReadOverrides.set(accountSubdomain, [unavailable]);
+    await fixture.command("close");
+    const receiptArgs = await independentClosureArguments(fixture);
+    await fixture.command("verify-closure", receiptArgs);
+    assert.equal(fixture.state.routesOpen, false);
+    assert.deepEqual(fixture.state.journal.map(([name]) => name), ["native-upload", "activate", "open", "close"]);
+    assert.deepEqual(fixture.state.controlReads.slice(0, 2), [accountSubdomain, accountSubdomain]);
+  });
+
+  await t.test("a different GET cannot use a spent retry", async child => {
+    const fixture = await opened(child);
+    fixture.state.controlReadOverrides.set(accountSubdomain, [reset]);
+    fixture.state.controlReadOverrides.set(activeDeployment, [unavailable]);
+    await assert.rejects(fixture.command("close"), { code: "CLARITY_STANDING_WORKER_UNVERIFIED" });
+    assert.equal(readCount(fixture, accountSubdomain), 2);
+    assert.equal(readCount(fixture, activeDeployment), 1);
+    assert.equal(fixture.state.routesOpen, true);
+    assert.ok(!fixture.state.journal.some(([name]) => name === "close"));
+  });
+
+  function providerWait() {
+    const response = jsonResponse({}, 503);
+    response.headers.set("Retry-After", "30");
+    return response;
+  }
+
+  for (const [label, responses, attempts] of [
+    ["a second transient failure", [unavailable, unavailable], 2],
+    ["a provider wait", [providerWait], 1],
+    ["a provider rate limit", [() => jsonResponse({}, 429)], 1],
+    ["an authorization denial", [() => jsonResponse({}, 403)], 1],
+    ["insufficient deadline", [reset], 1],
+  ]) {
+    await t.test(label, async child => {
+      const fixture = await opened(child);
+      if (label === "insufficient deadline") fixture.state.now = epoch + 1_380_000 - 12_000;
+      fixture.state.controlReadOverrides.set(accountSubdomain, responses);
+      await assert.rejects(fixture.command("close"));
+      assert.equal(readCount(fixture, accountSubdomain), attempts);
+      assert.equal(fixture.state.routesOpen, true);
+      assert.ok(!fixture.state.journal.some(([name]) => name === "close"));
+    });
+  }
+
+  await t.test("a different active Worker holds without retry or disable", async child => {
+    const fixture = await opened(child);
+    fixture.state.worker.versionId = oldVersion;
+    await assert.rejects(fixture.command("close"), { code: "CLARITY_STANDING_CLOSURE_UNVERIFIED" });
+    assert.equal(readCount(fixture, accountSubdomain), 1);
+    assert.equal(readCount(fixture, activeDeployment), 1);
+    assert.ok(!fixture.state.journal.some(([name]) => name === "close"));
+  });
+
+  await t.test("a post-disable read failure receives no retry and no disable replay", async child => {
+    const fixture = await opened(child);
+    let afterDisable;
+    fixture.state.afterDisable = () => {
+      afterDisable = fixture.state.controlReads.length;
+      fixture.state.controlReadOverrides.set(activeDeployment, [unavailable]);
+    };
+    await assert.rejects(fixture.command("close"));
+    assert.equal(readCount(fixture, activeDeployment, afterDisable), 1);
+    assert.equal(fixture.state.routesOpen, false);
+    await assert.rejects(fixture.command("close"), { code: "CLARITY_STANDING_CLOSURE_UNCERTAIN" });
+    assert.equal(fixture.state.journal.filter(([name]) => name === "close").length, 1);
+  });
 });
 
 test("unsigned or malformed Git commit metadata cannot prepare or admit a standing exercise", async t => {

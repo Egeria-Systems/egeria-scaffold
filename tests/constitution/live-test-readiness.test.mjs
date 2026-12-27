@@ -854,6 +854,25 @@ test("the real workflow inventory and all supported dispatch cases reach their o
   });
 });
 
+test("standing queue refuses a grant shorter than the native upload runway", async t => {
+  for (const activeSeconds of [185, 186]) {
+    await t.test(String(activeSeconds), async child => {
+      const queued = await standingQueueFixture(child);
+      const projection = queued.content[queued.envPath + "/variables/CLARITY_STANDING_GRANT"];
+      projection.value = JSON.stringify({ ...JSON.parse(projection.value), activeSeconds });
+      queued.stage.standing.grantSha256 = hash(projection.value);
+      const { result } = await queued.invoke();
+      if (activeSeconds === 185) {
+        assert.equal(result.status, "blocked");
+        assert.deepEqual(result.blockers, ["grant_unverified"]);
+      } else {
+        assert.equal(result.status, "ready_to_queue_standing", JSON.stringify(result));
+        assert.equal(result.approvalKey, undefined);
+      }
+    });
+  }
+});
+
 test("the recorded compatibility posture is required for direct approval", async t => {
   const current = await admittedCase(t, admissions[0]);
   current.stage.protection.allowDirectApproval = false;

@@ -8,6 +8,8 @@ export const standingWorker = "integration-test-deploy";
 export const standingWorkflowPath = ".github/workflows/" + standingWorkflow;
 export const standingRef = "refs/heads/main";
 export const grantVariable = "CLARITY_STANDING_GRANT";
+export const uploadWatchdogMilliseconds = 180_000 + 5_000;
+export const uploadRunwayMilliseconds = uploadWatchdogMilliseconds + 1_000;
 export const standingSecrets = [
   "CLARITY_STANDING_ACCESS_ID", "CLARITY_STANDING_ACCESS_SECRET", "CLARITY_STANDING_ENVIRONMENT_READ",
   "CLARITY_STANDING_WORKER_READ", "CLARITY_STANDING_WORKER_WRITE",
@@ -106,7 +108,7 @@ export function approvedStandingGrant(variable, now) {
     [grant.ownerId, grant.dispatcherId, grant.workflowId, grant.qualityRunId, grant.environmentId, grant.attemptNumber].every(positiveId) &&
     utc(grant.startsAt) <= now && now < utc(grant.validUntil) && utc(variable.updated_at) < utc(grant.validUntil) &&
     isDeepStrictEqual(grant.effects, standingEffects) && grant.cost === "no-incremental-spend" &&
-    Number.isInteger(grant.activeSeconds) && grant.activeSeconds >= 180 &&
+    Number.isInteger(grant.activeSeconds) && grant.activeSeconds * 1_000 >= uploadRunwayMilliseconds &&
     Number.isInteger(grant.closureSeconds) && grant.closureSeconds >= 45 &&
     grant.activeSeconds + grant.closureSeconds <= 3_600, "GRANT_UNVERIFIED");
 

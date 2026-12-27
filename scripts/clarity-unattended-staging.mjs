@@ -18,6 +18,7 @@ import {
   requireBudget, requireCompiled, requireCredentialLifetime, requireEligibleMain, requireQuality, requireRules,
   requireRun, requireStanding, requireStandingEnvironment, requireStandingWorkflow, sha256, standingDigest,
   standingEnvironment, standingFailure, standingLease, standingRef, standingRepository, standingWorker, standingWorkflow, standingWorkflowPath,
+  uploadRunwayMilliseconds, uploadWatchdogMilliseconds,
 } from "./lib/clarity-standing-admission.mjs";
 
 const execute = promisify(execFile);
@@ -26,9 +27,6 @@ const workflowPath = "actions/workflows/" + standingWorkflow;
 const runsPath = workflowPath + "/runs?per_page=100";
 const repositoryUrl = "https://api.github.com/repos/" + standingRepository + "/";
 const cloudflareUrl = "https://api.cloudflare.com/client/v4";
-const uploadMilliseconds = 180_000;
-const uploadWatchdogMilliseconds = uploadMilliseconds + 5_000;
-const uploadRunwayMilliseconds = uploadWatchdogMilliseconds + 1_000;
 const requestMilliseconds = 10_000;
 const githubResponseBytes = 2 * 1024 * 1024;
 const nativeVersion = "4.148.0";
@@ -256,19 +254,58 @@ async function requireEmptyWorkerTopology(target, token, transport, deadline = I
   requireEmpty(schedules.result?.schedules, schedules.result_info, scheduleFailure, "WORKER_SCHEDULE_PRESENT");
 }
 
-function workerControl(target, token, revision, transport, { beforeWrite, writeDeadline } = {}) {
+function interruptedControlRead(error) {
+  return error?.name === "TimeoutError" || [
+    "ECONNRESET", "EPIPE", "ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_SOCKET",
+  ].includes(error?.cause?.code ?? error?.code);
+}
+
+function workerControl(target, token, revision, transport, { beforeWrite, writeDeadline, closeReadDeadline } = {}) {
   checkWriterToken(token);
   const account = cloudflareUrl + "/accounts/" + target.accountId + "/workers";
   const script = account + "/scripts/" + standingWorker;
   const headers = { Authorization: "Bearer " + token, Accept: "application/json" };
   let routeGuardError;
+  let preDisableDeadline = closeReadDeadline;
+  let readRetryAvailable = closeReadDeadline !== undefined;
+
+  function controlReadMilliseconds() {
+    if (preDisableDeadline === undefined) return requestMilliseconds;
+    return Math.min(requestMilliseconds, preDisableDeadline - transport.clock() - requestMilliseconds);
+  }
+
+  function takeReadRetry() {
+    if (!readRetryAvailable || preDisableDeadline === undefined || controlReadMilliseconds() < requestMilliseconds) return false;
+    readRetryAvailable = false;
+    return true;
+  }
+
+  async function readControl(url, requestHeaders) {
+    function readOnce() {
+      const milliseconds = controlReadMilliseconds();
+      requireStanding(milliseconds > 0, "WINDOW_UNAVAILABLE");
+      return transport.fetch(url, { headers: requestHeaders, redirect: "error", signal: AbortSignal.timeout(milliseconds) });
+    }
+
+    let response;
+    try {
+      response = await readOnce();
+    } catch (error) {
+      if (!interruptedControlRead(error) || !takeReadRetry()) throw error;
+      return readOnce();
+    }
+    if (![500, 502, 503, 504].includes(response.status) || response.headers.has("retry-after") || !takeReadRetry()) return response;
+    void response.body?.cancel().catch(() => {});
+    return readOnce();
+  }
+
   async function request(url, options = {}) {
     requireStanding(url.startsWith(account + "/") && !URL.parse(url)?.searchParams.has("cursor"), "TARGET_UNVERIFIED");
     const isWrite = options.method !== undefined && options.method !== "GET";
-    if (!isWrite) return transport.fetch(url, { headers: options.headers ?? headers, redirect: "error",
-      signal: AbortSignal.timeout(requestMilliseconds) });
+    if (!isWrite) return readControl(url, options.headers ?? headers);
     requireStanding(typeof beforeWrite === "function" && options.method === "POST" &&
       (url === script + "/deployments" || url === script + "/subdomain"), "EFFECT_INELIGIBLE");
+    preDisableDeadline = undefined;
     try {
       await beforeWrite();
     } catch (error) {
@@ -629,8 +666,12 @@ export async function runStandingCommand(command, env, {
     const { worker, anonymousStatus } = await control.readClosed(env.STANDING_SETTINGS_SHA256);
     await requireEmptyWorkerTopology(target, env.STANDING_WORKER_READ, transport, deadline);
     requireStanding(clock() < deadline && snapshotSha256(worker) === env.STANDING_WORKER_SHA256, "CLOSURE_UNVERIFIED");
-    requireStanding(env.STANDING_EXERCISE_RESULT === "success", "CLOSURE_UNCERTAIN");
-    return journal.write("closure", { ...custodyLabel(dispatch), outcome: "independently-closed",
+    const exerciseResult = env.STANDING_EXERCISE_RESULT;
+    requireStanding(["success", "failure", "cancelled"].includes(exerciseResult), "CLOSURE_UNCERTAIN");
+    const outcome = exerciseResult === "success"
+      ? { outcome: "independently-closed" }
+      : { outcome: "containment-verified", exerciseResult };
+    return journal.write("closure", { ...custodyLabel(dispatch), ...outcome,
       targetSha256: target.targetSha256, admissionSha256: env.STANDING_ADMISSION_SHA256,
       workerSha256: snapshotSha256(worker), anonymousStatus });
   }
@@ -652,18 +693,20 @@ export async function runStandingCommand(command, env, {
       activationSha256 === standingDigest(activation) && worker.name === standingWorker &&
       sha256(worker.versionId) === activation.versionSha256 && isUuid(worker.deploymentId) && clock() < lease.closureUntil,
     "CLOSURE_UNVERIFIED");
+    const openingAttempted = await journal.exists("opening-attempt");
+    const alreadyAttempted = await journal.exists("closure-attempt");
+    const disableDeadline = Math.min(lease.closureUntil, lease.cleanupCredentialUntil);
     const control = workerControl(target, env.STANDING_WORKER_WRITE, dispatch.revision, transport, {
+      closeReadDeadline: openingAttempted && !alreadyAttempted ? disableDeadline : undefined,
       beforeWrite: async () => {
         const opening = await journal.read("opening-attempt");
         requireStanding(sameDispatch(dispatch, opening) && opening.workerSha256 === snapshotSha256(worker) &&
           await journal.exists("bound-admission"), "CLOSURE_UNVERIFIED");
         await journal.write("closure-attempt", { ...custodyLabel(dispatch), workerSha256: snapshotSha256(worker) });
       },
-      writeDeadline: () => Math.min(lease.closureUntil, lease.cleanupCredentialUntil),
+      writeDeadline: () => disableDeadline,
     });
-    await control.contain(worker, {
-      openingAttempted: await journal.exists("opening-attempt"), alreadyAttempted: await journal.exists("closure-attempt"),
-    });
+    await control.contain(worker, { openingAttempted, alreadyAttempted });
     const closed = await control.readClosed(lease.settingsSha256);
     await requireAdmittedVerifier(env, transport, lease.verifierSlotSha256);
     await requireEmptyWorkerTopology(target, env.STANDING_WORKER_READ, transport, lease.closureUntil);
@@ -709,9 +752,9 @@ export async function runStandingCommand(command, env, {
     const started = standingLease(grant, clock());
     await requireCurrentControls(read, readPrivate, grant, { observedEnvironment, clock, until: started.closureUntil });
     await requireCurrentAuthority(read, readPrivate, dispatch, clock);
-    requireStanding(clock() < started.forwardUntil, "WINDOW_UNAVAILABLE");
     const { admittedAt, forwardUntil, closureUntil } = started;
     await journal.write("baseline", baseline);
+    requireStanding(clock() + uploadRunwayMilliseconds <= forwardUntil, "WINDOW_UNAVAILABLE");
     return journal.write("admission", { ...custodyLabel(dispatch), targetSha256: target.targetSha256,
       baselineSha256: grant.target.baselineSha256, settingsSha256: grant.target.settingsSha256,
       verifierSlotSha256: verifierSlotSha256(grant.credentials[verifierSecret].updatedAt), admittedAt, forwardUntil, closureUntil, cleanupCredentialUntil: Date.parse(grant.credentials.CLARITY_STANDING_WORKER_WRITE.validUntil) });
