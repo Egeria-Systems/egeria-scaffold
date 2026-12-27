@@ -224,7 +224,10 @@ function deploymentCase(mode, inputs, revision) {
 function clarityCase(mode, inputs, scopeSha256) {
   if (inputs.scope_sha256 !== scopeSha256 || !/^[a-f0-9]{64}$/u.test(inputs.scope_sha256 ?? "") ||
       typeof inputs.allow_same_revision !== "boolean" ||
-      (inputs.inspect_provider_tag === true && inputs.inspect_application_documents === true)) return undefined;
+      (inputs.inspect_provider_tag === true && inputs.inspect_application_documents === true) ||
+      (inputs.inspect_worker_trace !== undefined && (mode !== "inspect" || typeof inputs.inspect_worker_trace !== "boolean")) ||
+      (inputs.inspect_worker_trace === true &&
+        (inputs.inspect_application_documents !== true || inputs.inspect_provider_tag !== false))) return undefined;
   let descriptor;
   try {
     descriptor = parseClarityPredecessorEvidence(inputs.predecessor_evidence);

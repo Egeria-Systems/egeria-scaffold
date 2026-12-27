@@ -3,10 +3,10 @@ import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import http from "node:http";
 import https from "node:https";
-import { lstat, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { test } from "node:test";
 
@@ -533,7 +533,7 @@ test("the protected workflow admits only an approved current main revision befor
   const workflow = parse(await readFile(workflowPath, "utf8"));
   assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
   const { inputs } = workflow.on.workflow_dispatch;
-  assert.deepEqual(Object.keys(inputs), ["expected_revision", "scope_sha256", "predecessor_evidence", "allow_same_revision", "inspect_provider_tag", "inspect_application_documents"]);
+  assert.deepEqual(Object.keys(inputs), ["expected_revision", "scope_sha256", "predecessor_evidence", "allow_same_revision", "inspect_provider_tag", "inspect_application_documents", "inspect_worker_trace"]);
   assert.equal(inputs.inspect_provider_tag.type, "boolean");
   assert.equal(inputs.inspect_provider_tag.default, false);
   assert.notEqual(inputs.inspect_provider_tag.required, true);
@@ -566,8 +566,12 @@ test("the protected workflow admits only an approved current main revision befor
   assert.equal(job.steps[0].with["fetch-depth"], 0);
   assert.equal(job.steps[0].with["persist-credentials"], false);
 
-  const [, , check, read, tag, open, probe, close] = job.steps;
-  assert.equal(job.steps.length, 8);
+  const [, , check, read, tag, open, probe, close, trace, reconcile] = job.steps;
+  assert.equal(job.steps.length, 10);
+  assert.deepEqual(inputs.inspect_worker_trace, {
+    description: "Correlate the protected document GETs with a temporary retained Worker tail",
+    type: "boolean", default: false,
+  });
   assert.equal(job["timeout-minutes"], "${{ inputs.inspect_application_documents && 22 || 5 }}");
   assert.equal(tag.if, "${{ success() && inputs.inspect_provider_tag && !inputs.inspect_application_documents }}");
   assert.equal(tag.run, "node scripts/clarity-tag-destination-diagnostic.mjs");
@@ -584,7 +588,7 @@ test("the protected workflow admits only an approved current main revision befor
   assert.equal(read.if, "${{ !inputs.inspect_application_documents }}");
   assert.equal(check.if, undefined, "The current-main check must run before the credentialed step.");
   assert.equal(check["continue-on-error"], undefined);
-  const otherSteps = JSON.stringify(job.steps.filter(step => ![read, open, probe, close].includes(step)));
+  const otherSteps = JSON.stringify(job.steps.filter(step => ![read, open, probe, close, trace, reconcile].includes(step)));
   assert.doesNotMatch(otherSteps, /\bsecrets(?:\s|\\[nrt])*(?:\.|\[)/iu,
     "Only the selected diagnostic phases may reference secrets.");
   const flags = {
@@ -602,7 +606,7 @@ test("the protected workflow admits only an approved current main revision befor
   const target = { DEPLOY_URL: "${{ vars.DEPLOY_URL }}" };
   const predecessor = { GITHUB_TOKEN: "${{ github.token }}" };
   assert.deepEqual(read.env, { ...target, ...predecessor, ...controlPlane, ...flags });
-  const selected = "${{ success() && inputs.inspect_application_documents && !inputs.inspect_provider_tag }}";
+  const selected = "${{ success() && inputs.inspect_application_documents && !inputs.inspect_provider_tag && !inputs.inspect_worker_trace }}";
   assert.equal(open.id, "open-documents");
   assert.equal(open.if, selected);
   assert.equal(open.run, "node scripts/clarity-staging-preflight-diagnostic.mjs open-documents");
@@ -611,12 +615,21 @@ test("the protected workflow admits only an approved current main revision befor
   assert.equal(probe.run, "node scripts/clarity-staging-preflight-diagnostic.mjs inspect-documents");
   const outcome = { CLARITY_DOCUMENT_OPEN_OUTCOME: "${{ steps.open-documents.outcome }}" };
   assert.deepEqual(probe.env, { ...target, ...flags, ...outcome, ...controlPlane, ...access });
-  assert.equal(close.if, "${{ always() && inputs.inspect_application_documents && !inputs.inspect_provider_tag && (steps.open-documents.outcome == 'success' || steps.open-documents.outcome == 'failure' || steps.open-documents.outcome == 'cancelled') }}");
+  assert.equal(close.if, "${{ always() && inputs.inspect_application_documents && !inputs.inspect_provider_tag && !inputs.inspect_worker_trace && (steps.open-documents.outcome == 'success' || steps.open-documents.outcome == 'failure' || steps.open-documents.outcome == 'cancelled') }}");
   assert.equal(close.run, "node scripts/clarity-staging-preflight-diagnostic.mjs close-documents");
   assert.deepEqual(close.env, { ...target, ...flags, ...outcome, ...controlPlane });
   assert.deepEqual([read, open, probe, close].map(step => step["timeout-minutes"]),
     [5, 5, 3, 4]);
-  for (const step of [open, probe, close]) assert.equal(step["continue-on-error"], undefined);
+  const traceFlag = { INSPECT_WORKER_TRACE: "${{ inputs.inspect_worker_trace }}" };
+  assert.equal(trace.id, "trace-documents");
+  assert.equal(trace.if, "${{ success() && inputs.inspect_application_documents && !inputs.inspect_provider_tag && inputs.inspect_worker_trace }}");
+  assert.equal(trace.run, "node scripts/clarity-staging-preflight-diagnostic.mjs trace-documents");
+  assert.deepEqual(trace.env, { ...target, ...flags, ...traceFlag, ...predecessor, ...controlPlane, ...access });
+  assert.equal(reconcile.if, "${{ always() && inputs.inspect_application_documents && !inputs.inspect_provider_tag && inputs.inspect_worker_trace && (steps.trace-documents.outcome == 'success' || steps.trace-documents.outcome == 'failure' || steps.trace-documents.outcome == 'cancelled') }}");
+  assert.equal(reconcile.run, "node scripts/clarity-staging-preflight-diagnostic.mjs close-trace");
+  assert.deepEqual(reconcile.env, { ...target, ...flags, ...traceFlag, ...controlPlane });
+  assert.deepEqual([trace["timeout-minutes"], reconcile["timeout-minutes"]], [10, 4]);
+  for (const step of [open, probe, close, trace, reconcile]) assert.equal(step["continue-on-error"], undefined);
 
   const directory = await mkdtemp(join(tmpdir(), "clarity-diagnostic-git-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -664,24 +677,34 @@ test("document inspection refuses an absent run-bound private identity without a
   assert.equal(requestCount, 0, "no transport should be invoked without private identity");
 });
 
-async function documentRun(t, { loseOpenResponse = false, failRequest = false, staleHealthOnce = false, metadata = {}, evidence = evidenceFixture() } = {}) {
+async function documentRun(t, { loseOpenResponse = false, failClose = false, failRequest = false, staleHealthOnce = false,
+  metadata = {}, evidence = evidenceFixture(), trace, healthFailure, routeInitiallyOpen = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "clarity-documents-test-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const documentEnv = { ...env, RUNNER_TEMP: directory, GITHUB_RUN_ID: String(currentId),
     INSPECT_APPLICATION_DOCUMENTS: "true", INSPECT_PROVIDER_TAG: "false",
     CF_ACCESS_CLIENT_ID: "synthetic-access-id", CF_ACCESS_CLIENT_SECRET: "synthetic-access-secret",
     CLARITY_DOCUMENT_OPEN_OUTCOME: "success" };
-  let enabled = false;
+  let enabled = routeInitiallyOpen;
   let activeRollout = rollout;
   let versionHealthMatched = false;
   let authorizedHealthReads = 0;
   const writes = [];
   const controlReads = [];
+  const controlAttempts = [];
   const metadataReads = [];
   const healthReads = [];
   const documents = [];
   const discarded = [];
-  const responses = [
+  const traceCheckpoints = [];
+  const responses = trace ? [
+    { statusCode: 307, headers: { location: "/en-CA" } },
+    { statusCode: 307, headers: { location: "/en-CA" } },
+    { statusCode: 200, headers: { "content-type": "text/html" } },
+    { statusCode: 200, headers: { "content-type": "text/html" } },
+    { statusCode: 200, headers: { "content-type": "text/html" } },
+    { statusCode: 404, headers: { "content-type": "text/html" } },
+  ] : [
     { statusCode: 302, headers: { location: "/en-CA" } },
     { statusCode: 302, headers: { location: "/fr-CA" } },
     { statusCode: 200, headers: { "content-type": "text/html; charset=utf-8" } },
@@ -694,6 +717,10 @@ async function documentRun(t, { loseOpenResponse = false, failRequest = false, s
     evidence,
     async controlPlaneFetch(url, options) {
       const target = String(url);
+      controlAttempts.push({ method: options.method ?? "GET", url: target });
+      if (trace && (target === script + "/tails" || target === script + "/tails/" + traceId)) {
+        return trace.api(target, options);
+      }
       assert.ok(targets.filter((_, index) => index !== 1).includes(target), "unexpected control-plane target");
       assert.equal(new Headers(options.headers).get("authorization"), "Bearer " + env.STAGING_DEPLOYMENT_TOKEN);
       assert.equal(options.redirect, "error");
@@ -705,18 +732,22 @@ async function documentRun(t, { loseOpenResponse = false, failRequest = false, s
         assert.equal(typeof body.enabled, "boolean");
         if (body.enabled) {
           const intent = JSON.parse(await readFile(join(directory, "clarity-document-diagnostic", "retained.json"), "utf8"));
+          trace?.onOpen();
           assert.deepEqual(intent.identity, parked);
           assert.equal(intent.runId, currentId);
           assert.equal(intent.scopeSha256, scopeSha256);
           assert.equal(intent.sourceRevision, revision);
         }
         writes.push(body.enabled);
+        if (!body.enabled) trace?.actions.push("route-close");
+        if (!body.enabled && failClose) throw new Error("unconfirmed synthetic route closure");
         enabled = body.enabled;
         if (enabled && loseOpenResponse) throw new Error("private transport response");
         return Response.json({ success: true, result: {} });
       }
       assert.equal(options.method ?? "GET", "GET");
       controlReads.push(target);
+      trace?.onControlRead(target, enabled);
       const result = target === targets[0] ? { subdomain: "synthetic-stage" }
         : target === targets[2] ? { deployments: [activeRollout] }
         : target === targets[3] ? { enabled, previews_enabled: false } : [];
@@ -742,7 +773,9 @@ async function documentRun(t, { loseOpenResponse = false, failRequest = false, s
       const headers = new Headers(options.headers);
       const authorized = headers.has("cf-access-client-id");
       healthReads.push(authorized);
+      assert.equal(options.mode, undefined, "Fetch applies its default cors mode");
       if (!authorized) {
+        assert.equal(headers.has(traceHeader), false, "anonymous health is never marked");
         assert.equal(headers.has("cf-access-client-secret"), false);
         return new Response(null, { status: 403 });
       }
@@ -750,7 +783,9 @@ async function documentRun(t, { loseOpenResponse = false, failRequest = false, s
       assert.equal(headers.get("cf-access-client-secret"), documentEnv.CF_ACCESS_CLIENT_SECRET);
       assert.equal(enabled, true);
       authorizedHealthReads++;
-      versionHealthMatched = !staleHealthOnce || authorizedHealthReads > 1;
+      if (healthFailure === "access") return new Response(null, { status: 401 });
+      versionHealthMatched = healthFailure !== "wrong-release" && (!staleHealthOnce || authorizedHealthReads > 1);
+      trace?.health(target, headers, authorizedHealthReads);
       return Response.json({ status: "ok", build: { releaseId: versionHealthMatched ? parked.worker.versionId : otherUuid } });
     },
     async documentRequest(url, options) {
@@ -766,6 +801,7 @@ async function documentRun(t, { loseOpenResponse = false, failRequest = false, s
       assert.ok(options.signal instanceof AbortSignal);
       const index = documents.length;
       documents.push({ path: target.pathname, headers: Object.fromEntries(new Headers(options.headers)) });
+      trace?.document(target, new Headers(options.headers), index, responses[index].statusCode);
       if (failRequest && index === 1) throw new Error("private network failure");
       const item = failRequest && index === 2
         ? { statusCode: 200, headers: {}, headersDistinct: { "content-type": ["text/html", "text/plain"] } }
@@ -777,7 +813,8 @@ async function documentRun(t, { loseOpenResponse = false, failRequest = false, s
     const { runClarityDocumentDiagnostic } = await import(diagnostic);
     const lines = [];
     const passed = await runClarityDocumentDiagnostic(command, { ...documentEnv, ...overrides },
-      { ...dependencies, ...extra, writeReport: line => lines.push(line) });
+      { ...dependencies, ...(trace?.dependencies ?? {}), ...extra,
+        writeTraceCheckpoint: checkpoint => traceCheckpoints.push(checkpoint), writeReport: line => lines.push(line) });
     assert.equal(lines.length, 1);
     assert.doesNotMatch(lines[0], /synthetic-access|private-data|private network|private transport|credential-sentinel|unrelated.invalid/u);
     const report = JSON.parse(lines[0]);
@@ -785,12 +822,551 @@ async function documentRun(t, { loseOpenResponse = false, failRequest = false, s
     return report;
   }
   return {
-    documentEnv, writes, controlReads, metadataReads, healthReads, documents, discarded, run,
+    documentEnv, writes, controlReads, controlAttempts, metadataReads, healthReads, documents, discarded, traceCheckpoints, run,
     intentFile: join(directory, "clarity-document-diagnostic", "retained.json"),
     replaceWorker() { activeRollout = { ...rollout, versions: [{ version_id: otherUuid, percentage: 100 }] }; },
     isEnabled: () => enabled,
   };
 }
+
+const traceId = "1".repeat(32);
+const traceEndpoint = "wss://tail.developers.workers.dev/" + traceId;
+const traceHeader = "x-egeria-diagnostic-request";
+const traceFlags = { INSPECT_WORKER_TRACE: "true" };
+
+function traceFixture(options = {}) {
+  let socket;
+  let ownsTail = false;
+  const actions = [];
+  const marks = [];
+  const expiresAt = new Date(Date.now() + 60_000).toISOString();
+  function emit(target, headers, profile, status, overrides = {}) {
+    const marker = headers.get(traceHeader);
+    assert.ok(marker && !marks.includes(marker), "each selected request has a unique marker");
+    marks.push(marker);
+    const frame = {
+      scriptName: parked.worker.name,
+      event: { request: { url: target.href, method: "GET", headers: {
+        [traceHeader]: marker, "cf-access-client-id": "synthetic-access-id",
+        "cf-access-client-secret": "synthetic-access-secret", cookie: "cookie-private",
+        ...(profile === "health" ? { "sec-fetch-mode": "cors" } : {}),
+        ...(profile === "navigation" ? { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" } : {}),
+      } }, ...(status === undefined ? {} : { response: { status } }) },
+      logs: [{ message: "trace-private-payload" }],
+      ...overrides,
+    };
+    if (options.frame) options.frame(frame, target, profile);
+    if (typeof options.omit !== "function" || !options.omit(target, profile, marks.length)) {
+      const text = JSON.stringify(frame);
+      const data = options.binary ? new TextEncoder().encode(text).buffer : text;
+      socket.dispatchEvent(new MessageEvent("message", { data }));
+      if (options.duplicate?.(target, profile)) socket.dispatchEvent(new MessageEvent("message", { data }));
+    }
+  }
+  return {
+    actions, marks,
+    async api(target, request) {
+      assert.equal(new Headers(request.headers).get("authorization"), "Bearer " + env.STAGING_DEPLOYMENT_TOKEN);
+      assert.equal(request.redirect, "error");
+      assert.ok(request.signal instanceof AbortSignal);
+      actions.push(request.method);
+      const tails = script + "/tails";
+      if (request.method === "GET") {
+        assert.equal(target, tails);
+        if (options.list) return options.list(actions, ownsTail);
+        return Response.json({ success: true, result: ownsTail ? [{ id: traceId, expires_at: expiresAt }] : [] });
+      }
+      if (request.method === "POST") {
+        assert.equal(target, tails);
+        assert.deepEqual(JSON.parse(request.body), {
+          filters: [{ method: "GET" }, { header: { key: traceHeader } }, { scriptVersion: parked.worker.versionId }],
+        });
+        ownsTail = true;
+        if (options.failStart) throw new Error("unconfirmed synthetic start");
+        return Response.json({ success: true, result: { id: traceId, url: options.endpoint ?? traceEndpoint, expires_at: expiresAt } });
+      }
+      assert.equal(request.method, "DELETE");
+      assert.equal(target, tails + "/" + traceId);
+      if (options.failDelete) throw new Error("unconfirmed synthetic deletion");
+      ownsTail = false;
+      return Response.json({ success: true });
+    },
+    onControlRead(target, enabled) {
+      if (options.disconnectBeforeOpen && !enabled && target === targets[2] && actions.includes("configure") &&
+          socket.readyState === 1) socket.close();
+    },
+    onOpen() {
+      if (!options.disconnectBeforeOpen) assert.equal(socket.readyState, 1, "the socket must be ready before the Worker is opened");
+      assert.ok(actions.includes("configure"));
+      actions.push("route-open");
+      if (options.disconnectWhileOpening) socket.close();
+    },
+    health(target, headers, attempt) {
+      emit(target, headers, "health", undefined, options.health?.(attempt));
+    },
+    document(target, headers, index, status) {
+      emit(target, headers, index % 2 ? "navigation" : "ordinary", status);
+      if (options.overload === index) socket.dispatchEvent(new MessageEvent("message", {
+        data: JSON.stringify({ event: { type: "overload", message: "trace-private-payload" } }),
+      }));
+      if (options.disconnect === index) socket.close();
+    },
+    dependencies: {
+      connectTail(url, protocol) {
+        assert.equal(String(url), traceEndpoint);
+        assert.equal(protocol, "trace-v1");
+        actions.push("connect");
+        socket = new EventTarget();
+        socket.readyState = 0;
+        socket.protocol = "trace-v1";
+        socket.send = frame => {
+          assert.deepEqual(JSON.parse(frame), { debug: false });
+          actions.push("configure");
+        };
+        socket.close = () => {
+          actions.push("socket-close");
+          socket.readyState = 3;
+          socket.dispatchEvent(new Event("close"));
+        };
+        queueMicrotask(() => {
+          socket.readyState = options.failHandshake ? 3 : 1;
+          socket.dispatchEvent(new Event(options.failHandshake ? "error" : "open"));
+        });
+        return socket;
+      },
+      waitForTrace: async () => {},
+    },
+  };
+}
+
+test("a traced document 404 is paired to a Worker entry and reconciles both closures", async t => {
+  const trace = traceFixture({ binary: true });
+  const run = await documentRun(t, { trace, staleHealthOnce: true });
+  const report = await run.run("trace-documents", traceFlags);
+  assert.equal(report.passed, true, JSON.stringify(report));
+  assert.deepEqual(run.writes, [true, false]);
+  assert.equal(run.documents.length, 6);
+  assert.equal(trace.marks.length, 8);
+  assert.deepEqual(report.observations.at(-1).worker,
+    { disposition: "matched", versionBinding: "session-only", status: 404 });
+  assert.equal(report.trace.control.disposition, "matched");
+  assert.equal(report.trace.control.status, undefined);
+  assert.equal(report.closure.worker.parkedVerified, true);
+  assert.equal(report.closure.tail.disposition, "absent");
+  assert.ok(trace.actions.indexOf("socket-close") < trace.actions.indexOf("DELETE"));
+  assert.ok(trace.actions.indexOf("DELETE") < trace.actions.lastIndexOf("GET"));
+  assert.ok(trace.actions.indexOf("route-close") < trace.actions.indexOf("socket-close"));
+  assert.deepEqual(run.traceCheckpoints.map(checkpoint => checkpoint.disposition),
+    ["tail-start-recorded", "tail-acknowledged", "tail-ready"]);
+  const output = JSON.stringify({ report, checkpoints: run.traceCheckpoints });
+  for (const secret of [...trace.marks, traceId, traceEndpoint, "trace-private-payload", "cookie-private"]) {
+    assert.equal(output.includes(secret), false);
+  }
+});
+
+test("a trace handshake failure leaves the retained Worker closed and deletes only the owned tail", async t => {
+  const trace = traceFixture({ failHandshake: true });
+  const run = await documentRun(t, { trace });
+  const report = await run.run("trace-documents", traceFlags);
+  assert.equal(report.passed, false);
+  assert.deepEqual(run.writes, []);
+  assert.deepEqual(run.documents, []);
+  assert.deepEqual(trace.actions, ["GET", "POST", "connect", "GET", "DELETE", "GET"]);
+  assert.equal(report.closure.tail.disposition, "absent");
+});
+
+test("a trace lost during opening prechecks never sends an enabling write", async t => {
+  const trace = traceFixture({ disconnectBeforeOpen: true });
+  const run = await documentRun(t, { trace });
+  const report = await run.run("trace-documents", traceFlags);
+  assert.equal(report.passed, false);
+  assert.ok(trace.actions.includes("socket-close"), "the trace stopped during the opening reads");
+  assert.deepEqual(run.writes, []);
+  assert.deepEqual(run.documents, []);
+  assert.ok(!run.healthReads.includes(true));
+  assert.equal(report.closure.worker.openingRecorded, false);
+  assert.equal(report.closure.worker.parkedVerified, true);
+  assert.equal(report.closure.tail.disposition, "absent");
+});
+
+test("a trace lost while the enabling request completes recloses without starting health or document traffic", async t => {
+  const trace = traceFixture({ disconnectWhileOpening: true });
+  const run = await documentRun(t, { trace });
+  const report = await run.run("trace-documents", traceFlags);
+  assert.equal(report.passed, false);
+  assert.deepEqual(run.writes, [true, false]);
+  assert.deepEqual(run.documents, []);
+  assert.ok(!run.healthReads.includes(true));
+  assert.equal(report.closure.worker.openingRecorded, true);
+  assert.equal(report.closure.worker.openConfirmed, true);
+  assert.equal(report.closure.worker.parkedVerified, true);
+  assert.equal(report.closure.tail.disposition, "absent");
+});
+
+test("traced readiness preserves distinct bounded Access and release failures", async t => {
+  const failures = [
+    ["access", { outcome: "http-status", httpStatus: 401 }],
+    ["wrong-release", { outcome: "version-mismatch", httpStatus: 200 }],
+  ];
+  const results = await Promise.all(failures.map(async ([healthFailure, attempt]) => {
+    const run = await documentRun(t, { trace: traceFixture(), healthFailure });
+    const report = await run.run("trace-documents", traceFlags);
+    assert.equal(report.passed, false);
+    assert.equal(report.version.identity, "matched");
+    assert.deepEqual(run.writes, [true, false]);
+    assert.deepEqual(run.documents, []);
+    assert.equal(run.healthReads.filter(Boolean).length, 8);
+    assert.equal(report.closure.worker.parkedVerified, true);
+    assert.equal(report.closure.tail.disposition, "absent");
+    return { report, attempt };
+  }));
+  for (const { report, attempt } of results) {
+    assert.equal(report.versionHealthVerified, false);
+    assert.equal(report.readinessStatus, "protected-health-unverified");
+    assert.deepEqual(report.readiness, { anonymousStatus: 403, attempts: Array(8).fill(attempt) });
+  }
+});
+
+test("trace admission refuses unsafe endpoint and incomplete or nonempty tail inventories", async t => {
+  for (const [name, options] of [
+    ["wrong socket origin", { endpoint: "wss://tail.developers.workers.dev.unrelated.invalid/" + traceId }],
+    ["nonempty baseline", { list: () => Response.json({ success: true, result: [{ id: "2".repeat(32) }] }) }],
+    ["false-empty inventory object", { list: () => Response.json({ success: true, result: {} }) }],
+    ["partial inventory", { list: () => Response.json({ success: true, result: [], result_info: { total_count: 1 } }) }],
+    ["cursor inventory", { list: () => Response.json({ success: true, result: [], result_info: { total_count: 0, cursor: "opaque" } }) }],
+    ["partial HTTP 206 response", { list: () => Response.json({ success: true, result: [] },
+      { status: 206, headers: { "Content-Range": "items 0-0/2" } }) }],
+    ["ranged HTTP 200 response", { list: () => Response.json({ success: true, result: [] },
+      { headers: { "Content-Range": "items 0-0/2" } }) }],
+    ["unexpected HTTP 202 response", { list: () => Response.json({ success: true, result: [] }, { status: 202 }) }],
+  ]) {
+    await t.test(name, async t => {
+      const trace = traceFixture(options);
+      const run = await documentRun(t, { trace });
+      const report = await run.run("trace-documents", traceFlags);
+      assert.equal(report.passed, false);
+      assert.deepEqual(run.writes, []);
+      assert.deepEqual(run.documents, []);
+      assert.ok(!trace.actions.includes("connect"));
+      assert.deepEqual(trace.actions, options.endpoint ? ["GET", "POST", "GET", "DELETE", "GET"] : ["GET"]);
+      if (!options.endpoint) assert.equal(report.closure.tail.disposition, "not-started");
+    });
+  }
+});
+
+test("trace uses the last authorized health marker and stops on a false or ambiguous control", async t => {
+  const isHealth = (target, profile) => target.pathname === "/api/health" && profile === "health";
+  for (const [name, options] of [
+    ["earlier wrong-version 200 supplies the only frame", { omit: (url, profile, count) => isHealth(url, profile) && count === 2 }],
+    ["ambiguous pair", { duplicate: isHealth }],
+    ["null Worker status", { frame: (frame, url, profile) => {
+      if (isHealth(url, profile)) frame.event.response = { status: null };
+    } }],
+    ["malformed Worker status", { frame: (frame, url, profile) => {
+      if (isHealth(url, profile)) frame.event.response = { status: "200" };
+    } }],
+    ["conflicting Worker status", { frame: (frame, url, profile) => {
+      if (isHealth(url, profile)) frame.event.response = { status: 404 };
+    } }],
+    ["ordinary profile", { frame: (frame, url, profile) => {
+      if (isHealth(url, profile)) delete frame.event.request.headers["sec-fetch-mode"];
+    } }],
+  ]) {
+    await t.test(name, async t => {
+      const trace = traceFixture(options);
+      const run = await documentRun(t, { trace, staleHealthOnce: name.startsWith("earlier") });
+      const report = await run.run("trace-documents", traceFlags);
+      assert.equal(report.passed, false);
+      assert.equal(report.versionHealthVerified, true);
+      assert.notEqual(report.trace.control.disposition, "matched");
+      assert.deepEqual(run.documents, []);
+      assert.deepEqual(run.writes, [true, false]);
+      assert.equal(report.closure.tail.disposition, "absent");
+    });
+  }
+});
+
+test("the trace preserves document responses across missing, misleading and interrupted events", async t => {
+  const isFrenchNavigation = (url, profile) => url.pathname === "/fr-CA" && profile === "navigation";
+  for (const [name, options, disposition, status] of [
+    ["missing", { omit: isFrenchNavigation }, "unobserved"],
+    ["duplicated", { duplicate: isFrenchNavigation }, "ambiguous"],
+    ["wrong version", { frame: (frame, url, profile) => {
+      if (isFrenchNavigation(url, profile)) frame.scriptVersion = { id: otherUuid };
+    } }, "ambiguous"],
+    ["Worker status absent", { frame: (frame, url, profile) => {
+      if (isFrenchNavigation(url, profile)) delete frame.event.response;
+    } }, "matched"],
+    ["Worker status diverges", { frame: (frame, url, profile) => {
+      if (isFrenchNavigation(url, profile)) frame.event.response.status = 200;
+    } }, "matched", 200],
+    ["sampled", { overload: 5 }, "inconclusive"],
+    ["disconnected", { disconnect: 5 }, "inconclusive"],
+  ]) {
+    await t.test(name, async t => {
+      const trace = traceFixture(options);
+      const run = await documentRun(t, { trace });
+      const report = await run.run("trace-documents", traceFlags);
+      assert.equal(report.passed, disposition === "matched");
+      assert.deepEqual(run.writes, [true, false]);
+      assert.equal(report.observations.length, 6);
+      const french = report.observations.at(-1);
+      assert.equal(french.httpStatus, 404);
+      assert.equal(french.worker.disposition, disposition);
+      assert.equal(french.worker.status, status);
+      assert.equal(report.closure.tail.disposition, "absent");
+    });
+  }
+});
+
+test("trace request profiles resolve field names case-insensitively without allowing duplicates", async t => {
+  for (const [name, profile, change, disposition] of [
+    ["mixed-case navigation", "navigation", headers => {
+      delete headers["sec-fetch-mode"];
+      delete headers["sec-fetch-dest"];
+      Object.assign(headers, { "Sec-Fetch-Mode": "navigate", "SEC-FETCH-DEST": "document" });
+    }, "matched"],
+    ["ordinary with mixed-case navigation fields", "ordinary", headers => {
+      Object.assign(headers, { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" });
+    }, "ambiguous"],
+    ["navigation with conflicting mode fields", "navigation", headers => {
+      headers["Sec-Fetch-Mode"] = "cors";
+    }, "ambiguous"],
+    ["navigation with duplicate destinations", "navigation", headers => {
+      headers["Sec-Fetch-Dest"] = "document";
+    }, "ambiguous"],
+    ["ordinary with an invalid mixed-case destination value", "ordinary", headers => {
+      headers["SEC-FETCH-DEST"] = ["document"];
+    }, "ambiguous"],
+  ]) {
+    await t.test(name, async t => {
+      const trace = traceFixture({ frame(frame, url, observed) {
+        if (url.pathname === "/fr-CA" && observed === profile) change(frame.event.request.headers);
+      } });
+      const run = await documentRun(t, { trace });
+      const report = await run.run("trace-documents", traceFlags);
+      assert.equal(report.observations.find(row => row.path === "/fr-CA" && row.profile === profile).worker.disposition,
+        disposition);
+      assert.equal(report.passed, disposition === "matched");
+      assert.equal(report.closure.tail.disposition, "absent");
+    });
+  }
+});
+
+test("trace recovery holds when the private custody records are missing or orphaned", async t => {
+  const binding = { runId: currentId, scopeSha256, sourceRevision: revision, predecessorRunId: priorRun.id,
+    accountId: env.STAGING_ACCOUNT_ID, trace: true, identity: parked };
+  const noStart = { binding, postAttempted: false };
+  for (const [name, journals, routeInitiallyOpen = false] of [
+    ["missing directory", {}],
+    ["invalid retained identity", { "retained.json": { ...binding, runId: currentId + 1 } }],
+    ["orphaned owned tail", {
+      "retained.json": binding, "tail-owned.json": { binding, id: traceId, expiresAt: null },
+    }],
+    ["orphaned delete intent", { "retained.json": binding, "tail-delete.json": { binding, id: traceId } }],
+    ["delete intent without an acknowledged tail", {
+      "retained.json": binding, "tail-start.json": { binding, baseline: [] }, "tail-delete.json": { binding, id: traceId },
+    }],
+    ["stale no-start proof from another run", {
+      "retained.json": binding, "tail-not-started.json": { ...noStart, binding: { ...binding, runId: currentId + 1 } },
+    }],
+    ["invalid no-start proof", {
+      "retained.json": binding, "tail-not-started.json": { binding, postAttempted: true },
+    }],
+    ["no-start proof with a start intent", {
+      "retained.json": binding, "tail-not-started.json": noStart, "tail-start.json": { binding, baseline: [] },
+    }],
+    ["no-start proof with an owned tail", {
+      "retained.json": binding, "tail-not-started.json": noStart,
+      "tail-owned.json": { binding, id: traceId, expiresAt: null },
+    }],
+    ["no-start proof with a delete intent", {
+      "retained.json": binding, "tail-not-started.json": noStart, "tail-delete.json": { binding, id: traceId },
+    }],
+    ["orphaned route closing intent", { "retained.json": binding, "route-closing.json": binding }],
+    ["valid Worker cleanup with lost tail journal", {
+      "retained.json": binding, "route-opening.json": binding, "route-opened.json": binding,
+    }, true],
+    ["valid Worker cleanup with contradictory no-start proof", {
+      "retained.json": binding, "tail-not-started.json": noStart,
+      "route-opening.json": binding, "route-opened.json": binding,
+    }, true],
+  ]) {
+    await t.test(name, async t => {
+      const run = await documentRun(t, { trace: traceFixture(), routeInitiallyOpen });
+      if (Object.keys(journals).length) await mkdir(dirname(run.intentFile), { mode: 0o700 });
+      for (const [file, data] of Object.entries(journals)) {
+        await writeFile(join(dirname(run.intentFile), file), JSON.stringify(data), { mode: 0o600 });
+      }
+      const report = await run.run("close-trace", traceFlags);
+      assert.deepEqual(run.writes, routeInitiallyOpen ? [false] : []);
+      if (routeInitiallyOpen) {
+        assert.equal(report.closure.worker.parkedVerified, true);
+        assert.equal(run.isEnabled(), false);
+      }
+      assert.equal(report.passed, false);
+      assert.equal(report.closure?.tail.disposition, "unconfirmed");
+      assert.ok(!run.controlAttempts.some(({ url }) => url.startsWith(script + "/tails")));
+      if (!journals["retained.json"] || name === "invalid retained identity") {
+        assert.deepEqual(run.controlAttempts, []);
+        assert.deepEqual(run.healthReads, []);
+        assert.equal(report.closure.worker.parkedVerified, false);
+      }
+    });
+  }
+});
+
+test("tail recovery requires affirmative run-bound no-start proof", async t => {
+  await t.test("losing the start record cannot clear an unacknowledged POST", async t => {
+    let unacknowledgedTailListed = false;
+    const trace = traceFixture({ failStart: true, list: (_actions, ownsTail) => {
+      unacknowledgedTailListed = ownsTail;
+      return Response.json({ success: true, result: ownsTail ? [{ id: traceId }] : [] });
+    } });
+    const run = await documentRun(t, { trace });
+    const initial = await run.run("trace-documents", traceFlags);
+    assert.equal(initial.passed, false);
+    assert.equal(initial.closure.tail.disposition, "unconfirmed");
+    assert.equal(unacknowledgedTailListed, true);
+    assert.deepEqual(trace.actions, ["GET", "POST", "GET"]);
+    const directory = dirname(run.intentFile);
+    await rm(join(directory, "tail-start.json"));
+    assert.deepEqual(await readdir(directory), ["retained.json"]);
+
+    const recovery = await run.run("close-trace", traceFlags);
+    assert.equal(recovery.passed, false);
+    assert.equal(recovery.closure.worker.parkedVerified, true);
+    assert.equal(recovery.closure.tail.disposition, "unconfirmed");
+    assert.deepEqual(trace.actions, ["GET", "POST", "GET"]);
+    assert.deepEqual(run.writes, []);
+  });
+
+  await t.test("an inventory refusal can prove no POST only while its journal is intact", async t => {
+    const trace = traceFixture({ list: () => Response.json({ success: false }, { status: 403 }) });
+    const run = await documentRun(t, { trace });
+    const initial = await run.run("trace-documents", traceFlags);
+    assert.equal(initial.passed, false);
+    assert.equal(initial.closure.tail.disposition, "not-started");
+    const proof = join(dirname(run.intentFile), "tail-not-started.json");
+    const binding = JSON.parse(await readFile(run.intentFile, "utf8"));
+    assert.deepEqual(JSON.parse(await readFile(proof, "utf8")), { binding, postAttempted: false });
+    assert.equal((await lstat(proof)).mode & 0o777, 0o600);
+
+    const recovery = await run.run("close-trace", traceFlags);
+    assert.equal(recovery.passed, true);
+    assert.equal(recovery.closure.tail.disposition, "not-started");
+    await rm(proof);
+    const missingProof = await run.run("close-trace", traceFlags);
+    assert.equal(missingProof.passed, false);
+    assert.equal(missingProof.closure.tail.disposition, "unconfirmed");
+    assert.deepEqual(trace.actions, ["GET"]);
+    assert.deepEqual(run.writes, []);
+  });
+});
+
+test("trace cleanup stays independently reachable and resolves only recorded effects", async t => {
+  await t.test("tail cleanup after an unresolved route close", async t => {
+    const trace = traceFixture();
+    const run = await documentRun(t, { trace, failClose: true });
+    const result = await run.run("trace-documents", traceFlags);
+    assert.equal(result.passed, false);
+    assert.equal(result.closure.worker.parkedVerified, false);
+    assert.equal(result.closure.tail.disposition, "absent");
+    assert.deepEqual(run.writes, [true, false]);
+    const retry = await run.run("close-trace", traceFlags);
+    assert.equal(retry.passed, false);
+    assert.equal(retry.closure.tail.disposition, "absent");
+    assert.deepEqual(run.writes, [true, false]);
+    assert.equal(trace.actions.filter(action => action === "DELETE").length, 1);
+  });
+  await t.test("Worker closes independently and an uncertain DELETE is never repeated", async t => {
+    const trace = traceFixture({ failDelete: true });
+    const run = await documentRun(t, { trace });
+    const result = await run.run("trace-documents", traceFlags);
+    assert.equal(result.passed, false);
+    assert.equal(result.closure.worker.parkedVerified, true);
+    assert.equal(result.closure.tail.disposition, "unconfirmed");
+    assert.deepEqual(run.writes, [true, false]);
+    assert.equal((await run.run("close-trace", traceFlags)).closure.tail.disposition, "unconfirmed");
+    assert.deepEqual(run.writes, [true, false]);
+    assert.equal(trace.actions.filter(action => action === "DELETE").length, 1);
+  });
+  await t.test("fallback preserves the first foreign tail while deleting only the recorded ID", async t => {
+    const foreignId = "2".repeat(32);
+    const inventories = [];
+    const trace = traceFixture({ list: (actions, ownsTail) => {
+      const reads = actions.filter(action => action === "GET").length;
+      if (reads === 2) return Response.json({ success: false }, { status: 503 });
+      const ids = [...(reads >= 3 ? [foreignId] : []), ...(ownsTail ? [traceId] : [])];
+      inventories.push(ids);
+      return Response.json({ success: true, result: ids.map(id => ({ id })) });
+    } });
+    const run = await documentRun(t, { trace });
+    const result = await run.run("trace-documents", traceFlags);
+    assert.equal(result.passed, false);
+    assert.equal(result.closure.worker.parkedVerified, true);
+    assert.equal(result.closure.tail.disposition, "unconfirmed");
+    assert.ok(!trace.actions.includes("DELETE"));
+    assert.equal((await run.run("close-trace", traceFlags)).passed, true);
+    assert.deepEqual(trace.actions.slice(-3), ["GET", "DELETE", "GET"]);
+    assert.deepEqual(inventories, [[], [foreignId, traceId], [foreignId]]);
+    assert.deepEqual(run.controlAttempts.filter(({ method }) => method === "DELETE"),
+      [{ method: "DELETE", url: script + "/tails/" + traceId }]);
+    assert.equal(trace.actions.filter(action => action === "POST").length, 1);
+    assert.equal(trace.actions.filter(action => action === "connect").length, 1);
+    assert.deepEqual(run.writes, [true, false]);
+  });
+  await t.test("a lost start remains unresolved without guessing the new tail identity", async t => {
+    const trace = traceFixture({ failStart: true });
+    const run = await documentRun(t, { trace });
+    assert.equal((await run.run("trace-documents", traceFlags)).closure.tail.disposition, "unconfirmed");
+    assert.equal((await run.run("close-trace", traceFlags)).closure.tail.disposition, "unconfirmed");
+    assert.deepEqual(run.writes, []);
+    assert.equal(trace.actions.filter(action => action === "POST").length, 1);
+    assert.ok(!trace.actions.includes("DELETE"));
+  });
+  await t.test("an incomplete post-delete list cannot prove exact absence", async t => {
+    const trace = traceFixture({ list: (actions, ownsTail) => Response.json({
+      success: true, result: ownsTail ? [{ id: traceId }] : actions.includes("DELETE") ? {} : [],
+    }) });
+    const run = await documentRun(t, { trace });
+    const report = await run.run("trace-documents", traceFlags);
+    assert.equal(report.passed, false);
+    assert.equal(report.closure.worker.parkedVerified, true);
+    assert.equal(report.closure.tail.disposition, "unconfirmed");
+    assert.equal(trace.actions.filter(action => action === "DELETE").length, 1);
+  });
+  for (const afterDelete of [false, true]) {
+    await t.test(afterDelete ? "ranged post-delete readback cannot prove exact absence"
+      : "ranged cleanup inventory cannot prove absence before deletion", async t => {
+      const trace = traceFixture({ failDelete: true, list: actions => {
+        const reads = actions.filter(action => action === "GET").length;
+        if (reads === 1) return Response.json({ success: true, result: [] });
+        if (reads === 2 && afterDelete) return Response.json({ success: true, result: [{ id: traceId }] });
+        return Response.json({ success: true, result: [{ id: "2".repeat(32) }] },
+          { status: 206, headers: { "Content-Range": "items 0-0/2" } });
+      } });
+      const run = await documentRun(t, { trace });
+      const report = await run.run("trace-documents", traceFlags);
+      assert.equal(report.closure.worker.parkedVerified, true);
+      assert.equal(report.closure.tail.disposition, "unconfirmed");
+      assert.equal(report.passed, false);
+      assert.deepEqual(run.controlAttempts.filter(({ method }) => method === "DELETE"),
+        afterDelete ? [{ method: "DELETE", url: script + "/tails/" + traceId }] : []);
+    });
+  }
+  await t.test("a lost Worker open response still parks the exact Worker and removes the tail", async t => {
+    const trace = traceFixture();
+    const run = await documentRun(t, { trace, loseOpenResponse: true });
+    const report = await run.run("trace-documents", traceFlags);
+    assert.equal(report.passed, false);
+    assert.equal(report.closure.worker.parkedVerified, true);
+    assert.equal(report.closure.worker.openConfirmed, false);
+    assert.equal(report.closure.tail.disposition, "absent");
+    assert.deepEqual(run.writes, [true, false]);
+    assert.deepEqual(run.documents, []);
+  });
+});
 
 test("the retained document diagnostic opens once, sends exactly the paired requests and closes the same Worker", async t => {
   const run = await documentRun(t, { staleHealthOnce: true });

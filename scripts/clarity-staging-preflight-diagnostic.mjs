@@ -9,6 +9,7 @@ import {
   clarityPreflightWorkflow, createClarityStagingWorker, readClarityDispatchInputs, readClarityStagingPredecessor,
   verifyClarityProtectedDispatch,
 } from "./clarity-staging.mjs";
+import { createClarityDiagnosticTail } from "./lib/clarity-diagnostic-tail.mjs";
 import {
   readGitHubEvidence, requireObservabilityStagingIdentity, requireObservabilityStagingOrigin,
 } from "./observability-staging-worker.mjs";
@@ -102,7 +103,8 @@ async function inspectPreflight(env, evidence, controlPlaneRequest) {
   }
   const revisionAdmitted = true;
   const tagSelection = env.INSPECT_PROVIDER_TAG ?? "false";
-  if ((env.INSPECT_APPLICATION_DOCUMENTS ?? "false") !== "false" || !["true", "false"].includes(tagSelection)) {
+  if ((env.INSPECT_APPLICATION_DOCUMENTS ?? "false") !== "false" ||
+      (env.INSPECT_WORKER_TRACE ?? "false") !== "false" || !["true", "false"].includes(tagSelection)) {
     return { revisionAdmitted, selectionValid: false, passed: false };
   }
   const { DEPLOY_URL: origin, STAGING_ACCOUNT_ID: accountId,
@@ -205,12 +207,13 @@ function documentRedirect(target, status, location) {
   return "same-origin-other";
 }
 
-async function observeDocument(site, path, navigation, access, request) {
+async function observeDocument(site, path, navigation, access, request, traceHeaders = {}) {
   const target = new URL(path, site);
   const headers = {
     Accept: "text/html", "Accept-Encoding": "identity",
     "CF-Access-Client-Id": access.clientId, "CF-Access-Client-Secret": access.clientSecret,
     ...(navigation ? { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" } : {}),
+    ...traceHeaders,
   };
   const observation = { path, profile: navigation ? "navigation" : "ordinary" };
   let response;
@@ -238,20 +241,66 @@ async function observeDocument(site, path, navigation, access, request) {
   }
 }
 
-async function inspectDocuments(site, identity, access, applicationFetch, documentRequest) {
+async function inspectDocuments(site, identity, access, applicationFetch, documentRequest, tail) {
+  let healthMarker;
+  const request = tail ? (url, options) => {
+    if (!new Headers(options.headers).has("CF-Access-Client-Id")) return applicationFetch(url, options);
+    if (String(url) !== site.origin + "/api/health") throw new Error("Invalid traced health request");
+    const marked = tail.mark(options.headers, "/api/health", "health");
+    healthMarker = marked.marker;
+    return applicationFetch(url, { ...options, headers: marked.headers });
+  } : applicationFetch;
   const { anonymousStatus, authorizedStatus } = await verifyCalendlyStagingReadiness({
     origin: site.origin, revision: identity.headSha, identity, ...access,
-  }, { request: applicationFetch });
-  const observations = [];
-  for (const path of documentPaths) {
-    for (const navigation of [false, true]) {
-      observations.push(await observeDocument(site, path, navigation, access, documentRequest));
+  }, { request });
+  const readiness = { versionHealthVerified: true, anonymousStatus, authorizedStatus };
+  if (tail) {
+    await tail.waitForEvents();
+    const control = tail.observation(healthMarker);
+    if (control.disposition !== "matched") {
+      return { ...readiness, observationComplete: false, observations: [],
+        trace: { control, stream: tail.stream() }, passed: false };
     }
   }
-  const observationComplete = observations.every(observation => observation.responseReceived && !observation.metadataAmbiguous);
-  return { versionHealthVerified: true, anonymousStatus, authorizedStatus, observationComplete, observations,
-    passed: observationComplete && observations.every(observation => observation.accessStatus !== "denied" &&
-      !["invalid", "missing", "outside-origin"].includes(observation.redirect)) };
+
+  const observations = [];
+  const markers = [];
+  documents: for (const path of documentPaths) {
+    for (const navigation of [false, true]) {
+      if (tail && tail.stream() !== "ready") break documents;
+      const marked = tail?.mark({}, path, navigation ? "navigation" : "ordinary");
+      markers.push(marked?.marker);
+      observations.push(await observeDocument(site, path, navigation, access, documentRequest,
+        marked && Object.fromEntries(marked.headers)));
+    }
+  }
+  let trace;
+  if (tail) {
+    await tail.waitForEvents();
+    tail.finishWindow();
+    trace = { control: tail.observation(healthMarker), stream: tail.stream() };
+    for (const [index, observation] of observations.entries()) {
+      observation.worker = tail.observation(markers[index]);
+    }
+  }
+  const observationComplete = observations.length === documentPaths.length * 2 &&
+    observations.every(observation => observation.responseReceived && !observation.metadataAmbiguous);
+  return { ...readiness, observationComplete, observations, ...(trace ? { trace } : {}),
+    passed: observationComplete && (!trace || trace.control.disposition === "matched") &&
+      observations.every(observation => observation.accessStatus !== "denied" &&
+        !["invalid", "missing", "outside-origin"].includes(observation.redirect) &&
+        (!trace || observation.worker.disposition === "matched")) };
+}
+
+async function inspectDocumentReport(version, site, identity, access, applicationFetch, documentRequest, tail) {
+  try {
+    return { version, ...await inspectDocuments(site, identity, access, applicationFetch, documentRequest, tail) };
+  } catch (error) {
+    const unavailable = error?.code === "CALENDLY_STAGING_READINESS_UNVERIFIED";
+    return { version, versionHealthVerified: false, passed: false,
+      readinessStatus: unavailable ? "protected-health-unverified" : "anonymous-denial-unverified",
+      ...(unavailable ? { readiness: error.readinessReport } : {}) };
+  }
 }
 
 function assetMetadata(config) {
@@ -318,14 +367,146 @@ async function closeDocumentRoute(worker, identity, openConfirmed, origin, appli
   }
 }
 
+async function writeTracePhase(directory, name, binding) {
+  await writeFile(join(directory, name), JSON.stringify(binding) + "\n", { mode: 0o600, flag: "wx" });
+}
+
+async function readTracePhase(directory, name, binding) {
+  const path = join(directory, name);
+  const file = await lstat(path).catch(error => {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  });
+  if (!file) return false;
+  if (!file.isFile() || (file.mode & 0o077) !== 0 || file.size < 1 || file.size > 8192 ||
+      !isDeepStrictEqual(JSON.parse(await readFile(path, "utf8")), binding)) throw new Error("Invalid trace route record");
+  return true;
+}
+
+async function settleTraceWorker({ directory, binding, worker, verifyOpen, site, applicationFetch }) {
+  const identity = binding.identity;
+  const openingRecorded = await readTracePhase(directory, "route-opening.json", binding);
+  const openConfirmed = await readTracePhase(directory, "route-opened.json", binding);
+  const closingRecorded = await readTracePhase(directory, "route-closing.json", binding);
+  if ((openConfirmed || closingRecorded) && !openingRecorded) throw new Error("Invalid trace route phase");
+  let parked = false;
+  try {
+    await worker.verifyParked(identity);
+    parked = true;
+  } catch { /* Read the exact open route before attempting any containment. */ }
+  if (parked) {
+    const anonymousStatus = await verifyCalendlyAnonymousDenial(site.origin, applicationFetch);
+    return { openingRecorded, openConfirmed, parkedVerified: true, anonymousStatus, passed: !openingRecorded || openConfirmed };
+  }
+  if (!openingRecorded || closingRecorded) throw new Error("Trace route closure is unconfirmed");
+  await verifyOpen(identity);
+  await writeTracePhase(directory, "route-closing.json", binding);
+  return closeDocumentRoute(worker, identity, openConfirmed, site.origin, applicationFetch);
+}
+
+async function settleDocumentTrace(tail, context) {
+  let worker = { parkedVerified: false, passed: false };
+  let socketClosed = false;
+  let tailClosure = { disposition: "unconfirmed" };
+  try {
+    worker = await settleTraceWorker(context);
+  } catch { /* Tail closure still has independent custody. */ }
+  try {
+    socketClosed = await tail.closeSocket();
+  } catch { /* Delete and verify the exact session even after a socket failure. */ }
+  try {
+    // Only an intact no-opening readback is compatible with affirmative proof that the tail never started.
+    tailClosure = await tail.closeTail({ requireStart: worker.openingRecorded !== false });
+  } catch { /* Keep the tail closure unresolved. */ }
+  return { worker, socketClosed, tail: tailClosure };
+}
+
+async function runDocumentTrace(command, env, {
+  directory, binding, dispatch, site, workerOptions, worker, evidence, applicationFetch,
+  documentRequest, metadataRequest, connectTail, waitForTrace, writeTraceCheckpoint,
+}) {
+  const recovering = command === "close-trace";
+  const recordBinding = { ...binding, accountId: env.STAGING_ACCOUNT_ID, trace: true };
+  const identity = recovering ? await readDocumentIdentity(directory, recordBinding, site.hostname, dispatch.descriptor.headSha)
+    : await readPredecessor(site.origin, dispatch, env, evidence);
+  const traceBinding = { ...recordBinding, identity };
+  const tail = createClarityDiagnosticTail({ origin: site.origin, worker: identity.worker, accountId: env.STAGING_ACCOUNT_ID,
+    deploymentToken: env.STAGING_DEPLOYMENT_TOKEN, directory, binding: traceBinding, request: workerOptions.controlPlaneFetch,
+    connect: connectTail, wait: waitForTrace, checkpoint: writeTraceCheckpoint });
+  const verifyOpen = async selected => {
+    const url = "https://api.cloudflare.com/client/v4/accounts/" + env.STAGING_ACCOUNT_ID +
+      "/workers/scripts/" + selected.worker.name + "/subdomain";
+    const response = await workerOptions.controlPlaneFetch(url, { method: "GET", redirect: "error",
+      signal: AbortSignal.timeout(10_000), headers: { Authorization: "Bearer " + env.STAGING_DEPLOYMENT_TOKEN } });
+    if (!response.ok) { await response.body?.cancel(); throw new Error("Trace route state is unverified"); }
+    const readback = await response.json();
+    if (readback?.success !== true || readback.result?.enabled !== true || readback.result.previews_enabled !== false) {
+      throw new Error("Trace route state is unverified");
+    }
+  };
+  const closureContext = { directory, binding: traceBinding, worker, verifyOpen, site, applicationFetch };
+  if (!recovering) {
+    const access = requireDocumentAccess(env);
+    await worker.verifyClosed(identity);
+    await mkdir(directory, { mode: 0o700 });
+    await writeTracePhase(directory, "retained.json", traceBinding);
+    const requireReadyTail = () => {
+      if (tail.stream() !== "ready") throw new Error("Trace stopped during route opening");
+    };
+    const openingWorker = createClarityStagingWorker({
+      ...workerOptions,
+      async controlPlaneFetch(url, options) {
+        if (options.method === "POST") {
+          // Opening can await native identity reads before it reaches its only write.
+          requireReadyTail();
+          await writeTracePhase(directory, "route-opening.json", traceBinding);
+          requireReadyTail();
+        }
+        return workerOptions.controlPlaneFetch(url, options);
+      },
+    });
+    let report = { passed: false };
+    let closure;
+    try {
+      await tail.start();
+      requireReadyTail();
+      await openingWorker.open(identity);
+      await writeTracePhase(directory, "route-opened.json", traceBinding);
+      requireReadyTail();
+      const version = await inspectVersionMetadata(identity, env, metadataRequest);
+      report = { version, passed: false };
+      if (version.identity === "matched" && tail.stream() === "ready") {
+        report = await inspectDocumentReport(version, site, identity, access, applicationFetch, documentRequest, tail);
+      }
+    } catch { /* Keep only the completed safe observations. */ }
+    finally {
+      closure = await settleDocumentTrace(tail, closureContext);
+    }
+    return { ...report, trace: report.trace ?? { stream: tail.stream() }, closure,
+      passed: report.passed && closure.worker.passed && closure.socketClosed && closure.tail.disposition === "absent" };
+  }
+  const closure = await settleDocumentTrace(tail, closureContext);
+  return { closure, passed: closure.worker.passed && closure.socketClosed &&
+    ["not-started", "absent"].includes(closure.tail.disposition) };
+}
+
 export async function runClarityDocumentDiagnostic(command, env, {
   evidence, controlPlaneFetch = fetch, applicationFetch = fetch, documentRequest = requestClarityDiagnosticOnce,
   metadataRequest = requestClarityDiagnosticOnce, writeReport = report => process.stdout.write(report),
+  connectTail, waitForTrace, writeTraceCheckpoint = checkpoint =>
+    process.stdout.write("Clarity Worker trace " + JSON.stringify(checkpoint) + "\n"),
 } = {}) {
   let report = { passed: false };
+  if (command === "close-trace") {
+    report.closure = { worker: { parkedVerified: false, passed: false }, socketClosed: false,
+      tail: { disposition: "unconfirmed" } };
+  }
   try {
     const dispatch = readClarityDispatchInputs(env);
+    const trace = env.INSPECT_WORKER_TRACE ?? "false";
+    const tracedCommand = command === "trace-documents" || command === "close-trace";
     if (env.INSPECT_APPLICATION_DOCUMENTS !== "true" || env.INSPECT_PROVIDER_TAG !== "false" ||
+        trace !== (tracedCommand ? "true" : "false") ||
         !isAbsolute(env.RUNNER_TEMP ?? "")) throw new Error("Invalid document dispatch");
     const site = requireObservabilityStagingOrigin(env.DEPLOY_URL);
     const directory = join(env.RUNNER_TEMP, "clarity-document-diagnostic");
@@ -333,11 +514,17 @@ export async function runClarityDocumentDiagnostic(command, env, {
       sourceRevision: dispatch.revision, predecessorRunId: dispatch.descriptor.runId };
     const predecessorHead = dispatch.descriptor.headSha;
     const openConfirmed = env.CLARITY_DOCUMENT_OPEN_OUTCOME === "success";
-    const retainedWorker = () => createClarityStagingWorker({
+    const workerOptions = {
       origin: site.origin, revision: predecessorHead, deploymentMetadataOnly: true, accountId: env.STAGING_ACCOUNT_ID,
       deploymentToken: env.STAGING_DEPLOYMENT_TOKEN, controlPlaneFetch, anonymousFetch: applicationFetch,
-    });
-    if (command === "open-documents") {
+    };
+    const retainedWorker = () => createClarityStagingWorker(workerOptions);
+    if (tracedCommand) {
+      report = await runDocumentTrace(command, env, {
+        directory, binding, dispatch, site, workerOptions, worker: retainedWorker(), evidence, applicationFetch,
+        documentRequest, metadataRequest, connectTail, waitForTrace, writeTraceCheckpoint,
+      });
+    } else if (command === "open-documents") {
       requireDocumentAccess(env);
       const identity = await readPredecessor(site.origin, dispatch, env, evidence);
       const worker = retainedWorker();
@@ -358,14 +545,7 @@ export async function runClarityDocumentDiagnostic(command, env, {
       const version = await inspectVersionMetadata(identity, env, metadataRequest);
       report = { version, passed: false };
       if (version.identity !== "mismatch") {
-        try {
-          report = { version, ...await inspectDocuments(site, identity, access, applicationFetch, documentRequest) };
-        } catch (error) {
-          const unavailable = error?.code === "CALENDLY_STAGING_READINESS_UNVERIFIED";
-          report = { ...report, versionHealthVerified: false,
-            readinessStatus: unavailable ? "protected-health-unverified" : "anonymous-denial-unverified",
-            ...(unavailable ? { readiness: error.readinessReport } : {}) };
-        }
+        report = await inspectDocumentReport(version, site, identity, access, applicationFetch, documentRequest);
       }
     } else if (command === "close-documents") {
       // The private record was verified before the opening and is bound to this run and
