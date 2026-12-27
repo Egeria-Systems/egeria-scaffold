@@ -28,6 +28,10 @@ on:
         description: Inspect paired application GETs on the retained protected deployment
         type: boolean
         default: false
+      inspect_worker_trace:
+        description: Correlate the protected document GETs with a temporary retained Worker tail
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -76,9 +80,14 @@ jobs:
         env:
           INSPECT_PROVIDER_TAG: ${{ inputs.inspect_provider_tag }}
           INSPECT_APPLICATION_DOCUMENTS: ${{ inputs.inspect_application_documents }}
+          INSPECT_WORKER_TRACE: ${{ inputs.inspect_worker_trace }}
         run: |
           if [ "$INSPECT_PROVIDER_TAG" = "true" ] && [ "$INSPECT_APPLICATION_DOCUMENTS" = "true" ]; then
             printf '%s\n' 'Clarity diagnostic modes are mutually exclusive.' >&2
+            exit 1
+          fi
+          if [ "$INSPECT_WORKER_TRACE" = "true" ] && { [ "$INSPECT_APPLICATION_DOCUMENTS" != "true" ] || [ "$INSPECT_PROVIDER_TAG" != "false" ]; }; then
+            printf '%s\n' 'Clarity Worker trace requires document inspection without tag inspection.' >&2
             exit 1
           fi
           node scripts/verify-approved-revision.mjs
@@ -109,7 +118,7 @@ jobs:
 
       - name: Open retained Worker for document inspection
         id: open-documents
-        if: ${{ success() && inputs.inspect_application_documents && !inputs.inspect_provider_tag }}
+        if: ${{ success() && inputs.inspect_application_documents && !inputs.inspect_provider_tag && !inputs.inspect_worker_trace }}
         timeout-minutes: 5
         env:
           DEPLOY_URL: ${{ vars.DEPLOY_URL }}
@@ -123,7 +132,7 @@ jobs:
         run: node scripts/clarity-staging-preflight-diagnostic.mjs open-documents
 
       - name: Inspect retained application documents
-        if: ${{ success() && inputs.inspect_application_documents && !inputs.inspect_provider_tag }}
+        if: ${{ success() && inputs.inspect_application_documents && !inputs.inspect_provider_tag && !inputs.inspect_worker_trace }}
         timeout-minutes: 3
         env:
           DEPLOY_URL: ${{ vars.DEPLOY_URL }}
@@ -137,7 +146,7 @@ jobs:
         run: node scripts/clarity-staging-preflight-diagnostic.mjs inspect-documents
 
       - name: Close retained Worker and verify anonymous denial
-        if: ${{ always() && inputs.inspect_application_documents && !inputs.inspect_provider_tag && (steps.open-documents.outcome == 'success' || steps.open-documents.outcome == 'failure' || steps.open-documents.outcome == 'cancelled') }}
+        if: ${{ always() && inputs.inspect_application_documents && !inputs.inspect_provider_tag && !inputs.inspect_worker_trace && (steps.open-documents.outcome == 'success' || steps.open-documents.outcome == 'failure' || steps.open-documents.outcome == 'cancelled') }}
         timeout-minutes: 4
         env:
           DEPLOY_URL: ${{ vars.DEPLOY_URL }}
@@ -147,3 +156,31 @@ jobs:
           STAGING_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           STAGING_DEPLOYMENT_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
         run: node scripts/clarity-staging-preflight-diagnostic.mjs close-documents
+
+      - name: Trace retained application documents
+        id: trace-documents
+        if: ${{ success() && inputs.inspect_application_documents && !inputs.inspect_provider_tag && inputs.inspect_worker_trace }}
+        timeout-minutes: 10
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          INSPECT_APPLICATION_DOCUMENTS: ${{ inputs.inspect_application_documents }}
+          INSPECT_PROVIDER_TAG: ${{ inputs.inspect_provider_tag }}
+          INSPECT_WORKER_TRACE: ${{ inputs.inspect_worker_trace }}
+          GITHUB_TOKEN: ${{ github.token }}
+          STAGING_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          STAGING_DEPLOYMENT_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: node scripts/clarity-staging-preflight-diagnostic.mjs trace-documents
+
+      - name: Reconcile retained Worker route and tail
+        if: ${{ always() && inputs.inspect_application_documents && !inputs.inspect_provider_tag && inputs.inspect_worker_trace && (steps.trace-documents.outcome == 'success' || steps.trace-documents.outcome == 'failure' || steps.trace-documents.outcome == 'cancelled') }}
+        timeout-minutes: 4
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          INSPECT_APPLICATION_DOCUMENTS: ${{ inputs.inspect_application_documents }}
+          INSPECT_PROVIDER_TAG: ${{ inputs.inspect_provider_tag }}
+          INSPECT_WORKER_TRACE: ${{ inputs.inspect_worker_trace }}
+          STAGING_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          STAGING_DEPLOYMENT_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
+        run: node scripts/clarity-staging-preflight-diagnostic.mjs close-trace

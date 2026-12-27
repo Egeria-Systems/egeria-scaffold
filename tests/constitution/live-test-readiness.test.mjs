@@ -56,7 +56,7 @@ function clarityInputs(workflow, evidence = clarityFixed, override = {}) {
   return { scope_sha256: scope, allow_same_revision: false,
     predecessor_evidence: JSON.stringify({ runId, headSha, jobId: clarityJobId,
       parkedArtifact: archive(archives[0]), closureArtifact: archive(archives[1]) }),
-    ...(workflow === diagnostic ? { inspect_application_documents: false, inspect_provider_tag: false } : {}), ...override };
+    ...(workflow === diagnostic ? { inspect_application_documents: false, inspect_provider_tag: false, inspect_worker_trace: false } : {}), ...override };
 }
 
 function bindClarityJob(content, item) {
@@ -1678,5 +1678,43 @@ test("document-only Clarity admission requires Access and refuses a simultaneous
   assert.equal(ready.status, "ready_to_queue", JSON.stringify(ready));
   assert.equal(ready.inputsSha256, submittedInputsDigest({ expected_revision: revision, ...current.request.inputs }));
   current.request.inputs.inspect_provider_tag = true;
+  assert.ok((await current.invoke()).result.blockers.includes("case_inputs_invalid"));
+});
+
+test("Clarity Worker trace needs a current workflow grant and normalized trace input", async t => {
+  const current = await fixture(t);
+  const grant = current.stage.dispatchGrants[0];
+  const staleWorkflow = hash("previous Clarity document workflow");
+  const currentWorkflow = grant.workflowSha256;
+  delete current.request.inputs.inspect_worker_trace;
+  const expected = { expected_revision: revision, ...current.request.inputs, inspect_worker_trace: false };
+  const { result: ordinary } = await current.invoke();
+  assert.equal(ordinary.status, "ready_to_queue", JSON.stringify(ordinary));
+  assert.equal(ordinary.inputsSha256, submittedInputsDigest(expected));
+  delete grant.inputDigests.inspect_worker_trace;
+  assert.equal((await current.invoke()).result.status, "blocked");
+  grant.inputDigests.inspect_worker_trace = hash("false");
+
+  current.request.inputs.inspect_worker_trace = true;
+  grant.inputDigests.inspect_worker_trace = hash("true");
+  assert.ok((await current.invoke()).result.blockers.includes("case_inputs_invalid"));
+
+  current.request.inputs.inspect_application_documents = true;
+  grant.inputDigests.inspect_application_documents = hash("true");
+  assert.deepEqual((await current.invoke()).result.missingCredentials, accessSlots);
+  configureSlots(current, ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_DEPLOY_API_TOKEN", ...accessSlots], { DEPLOY_URL: privateOrigin });
+  const trace = { expected_revision: revision, ...current.request.inputs };
+  grant.workflowSha256 = staleWorkflow;
+  assert.equal((await current.invoke()).result.status, "blocked");
+  grant.workflowSha256 = currentWorkflow;
+  grant.inputDigests.inspect_worker_trace = hash("false");
+  assert.equal((await current.invoke()).result.status, "blocked");
+  grant.inputDigests.inspect_worker_trace = hash("true");
+  const { result: ready } = await current.invoke();
+  assert.equal(ready.status, "ready_to_queue", JSON.stringify(ready));
+  assert.equal(ready.inputsSha256, submittedInputsDigest(trace));
+
+  current.request.inputs.inspect_provider_tag = true;
+  grant.inputDigests.inspect_provider_tag = hash("true");
   assert.ok((await current.invoke()).result.blockers.includes("case_inputs_invalid"));
 });

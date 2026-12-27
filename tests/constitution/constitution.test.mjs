@@ -3101,10 +3101,10 @@ test("Clarity preflight rejects conflicting modes before the revision check", as
     "}",
     check.run,
   ].join("\n");
-  const run = (tag, documents) => execFileAsync("/bin/bash", ["-e", "-o", "pipefail", "-c", script], {
+  const run = (tag, documents, trace = "false") => execFileAsync("/bin/bash", ["-e", "-o", "pipefail", "-c", script], {
     cwd: repositoryRoot, timeout: 5000,
     env: { PATH: "/usr/bin:/bin", EXPECTED_REVISION: "b".repeat(40),
-      INSPECT_PROVIDER_TAG: tag, INSPECT_APPLICATION_DOCUMENTS: documents },
+      INSPECT_PROVIDER_TAG: tag, INSPECT_APPLICATION_DOCUMENTS: documents, INSPECT_WORKER_TRACE: trace },
   });
 
   await assert.rejects(run("true", "true"), error => {
@@ -3113,13 +3113,39 @@ test("Clarity preflight rejects conflicting modes before the revision check", as
     assert.equal(error.stderr, "Clarity diagnostic modes are mutually exclusive.\n");
     return true;
   });
-  for (const [tag, documents] of [["false", "false"], ["true", "false"], ["false", "true"]]) {
-    assert.deepEqual(await run(tag, documents), { stdout: "checked revision\n", stderr: "checked main\n" });
+  for (const tag of ["false", "true"]) {
+    await assert.rejects(run(tag, "false", "true"), error => {
+      assert.equal(error.code, 1);
+      assert.equal(error.stdout, "");
+      assert.equal(error.stderr, "Clarity Worker trace requires document inspection without tag inspection.\n");
+      return true;
+    });
+  }
+  await assert.rejects(run("true", "true", "true"), error => {
+    assert.equal(error.code, 1);
+    assert.equal(error.stdout, "");
+    return true;
+  });
+  for (const [tag, documents, trace] of [
+    ["false", "false", "false"], ["true", "false", "false"], ["false", "true", "false"], ["false", "true", "true"],
+  ]) {
+    assert.deepEqual(await run(tag, documents, trace), { stdout: "checked revision\n", stderr: "checked main\n" });
   }
   assert.deepEqual(check.env, {
     INSPECT_PROVIDER_TAG: "${{ inputs.inspect_provider_tag }}",
     INSPECT_APPLICATION_DOCUMENTS: "${{ inputs.inspect_application_documents }}",
+    INSPECT_WORKER_TRACE: "${{ inputs.inspect_worker_trace }}",
   });
+  const job = workflow.jobs["inspect-preflight"];
+  const traced = job.steps.find(step => step.id === "trace-documents");
+  const reconcile = job.steps.find(step => step.run?.endsWith(" close-trace"));
+  assert.ok(job.steps.indexOf(reconcile) > job.steps.indexOf(traced));
+  assert.equal(reconcile["timeout-minutes"], 4);
+  assert.equal(reconcile.if,
+    "${{ always() && inputs.inspect_application_documents && !inputs.inspect_provider_tag && inputs.inspect_worker_trace && (steps.trace-documents.outcome == 'success' || steps.trace-documents.outcome == 'failure' || steps.trace-documents.outcome == 'cancelled') }}");
+  assert.equal(reconcile.env.GITHUB_TOKEN, undefined);
+  assert.equal(reconcile.env.CF_ACCESS_CLIENT_ID, undefined);
+  assert.equal(reconcile.env.CF_ACCESS_CLIENT_SECRET, undefined);
 });
 
 test("Clarity keeps sanitized provider evidence through protected receipt publication", async (context) => {
