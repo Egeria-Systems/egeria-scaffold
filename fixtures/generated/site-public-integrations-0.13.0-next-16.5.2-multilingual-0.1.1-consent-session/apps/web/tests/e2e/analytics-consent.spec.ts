@@ -54,6 +54,10 @@ const active = expectedFlag === "true" && declarations.every(({ identifier }) =>
 const controlsHarness = process.env.ANALYTICS_TEST_CONTROLS_HARNESS === "enabled";
 if (controlsHarness && !active) throw new Error("ANALYTICS_TEST_CONTROLS_HARNESS_REQUIRES_ACTIVE_COLLECTION");
 const cookiePrefix = target === "production" ? "egeria_production" : "egeria_nonproduction";
+const googleBaseCookieName = cookiePrefix + "_ga";
+const googleDestinationCookiePrefix = googleBaseCookieName + "_";
+const googleCookieNames = [googleBaseCookieName, googleDestinationCookiePrefix + expectedGoogleId.slice(2)];
+const clarityCookieNames = ["_clck", "_clsk"];
 const project: unknown = parse(readFileSync(new URL("../../../../.egeria/project.yaml", import.meta.url), "utf8"));
 const selected: unknown = typeof project === "object" && project !== null ? Reflect.get(project, "selectedCapabilities") : undefined;
 if (!Array.isArray(selected) || !selected.every(value => typeof value === "string")) throw new Error("ANALYTICS_TEST_SELECTION_INVALID");
@@ -252,6 +256,31 @@ async function assertQueues(page: Page, selected: readonly AnalyticsProviderIden
   expect(globals.data).toBe(selected.includes("google-analytics-4") ? "object" : "undefined");
   expect(globals.clarity).toBe(selected.includes("microsoft-clarity") ? "function" : "undefined");
 }
+function isOwnedCookieName(name: string): boolean {
+  if (name === googleBaseCookieName || clarityCookieNames.includes(name)) return true;
+  if (expectedGoogleId !== "") return name === googleCookieNames[1];
+  return name.startsWith(googleDestinationCookiePrefix) &&
+    /^[A-Z0-9]{6,20}$/u.test(name.slice(googleDestinationCookiePrefix.length));
+}
+
+async function readAppCookieAttributes(page: Page, matchesName: (name: string) => boolean) {
+  const host = new URL(page.url()).hostname;
+  return (await page.context().cookies())
+    .filter(({ name, domain }) => matchesName(name) && (
+      domain === host ||
+      (domain.startsWith(".") && (domain.slice(1) === host || host.endsWith(domain)))
+    ))
+    .map(({ name, domain, path, secure }) => ({ name, domain, path, secure }));
+}
+
+async function assertHostOnlyRootCookies(page: Page, names: readonly string[], secure: boolean) {
+  const domain = new URL(page.url()).hostname;
+  const cookies = await readAppCookieAttributes(page, name => names.includes(name));
+  for (const name of names) {
+    expect(cookies.filter(cookie => cookie.name === name)).toEqual([{ name, domain, path: "/", secure }]);
+  }
+}
+
 async function assertProviders(page: Page, requested: readonly AnalyticsProviderIdentifier[], requestsBefore = 0) {
   const selected = active ? requested : [];
   const relevantRequests = () => auditFor(page).requests.slice(requestsBefore).filter(value => value.page === page);
@@ -275,10 +304,7 @@ async function assertProviders(page: Page, requested: readonly AnalyticsProvider
       expect(auditFor(page).commands.filter(value => value.page === page && value.provider === "google").map(value => value.parameters)).toContainEqual([
         "config", expectedGoogleId, { send_page_view: true, cookie_domain: "none", cookie_path: "/", cookie_prefix: cookiePrefix, allow_google_signals: false, allow_ad_personalization_signals: false },
       ]);
-      const cookies = await page.context().cookies(page.url());
-      for (const name of [`${cookiePrefix}_ga`, `${cookiePrefix}_ga_${expectedGoogleId.slice(2)}`]) {
-        expect(cookies.find(cookie => cookie.name === name)?.domain).toBe(new URL(page.url()).hostname);
-      }
+      await assertHostOnlyRootCookies(page, googleCookieNames, true);
     } else {
       expect(scripts[0]?.url).toBe(`https://www.clarity.ms/tag/${expectedClarityId}`);
     }
@@ -590,7 +616,20 @@ if (declarations.length > 0) {
     await expect(action(second, "manage")).toBeVisible();
     await assertProviders(first, declarations.map(value => value.identifier));
     await assertProviders(second, declarations.map(value => value.identifier));
-    await first.evaluate(() => { document.cookie = "_ga=unrelated; Path=/; SameSite=Lax"; document.cookie = "egeria_unrelated_ga=unrelated; Path=/; SameSite=Lax"; });
+    const unrelatedCookieNames = ["_ga", "egeria_unrelated_ga"];
+    await first.evaluate(names => {
+      for (const name of names) document.cookie = name + "=unrelated; Path=/; SameSite=Lax";
+    }, unrelatedCookieNames);
+    await assertHostOnlyRootCookies(first, unrelatedCookieNames, false);
+    if (active) {
+      const participatingCookieNames = [
+        ...(declarations.some(({ identifier }) => identifier === "google-analytics-4") ? googleCookieNames : []),
+        ...(declarations.some(({ identifier }) => identifier === "microsoft-clarity") ? clarityCookieNames : []),
+      ];
+      await assertHostOnlyRootCookies(first, participatingCookieNames, true);
+    } else {
+      expect(await readAppCookieAttributes(first, isOwnedCookieName)).toEqual([]);
+    }
     const reloads = [first, second].map(page => page.waitForEvent("framenavigated", { predicate: frame => frame === page.mainFrame() }));
     const requestsBefore = auditFor(first).requests.length;
     await action(first, "withdraw").click();
@@ -600,9 +639,8 @@ if (declarations.length > 0) {
       await assertProviders(page, [], requestsBefore);
       expect((await readRecord(page)).purposes).toEqual(decisions([]));
     }
-    const cookies = await context.cookies(first.url());
-    expect(cookies.map(value => value.name)).toEqual(expect.arrayContaining(["_ga", "egeria_unrelated_ga"]));
-    expect(cookies.some(value => value.name === `${cookiePrefix}_ga` || value.name === `${cookiePrefix}_ga_${expectedGoogleId.slice(2)}` || value.name === "_clck" || value.name === "_clsk")).toBe(false);
+    expect(await readAppCookieAttributes(first, isOwnedCookieName)).toEqual([]);
+    await assertHostOnlyRootCookies(first, unrelatedCookieNames, false);
   });
 
   for (const { locale, path } of routes) {

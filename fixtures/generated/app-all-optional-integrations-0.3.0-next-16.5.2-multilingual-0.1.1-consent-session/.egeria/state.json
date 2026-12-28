@@ -121,7 +121,7 @@
   },
   "managedSurfaces": [
     {
-      "fingerprint": "sha256:95865e541192d280b6de84cf4c0f71791331d8b564368f96d64a7b6179a527d5",
+      "fingerprint": "sha256:2b93c34cfd43e06f8c3d360f964c1aed01e9e9d06d5ab1062c3f2c0d63baee87",
       "fingerprintTarget": {
         "kind": "file"
       },

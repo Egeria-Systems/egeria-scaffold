@@ -1507,23 +1507,28 @@ test("a first analytics installation requires approval of the corrected desired 
   await cp(resolve(packageRoot, "../../fixtures/generated/site-0.13.0-next-16.5.2"), directory, { recursive: true });
   const reader = core.createFileSystemRepositoryReader(directory);
   const common = { reader, git, capability: "analytics", settings: environmentAnalyticsSelection };
-  const previousApproval = "sha256:d258fc19df6064ac7e7113fdca2d25959d458b3eea5aa3d3c642f29b3e02a30c";
+  const previousApprovals = [
+    "sha256:d258fc19df6064ac7e7113fdca2d25959d458b3eea5aa3d3c642f29b3e02a30c",
+    "sha256:0f74698b94159dc55bb2f55f6e7ceb7f82939d31979fa30f98cfece8129bb9dc",
+  ];
   const plan = await core.planCapabilityAddition(common);
   assert.equal(plan.ok, true, JSON.stringify(plan.issues));
-  assert.notEqual(plan.value.planFingerprint, previousApproval);
   let verifications = 0;
   const execution = { ...common, root: directory, inspectWorktree: async () => git,
     inspectCreateTargets: async () => ({ ok: true }), inspectExpectedChanges: async () => ({ ok: true }),
     verifier: { async verifyInIsolatedCopy() { verifications++; return { ok: true, value: { checks: core.ordinaryGenerationVerificationChecks } }; } },
   };
-  const stale = await core.applyCapabilityAddition({ ...execution, approvedPlanFingerprint: previousApproval,
-    writer: { async write() { assert.fail("stale approval must precede writes"); } } });
-  assert.deepEqual(stale, { ok: false, code: "CAPABILITY_PLAN_APPROVAL_INVALID", phase: "precondition", recovery: "not-required" });
-  assert.equal(verifications, 0);
+  for (const previousApproval of previousApprovals) {
+    assert.notEqual(plan.value.planFingerprint, previousApproval);
+    const stale = await core.applyCapabilityAddition({ ...execution, approvedPlanFingerprint: previousApproval,
+      writer: { async write() { assert.fail("stale approval must precede writes"); } } });
+    assert.deepEqual(stale, { ok: false, code: "CAPABILITY_PLAN_APPROVAL_INVALID", phase: "precondition", recovery: "not-required" });
+    assert.equal(verifications, 0);
+  }
   const applied = await core.applyCapabilityAddition({ ...execution, approvedPlanFingerprint: plan.value.planFingerprint });
   assert.equal(applied.ok, true, JSON.stringify(applied));
   assert.equal(verifications, 1);
-  assertInstalledConsent(await loadTextEntries(directory), await readConsentView("authoredNotices"));
+  assertInstalledConsent(await loadTextEntries(directory), await readConsentView("cookieJarAssertions"));
 });
 
 test("retired and mixed Next declarations refuse analytics neighbors before inventory, verification or writes", async () => {
@@ -1566,7 +1571,7 @@ test("retired and mixed Next declarations refuse analytics neighbors before inve
   }
 });
 
-test("an unchanged contact addition accepts the prior session approval", t => assertPriorContactApproval(t, "add", git));
+test("a prior session contact addition requires approval for the authored browser specification", t => assertPriorContactApproval(t, "add", git));
 
 async function localizedAdditionRoot(t, source) {
   const directory = await mkdtemp(join(tmpdir(), "egeria-localized-addition-"));
@@ -1728,17 +1733,17 @@ test("neighboring addition preserves coherent localized pairs and refuses both c
 });
 
 test("adding a neighbor preserves installed consent and adding consent selects current bytes", async () => {
-  const authoredNotices = await readConsentView("authoredNotices");
+  const currentConsent = await readConsentView("cookieJarAssertions");
   for (const profile of ["site", "app"]) {
     const checks = profile === "app" ? core.appGenerationVerificationChecks : core.ordinaryGenerationVerificationChecks;
     for (const retainDeployment of [false, true]) {
       const fresh = await environmentContactEntries(profile, { retainDeployment, analytics: environmentAnalyticsSelection });
       const withoutAnalytics = await environmentContactEntries(profile, { retainDeployment });
-      for (const view of ["preSession", "session", "withdrawal", "authoredNotices", "absent"]) {
+      for (const view of ["preSession", "session", "withdrawal", "authoredNotices", "cookieJarAssertions", "absent"]) {
         const addingAnalytics = view === "absent";
         const entries = addingAnalytics ? withoutAnalytics
-          : view === "authoredNotices" ? fresh : await withRetainedConsentView(fresh, view);
-        const expected = addingAnalytics ? authoredNotices : await readConsentView(view);
+          : view === "cookieJarAssertions" ? fresh : await withRetainedConsentView(fresh, view);
+        const expected = addingAnalytics ? currentConsent : await readConsentView(view);
         if (!addingAnalytics) assertInstalledConsent(entries, expected);
         const repository = createRepository(entries);
         const common = {

@@ -1031,8 +1031,8 @@ test("site-to-app preserves its installed deployment, consent bytes and Next gra
     const sourceLock = bytes(await readFile(resolve(packageRoot, "lockfiles/web-recipe-site-0.13.0-next-" + expectedNext + "/" + expectedLockfile)));
     assert.deepEqual(generated.get("pnpm-lock.yaml"), sourceLock);
     assert.equal(core.fingerprintFileContent(generated.get("pnpm-workspace.yaml")), expectedSourceWorkspace);
-    for (const view of ["preSession", "session", "withdrawal", "authoredNotices"]) {
-      const source = view === "authoredNotices" ? new Map(generated) : await withRetainedConsentView(generated, view);
+    for (const view of ["preSession", "session", "withdrawal", "authoredNotices", "cookieJarAssertions"]) {
+      const source = view === "cookieJarAssertions" ? new Map(generated) : await withRetainedConsentView(generated, view);
       const localeNotices = new Map([
         ["apps/web/content/en-CA/analytics.yaml", "Analytics is paused for this project."],
         ["apps/web/content/fr-CA/analytics.yaml", "La mesure d’audience est suspendue pour ce projet."],

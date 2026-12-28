@@ -623,7 +623,7 @@
       "path": "apps/web/tests/component/contact-availability.test.tsx"
     },
     {
-      "fingerprint": "sha256:a1c7df901de953aeb7a40c7591075374ee787cc53bb616a27e7a64b8ecd93fa2",
+      "fingerprint": "sha256:244e4ce6f02cf3e9b6f58d450257657e5fb74204d42095fed929a54ab40d1a63",
       "fingerprintTarget": {
         "kind": "file"
       },
