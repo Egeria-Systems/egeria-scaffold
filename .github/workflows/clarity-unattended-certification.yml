@@ -1,0 +1,341 @@
+name: Unattended Clarity staging certification
+run-name: Clarity standing ${{ inputs.grant_sha256 }} ${{ inputs.intent_sha256 }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_revision:
+        description: Exact signed staging candidate revision
+        type: string
+        required: true
+      grant_sha256:
+        description: SHA-256 of the owner-approved standing grant projection
+        type: string
+        required: true
+      intent_sha256:
+        description: SHA-256 of the queued synthetic exercise intent
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clarity-certification-unattended
+  cancel-in-progress: false
+  queue: max
+
+env:
+  EXPECTED_REVISION: ${{ inputs.expected_revision }}
+  GRANT_SHA256: ${{ inputs.grant_sha256 }}
+  INTENT_SHA256: ${{ inputs.intent_sha256 }}
+
+jobs:
+  verify-environment:
+    if: github.repository == 'Egeria-Systems/egeria-scaffold' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      environment_id: ${{ steps.preflight.outputs.environment_id }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify existing main-only staging environment
+        id: preflight
+        run: node scripts/clarity-unattended-staging.mjs verify-environment
+
+  verify-compiled-cli:
+    needs: [verify-environment]
+    name: Compiled CLI (${{ matrix.group }})
+    if: github.repository == 'Egeria-Systems/egeria-scaffold' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [contracts, analytics]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up pnpm and Node.js
+        uses: pnpm/setup@fbda4c85fc2e1e08721cd8763afea8f48d60f024
+        with:
+          version: 11.28.1
+          runtime: node@22.23.2
+          cache: false
+          install: false
+
+      - name: Verify approved revision
+        env:
+          EXPECTED_REVISION: ${{ inputs.expected_revision }}
+        run: node scripts/verify-approved-revision.mjs
+
+      - name: Install builder dependencies
+        id: builder-install
+        run: pnpm install --frozen-lockfile
+
+      - name: Build builder
+        id: builder-build
+        run: pnpm run build:builder
+
+      - name: Test compiled CLI scope
+        id: compiled-test
+        env:
+          EGERIA_CLI_TEST_SCOPE: ${{ matrix.group }}
+        run: pnpm --filter @egeria-systems/cli run test
+
+      - name: Record compiled Clarity qualification proof
+        env:
+          CLARITY_COMPILED_GROUP: ${{ matrix.group }}
+          CLARITY_BUILDER_INSTALL: ${{ steps.builder-install.outcome }}
+          CLARITY_BUILDER_BUILD: ${{ steps.builder-build.outcome }}
+          CLARITY_COMPILED_TEST: ${{ steps.compiled-test.outcome }}
+        run: node scripts/clarity-unattended-staging.mjs compiled-proof
+
+      - name: Upload compiled Clarity qualification proof
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: clarity-compiled-${{ matrix.group }}
+          path: ${{ runner.temp }}/clarity-compiled-${{ matrix.group }}.json
+          if-no-files-found: error
+          retention-days: 7
+
+  exercise:
+    needs: [verify-environment, verify-compiled-cli]
+    if: >-
+      github.repository == 'Egeria-Systems/egeria-scaffold' && github.ref == 'refs/heads/main' &&
+      github.run_attempt == '1' && needs.verify-environment.outputs.environment_id != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      actions: read
+      contents: read
+    environment: clarity-certification-unattended
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      admission_sha256: ${{ steps.activate.outputs.admission_sha256 }}
+      worker_sha256: ${{ steps.activate.outputs.worker_sha256 }}
+      target_sha256: ${{ steps.activate.outputs.target_sha256 }}
+      settings_sha256: ${{ steps.activate.outputs.settings_sha256 }}
+      verifier_slot_sha256: ${{ steps.activate.outputs.verifier_slot_sha256 }}
+      closure_until: ${{ steps.activate.outputs.closure_until }}
+    env:
+      APPLICATION_ENVIRONMENT: staging
+      CLOUDFLARE_ENV: staging
+      BUILD_SOURCE_REVISION: ${{ github.sha }}
+      STANDING_ENVIRONMENT_ID: ${{ needs.verify-environment.outputs.environment_id }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up pnpm and Node.js
+        uses: pnpm/setup@fbda4c85fc2e1e08721cd8763afea8f48d60f024
+        with:
+          version: 11.28.1
+          runtime: node@22.23.2
+          cache: false
+          install: false
+      - name: Verify approved revision
+        run: node scripts/verify-approved-revision.mjs
+      - name: Load and mask the qualified target
+        env:
+          STANDING_ENVIRONMENT_READ: ${{ secrets.CLARITY_STANDING_ENVIRONMENT_READ }}
+        run: node scripts/clarity-unattended-staging.mjs load-target
+      - name: Set runner work paths
+        run: |
+          {
+            printf 'CERTIFICATION_OWNER=%s/clarity-certification\n' "$RUNNER_TEMP"
+            printf 'CERTIFICATION_ROOT=%s/clarity-certification/project\n' "$RUNNER_TEMP"
+            printf 'EVIDENCE_DIRECTORY=%s/clarity-staging\n' "$RUNNER_TEMP"
+          } >> "$GITHUB_ENV"
+      - name: Verify grant before preparation
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          STANDING_ENVIRONMENT_READ: ${{ secrets.CLARITY_STANDING_ENVIRONMENT_READ }}
+        run: node scripts/clarity-unattended-staging.mjs precheck
+
+      - name: Prepare controlled Clarity candidate
+        uses: ./.github/actions/prepare-clarity-certification
+        timeout-minutes: 50
+        with:
+          project-id: ${{ env.MICROSOFT_CLARITY_PROJECT_ID }}
+          authority: standing
+      - name: Upload controlled Clarity preparation proof
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: clarity-standing-preparation
+          path: |
+            ${{ runner.temp }}/clarity-staging/prepared-candidate.json
+            ${{ runner.temp }}/clarity-staging/preview-journey.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Admit exact standing exercise
+        id: admit
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          STANDING_ENVIRONMENT_READ: ${{ secrets.CLARITY_STANDING_ENVIRONMENT_READ }}
+          STANDING_WORKER_READ: ${{ secrets.CLARITY_STANDING_WORKER_READ }}
+        run: node scripts/clarity-unattended-staging.mjs admit
+      - name: Upload admission marker
+        id: marker
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: clarity-standing-admission
+          path: ${{ runner.temp }}/clarity-staging/admission.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Bind admission marker
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          STANDING_ENVIRONMENT_READ: ${{ secrets.CLARITY_STANDING_ENVIRONMENT_READ }}
+          STANDING_ARTIFACT_ID: ${{ steps.marker.outputs.artifact-id }}
+          STANDING_ARTIFACT_SHA256: ${{ steps.marker.outputs.artifact-digest }}
+        run: node scripts/clarity-unattended-staging.mjs bind-admission
+      - name: Upload prepared version
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          STANDING_ENVIRONMENT_READ: ${{ secrets.CLARITY_STANDING_ENVIRONMENT_READ }}
+          STANDING_WORKER_READ: ${{ secrets.CLARITY_STANDING_WORKER_READ }}
+          STANDING_WORKER_WRITE: ${{ secrets.CLARITY_STANDING_WORKER_WRITE }}
+        run: node scripts/clarity-unattended-staging.mjs upload
+      - name: Upload exact activation intent
+        id: activation_intent
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: clarity-standing-activation-intent
+          path: ${{ runner.temp }}/clarity-staging/activation-intent.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Activate prepared version
+        id: activate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          STANDING_ENVIRONMENT_READ: ${{ secrets.CLARITY_STANDING_ENVIRONMENT_READ }}
+          STANDING_WORKER_READ: ${{ secrets.CLARITY_STANDING_WORKER_READ }}
+          STANDING_WORKER_WRITE: ${{ secrets.CLARITY_STANDING_WORKER_WRITE }}
+          STANDING_ARTIFACT_ID: ${{ steps.activation_intent.outputs.artifact-id }}
+          STANDING_ARTIFACT_SHA256: ${{ steps.activation_intent.outputs.artifact-digest }}
+        run: node scripts/clarity-unattended-staging.mjs activate
+      - name: Upload exact opening intent
+        id: opening_intent
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: clarity-standing-opening-intent
+          path: ${{ runner.temp }}/clarity-staging/opening-intent.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Open protected Worker route
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          STANDING_ENVIRONMENT_READ: ${{ secrets.CLARITY_STANDING_ENVIRONMENT_READ }}
+          STANDING_WORKER_READ: ${{ secrets.CLARITY_STANDING_WORKER_READ }}
+          STANDING_WORKER_WRITE: ${{ secrets.CLARITY_STANDING_WORKER_WRITE }}
+          STANDING_ARTIFACT_ID: ${{ steps.opening_intent.outputs.artifact-id }}
+          STANDING_ARTIFACT_SHA256: ${{ steps.opening_intent.outputs.artifact-digest }}
+        run: node scripts/clarity-unattended-staging.mjs open
+      - name: Verify protected readiness
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          STANDING_ENVIRONMENT_READ: ${{ secrets.CLARITY_STANDING_ENVIRONMENT_READ }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CLARITY_STANDING_ACCESS_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CLARITY_STANDING_ACCESS_SECRET }}
+        run: node scripts/clarity-unattended-staging.mjs ready
+      - name: Test protected Clarity journey
+        timeout-minutes: 6
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          STANDING_ENVIRONMENT_READ: ${{ secrets.CLARITY_STANDING_ENVIRONMENT_READ }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CLARITY_STANDING_ACCESS_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CLARITY_STANDING_ACCESS_SECRET }}
+        run: node scripts/clarity-unattended-staging.mjs browser
+      - name: Record protected browser outcomes
+        run: |
+          trap 'rm -f "$EVIDENCE_DIRECTORY/browser-result.json"' EXIT
+          node scripts/clarity-unattended-staging.mjs browser-receipt
+
+      - name: Close protected Worker route
+        id: close
+        if: always() && steps.activate.outcome == 'success'
+        env:
+          STANDING_ENVIRONMENT_READ: ${{ secrets.CLARITY_STANDING_ENVIRONMENT_READ }}
+          STANDING_WORKER_READ: ${{ secrets.CLARITY_STANDING_WORKER_READ }}
+          STANDING_WORKER_WRITE: ${{ secrets.CLARITY_STANDING_WORKER_WRITE }}
+        run: node scripts/clarity-unattended-staging.mjs close
+      - name: Upload protected browser evidence
+        if: success() && steps.close.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: clarity-standing-browser
+          path: ${{ runner.temp }}/clarity-staging/browser-journey.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Record verified no-effect
+        id: no_effect
+        if: always() && steps.admit.outcome != 'success' && steps.marker.outcome == 'skipped'
+        run: node scripts/clarity-unattended-staging.mjs record-no-effect
+      - name: Upload verified no-effect
+        if: always() && steps.no_effect.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: clarity-standing-no-effect
+          path: ${{ runner.temp }}/clarity-staging/no-effect.json
+          if-no-files-found: error
+          retention-days: 90
+
+  verify-closure:
+    needs: [verify-environment, exercise]
+    if: >-
+      always() && github.repository == 'Egeria-Systems/egeria-scaffold' && github.ref == 'refs/heads/main' &&
+      github.run_attempt == '1' && needs.verify-environment.result == 'success' &&
+      needs.exercise.outputs.admission_sha256 != '' && needs.exercise.outputs.worker_sha256 != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    environment: clarity-certification-unattended
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Load and mask the qualified target
+        env:
+          STANDING_ENVIRONMENT_READ: ${{ secrets.CLARITY_STANDING_ENVIRONMENT_READ }}
+          STANDING_ENVIRONMENT_ID: ${{ needs.verify-environment.outputs.environment_id }}
+          STANDING_TARGET_SHA256: ${{ needs.exercise.outputs.target_sha256 }}
+        run: node scripts/clarity-unattended-staging.mjs load-target
+      - name: Read back closed staging
+        env:
+          STANDING_ENVIRONMENT_ID: ${{ needs.verify-environment.outputs.environment_id }}
+          STANDING_ENVIRONMENT_READ: ${{ secrets.CLARITY_STANDING_ENVIRONMENT_READ }}
+          STANDING_WORKER_READ: ${{ secrets.CLARITY_STANDING_WORKER_READ }}
+          STANDING_ADMISSION_SHA256: ${{ needs.exercise.outputs.admission_sha256 }}
+          STANDING_WORKER_SHA256: ${{ needs.exercise.outputs.worker_sha256 }}
+          STANDING_TARGET_SHA256: ${{ needs.exercise.outputs.target_sha256 }}
+          STANDING_SETTINGS_SHA256: ${{ needs.exercise.outputs.settings_sha256 }}
+          STANDING_VERIFIER_SLOT_SHA256: ${{ needs.exercise.outputs.verifier_slot_sha256 }}
+          STANDING_EXERCISE_RESULT: ${{ needs.exercise.result }}
+          STANDING_CLOSURE_UNTIL: ${{ needs.exercise.outputs.closure_until }}
+        run: node scripts/clarity-unattended-staging.mjs verify-closure
+      - name: Upload independent closure
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: clarity-standing-closure
+          path: ${{ runner.temp }}/clarity-staging/closure.json
+          if-no-files-found: error
+          retention-days: 90

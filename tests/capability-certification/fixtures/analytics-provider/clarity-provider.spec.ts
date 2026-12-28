@@ -1,10 +1,13 @@
+import { execFile } from "node:child_process";
 import { renameSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import { request as requestHttps } from "node:https";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { Readable } from "node:stream";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
 import type { BrowserContext, Locator, Page, Request, Route } from "@playwright/test";
 import { parseAnalyticsConsentRecord } from "../../src/integrations/analytics/analytics-consent-state";
@@ -489,6 +492,37 @@ function collectionResponseHeaders(headers: IncomingHttpHeaders, origin: string)
   return { "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Credentials": "true" };
 }
 
+const execute = promisify(execFile);
+
+async function checkStandingTransport(deadline: number) {
+  const authority = process.env.CLARITY_STAGING_AUTHORITY;
+  const workflow = process.env.GITHUB_WORKFLOW_REF;
+  const standingWorkflow = "Egeria-Systems/egeria-scaffold/.github/workflows/clarity-unattended-certification.yml@refs/heads/main";
+  if (authority === undefined && workflow !== standingWorkflow) return undefined;
+  const workspace = process.env.GITHUB_WORKSPACE;
+  const remaining = deadline - Date.now();
+  if (authority !== "standing" || workflow !== standingWorkflow || !workspace || !isAbsolute(workspace) || remaining <= 0) {
+    throw new Error("CLARITY_STANDING_TRANSPORT_REFUSED");
+  }
+  const metadata = [
+    "GITHUB_REPOSITORY", "GITHUB_REF", "GITHUB_EVENT_NAME", "GITHUB_RUN_ATTEMPT", "GITHUB_RUN_ID", "GITHUB_RUN_NUMBER",
+    "GITHUB_WORKFLOW_SHA", "GITHUB_WORKFLOW_REF", "GITHUB_SHA", "EXPECTED_REVISION", "GRANT_SHA256", "INTENT_SHA256",
+    "GITHUB_TOKEN", "STANDING_ENVIRONMENT_READ", "STANDING_ENVIRONMENT_ID", "STANDING_WORKER_ACCOUNT",
+    "NEXT_PUBLIC_SITE_URL", "MICROSOFT_CLARITY_PROJECT_ID", "RUNNER_TEMP",
+  ];
+  try {
+    const { stdout } = await execute(process.execPath, [join(workspace, "scripts", "clarity-unattended-staging.mjs"), "check-transport"], {
+      env: { NODE_ENV: "test", ...Object.fromEntries(metadata.map(name => [name, process.env[name]])) },
+      timeout: Math.min(remaining, 8_000), maxBuffer: 1024,
+    });
+    const until = Number(stdout.trim());
+    if (!Number.isSafeInteger(until) || until <= Date.now()) throw new Error();
+    return until;
+  } catch {
+    throw new Error("CLARITY_STANDING_TRANSPORT_REFUSED");
+  }
+}
+
 function requestProviderOnce(url: string, method: "GET" | "POST", headers: Record<string, string>, body: Buffer | null, signal: AbortSignal) {
   return new Promise<IncomingMessage>((resolve, reject) => {
     // Node fetch can replay a request after HTTP 421 beneath the browser route's budget.
@@ -533,6 +567,25 @@ async function fulfillProviderScript(route: Pick<Route, "fulfill">, response: Sc
   }
 }
 
+async function sendClarityRequest(
+  url: string, lane: Lane, headers: Record<string, string>, data: Buffer | null,
+  { deadline, record, stillConsented }: {
+    deadline: number;
+    record: (disposition: ProviderDisposition) => void;
+    stillConsented: () => Promise<boolean>;
+  },
+  send = requestProviderOnce,
+) {
+  const standingUntil = await checkStandingTransport(deadline);
+  if (standingUntil !== undefined && !await stillConsented()) throw new Error("CLARITY_CONSENT_EXPIRED");
+  const remaining = Math.min(deadline, standingUntil ?? deadline) - Date.now();
+  if (remaining <= 0) throw new Error("CLARITY_OBSERVATION_EXPIRED");
+  record("unconfirmed");
+  console.log(`Clarity provider ${lane} request unconfirmed`);
+  return send(url, lane === "collection" ? "POST" : "GET", headers,
+    lane === "collection" ? data : null, AbortSignal.timeout(Math.min(8000, remaining)));
+}
+
 async function fulfillProvider(route: Route, lane: Lane, mode: Mode, origin: URL, {
   deadline, record, recordScriptFailure, chain = "inline", stillConsented = async () => true, failControlledSdk,
 }: {
@@ -564,15 +617,7 @@ async function fulfillProvider(route: Route, lane: Lane, mode: Mode, origin: URL
     await route.fulfill({ status: 200, contentType: "application/javascript", body });
     return 200;
   }
-  record("unconfirmed");
-  console.log(`Clarity provider ${lane} request unconfirmed`);
-  const remaining = deadline - Date.now();
-  if (remaining <= 0) {
-    record("not-attempted");
-    throw new Error("CLARITY_OBSERVATION_EXPIRED");
-  }
-  const response = await requestProviderOnce(request.url(), lane === "collection" ? "POST" : "GET", headers,
-    lane === "collection" ? data : null, AbortSignal.timeout(Math.min(8000, remaining)));
+  const response = await sendClarityRequest(request.url(), lane, headers, data, { deadline, record, stillConsented });
   try {
     const status = response.statusCode;
     if (status === undefined || status < 100 || status > 599) throw new Error("CLARITY_PROVIDER_RESPONSE_REFUSED");
@@ -892,6 +937,53 @@ test("Clarity transport and cookies follow the staged app's saved preference", a
 });
 
 if (process.env.CLARITY_STAGING_MODE === "controlled") {
+  test("standing provider transport rechecks authority and consent before collection", async () => {
+    const workspace = process.env.GITHUB_WORKSPACE;
+    if (!workspace || !isAbsolute(workspace)) throw new Error("CLARITY_TEST_WORKSPACE_REQUIRED");
+    const { prepareStandingBrowserAuthority } = await import(pathToFileURL(
+      join(workspace, "tests", "capability-certification", "clarity-unattended-staging.test.mjs"),
+    ).href) as { prepareStandingBrowserAuthority: (directory: string) => Promise<Record<string, string>> };
+    const directory = await mkdtemp(join(tmpdir(), "clarity-browser-authority-"));
+    const previous = new Map<string, string | undefined>();
+    try {
+      const fixture = await prepareStandingBrowserAuthority(directory);
+      for (const [name, value] of Object.entries({ ...fixture, CLARITY_STAGING_AUTHORITY: "standing" })) {
+        previous.set(name, process.env[name]);
+        process.env[name] = value;
+      }
+      const requests: string[] = [];
+      const dispositions: ProviderDisposition[] = [];
+      let consent = true;
+      const controls = {
+        deadline: Date.now() + 15_000, record: (disposition: ProviderDisposition) => dispositions.push(disposition),
+        stillConsented: async () => consent,
+      };
+      async function send(_url: string, method: "GET" | "POST") {
+        requests.push(method);
+        return { statusCode: 200 } as IncomingMessage;
+      }
+      const tag = await sendClarityRequest("https://www.clarity.ms/tag/synthetic", "tag", {}, null, controls, send);
+      expect(tag.statusCode).toBe(200);
+
+      const revoked = join(directory, "revoked");
+      writeFileSync(revoked, "synthetic revocation", { flag: "wx", mode: 0o600 });
+      await expect(sendClarityRequest(collectionUrl, "collection", {}, Buffer.from("synthetic"), controls, send))
+        .rejects.toThrow("CLARITY_STANDING_TRANSPORT_REFUSED");
+      await rm(revoked);
+      consent = false;
+      await expect(sendClarityRequest(collectionUrl, "collection", {}, Buffer.from("synthetic"), controls, send))
+        .rejects.toThrow("CLARITY_CONSENT_EXPIRED");
+      expect(requests).toEqual(["GET"]);
+      expect(dispositions).toEqual(["unconfirmed"]);
+    } finally {
+      for (const [name, value] of previous) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   test("the controlled Clarity chain uses the approved tag, SDK and collection in order", async ({ page, context, baseURL, openApplicationPage }) => {
     const collectorPosts: string[] = [];
     page.on("request", request => {
