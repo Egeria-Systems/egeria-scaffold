@@ -233,6 +233,10 @@ export function createClarityDiagnosticTail({
     return observing && stream === "ready" && expiry <= Date.now() ? "expired" : stream;
   }
 
+  function streamEvidence() {
+    return { stream: currentStream(), framesObserved: frames };
+  }
+
   function finishWindow() {
     stream = currentStream();
     observing = false;
@@ -290,5 +294,6 @@ export function createClarityDiagnosticTail({
     }
   }
 
-  return { start, mark, observation, waitForEvents: () => wait(1500), stream: currentStream, finishWindow, closeSocket, closeTail };
+  return { start, mark, observation, waitForEvents: () => wait(1500), stream: currentStream, streamEvidence,
+    finishWindow, closeSocket, closeTail };
 }

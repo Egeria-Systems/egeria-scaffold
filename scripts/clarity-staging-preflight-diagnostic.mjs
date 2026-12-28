@@ -2,7 +2,7 @@ import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import https from "node:https";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isDeepStrictEqual } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 import { readAnalyticsCertificationWorkerDeployment } from "./analytics-certification-provider-receipt.mjs";
 import { verifyCalendlyAnonymousDenial, verifyCalendlyStagingReadiness } from "./booking-calendly-staging.mjs";
 import {
@@ -259,7 +259,7 @@ async function inspectDocuments(site, identity, access, applicationFetch, docume
     const control = tail.observation(healthMarker);
     if (control.disposition !== "matched") {
       return { ...readiness, observationComplete: false, observations: [],
-        trace: { control, stream: tail.stream() }, passed: false };
+        trace: { control, ...tail.streamEvidence() }, passed: false };
     }
   }
 
@@ -278,7 +278,7 @@ async function inspectDocuments(site, identity, access, applicationFetch, docume
   if (tail) {
     await tail.waitForEvents();
     tail.finishWindow();
-    trace = { control: tail.observation(healthMarker), stream: tail.stream() };
+    trace = { control: tail.observation(healthMarker), ...tail.streamEvidence() };
     for (const [index, observation] of observations.entries()) {
       observation.worker = tail.observation(markers[index]);
     }
@@ -482,7 +482,7 @@ async function runDocumentTrace(command, env, {
     finally {
       closure = await settleDocumentTrace(tail, closureContext);
     }
-    return { ...report, trace: report.trace ?? { stream: tail.stream() }, closure,
+    return { ...report, trace: report.trace ?? tail.streamEvidence(), closure,
       passed: report.passed && closure.worker.passed && closure.socketClosed && closure.tail.disposition === "absent" };
   }
   const closure = await settleDocumentTrace(tail, closureContext);
@@ -490,9 +490,9 @@ async function runDocumentTrace(command, env, {
     ["not-started", "absent"].includes(closure.tail.disposition) };
 }
 
-export async function runClarityDocumentDiagnostic(command, env, {
+async function collectClarityDocumentDiagnostic(command, env, {
   evidence, controlPlaneFetch = fetch, applicationFetch = fetch, documentRequest = requestClarityDiagnosticOnce,
-  metadataRequest = requestClarityDiagnosticOnce, writeReport = report => process.stdout.write(report),
+  metadataRequest = requestClarityDiagnosticOnce,
   connectTail, waitForTrace, writeTraceCheckpoint = checkpoint =>
     process.stdout.write("Clarity Worker trace " + JSON.stringify(checkpoint) + "\n"),
 } = {}) {
@@ -556,15 +556,38 @@ export async function runClarityDocumentDiagnostic(command, env, {
   } catch {
     // Report only safe guard outcomes, never raw transport errors or application data.
   }
+  return report;
+}
+
+export async function runClarityDocumentDiagnostic(command, env, {
+  writeReport = report => process.stdout.write(report), ...dependencies
+} = {}) {
+  const report = await collectClarityDocumentDiagnostic(command, env, dependencies);
   writeReport(JSON.stringify(report) + "\n");
+  return report.passed;
+}
+
+async function runClarityTraceCli() {
+  const { stdout } = process;
+  const recordOutputFailure = () => { process.exitCode = 1; };
+  // A lost output pipe can fail a checkpoint while the route and tail still need cleanup.
+  stdout.on("error", recordOutputFailure);
+  const report = await collectClarityDocumentDiagnostic("trace-documents", process.env);
+  const writeReport = promisify(stdout.write.bind(stdout));
+  await writeReport(JSON.stringify(report) + "\n").catch(recordOutputFailure);
+  // The native WebSocket can keep this process alive after the close deadline. The
+  // cleanup attempts and the output write have settled, so the workflow can reconcile.
+  if (!report.passed && report.closure?.socketClosed === false) process.exit(1);
   return report.passed;
 }
 
 if (fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
     if (process.argv.length < 2 || process.argv.length > 3) throw new Error("Unexpected diagnostic arguments");
-    const passed = process.argv.length === 2 ? await runClarityStagingPreflightDiagnostic(process.env)
-      : await runClarityDocumentDiagnostic(process.argv[2], process.env);
+    const command = process.argv[2];
+    const passed = command === undefined ? await runClarityStagingPreflightDiagnostic(process.env)
+      : command === "trace-documents" ? await runClarityTraceCli()
+        : await runClarityDocumentDiagnostic(command, process.env);
     if (!passed) process.exitCode = 1;
   } catch {
     process.stdout.write('{"passed":false}\n');
