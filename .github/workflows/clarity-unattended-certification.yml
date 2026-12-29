@@ -68,7 +68,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up pnpm and Node.js
-        uses: pnpm/setup@fbda4c85fc2e1e08721cd8763afea8f48d60f024
+        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1
         with:
           version: 11.28.1
           runtime: node@22.23.2
@@ -103,7 +103,7 @@ jobs:
         run: node scripts/clarity-unattended-staging.mjs compiled-proof
 
       - name: Upload compiled Clarity qualification proof
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: clarity-compiled-${{ matrix.group }}
           path: ${{ runner.temp }}/clarity-compiled-${{ matrix.group }}.json
@@ -144,7 +144,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Set up pnpm and Node.js
-        uses: pnpm/setup@fbda4c85fc2e1e08721cd8763afea8f48d60f024
+        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1
         with:
           version: 11.28.1
           runtime: node@22.23.2
@@ -176,7 +176,7 @@ jobs:
           project-id: ${{ env.MICROSOFT_CLARITY_PROJECT_ID }}
           authority: standing
       - name: Upload controlled Clarity preparation proof
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: clarity-standing-preparation
           path: |
@@ -194,7 +194,7 @@ jobs:
         run: node scripts/clarity-unattended-staging.mjs admit
       - name: Upload admission marker
         id: marker
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: clarity-standing-admission
           path: ${{ runner.temp }}/clarity-staging/admission.json
@@ -216,7 +216,7 @@ jobs:
         run: node scripts/clarity-unattended-staging.mjs upload
       - name: Upload exact activation intent
         id: activation_intent
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: clarity-standing-activation-intent
           path: ${{ runner.temp }}/clarity-staging/activation-intent.json
@@ -234,7 +234,7 @@ jobs:
         run: node scripts/clarity-unattended-staging.mjs activate
       - name: Upload exact opening intent
         id: opening_intent
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: clarity-standing-opening-intent
           path: ${{ runner.temp }}/clarity-staging/opening-intent.json
@@ -279,7 +279,7 @@ jobs:
         run: node scripts/clarity-unattended-staging.mjs close
       - name: Upload protected browser evidence
         if: success() && steps.close.outcome == 'success'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: clarity-standing-browser
           path: ${{ runner.temp }}/clarity-staging/browser-journey.json
@@ -291,7 +291,7 @@ jobs:
         run: node scripts/clarity-unattended-staging.mjs record-no-effect
       - name: Upload verified no-effect
         if: always() && steps.no_effect.outcome == 'success'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: clarity-standing-no-effect
           path: ${{ runner.temp }}/clarity-staging/no-effect.json
@@ -333,7 +333,7 @@ jobs:
           STANDING_CLOSURE_UNTIL: ${{ needs.exercise.outputs.closure_until }}
         run: node scripts/clarity-unattended-staging.mjs verify-closure
       - name: Upload independent closure
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: clarity-standing-closure
           path: ${{ runner.temp }}/clarity-staging/closure.json

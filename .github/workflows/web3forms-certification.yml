@@ -37,7 +37,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up pnpm and Node.js
-        uses: pnpm/setup@fbda4c85fc2e1e08721cd8763afea8f48d60f024
+        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1
         with:
           version: 11.28.1
           runtime: node@22.23.2
@@ -89,7 +89,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up pnpm and Node.js
-        uses: pnpm/setup@fbda4c85fc2e1e08721cd8763afea8f48d60f024
+        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1
         with:
           version: 11.28.1
           runtime: node@22.23.2
@@ -241,7 +241,7 @@ jobs:
           node scripts/web3forms-staging.mjs record
 
       - name: Upload parked Worker identity
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: web3forms-staging-parked-worker-identity
           path: ${{ runner.temp }}/web3forms-staging/worker-identity.json
@@ -311,7 +311,7 @@ jobs:
 
       - name: Upload staging closure evidence
         if: always() && steps.closed_access.outcome == 'success'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: web3forms-staging-closure
           path: ${{ runner.temp }}/web3forms-staging/closure-receipt.json
@@ -320,7 +320,7 @@ jobs:
 
       - name: Upload protected staging receipt
         if: success() && steps.browser_receipt.outcome == 'success' && steps.closed_access.outcome == 'success'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: web3forms-staging-receipt
           path: |
