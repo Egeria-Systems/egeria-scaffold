@@ -45,6 +45,8 @@ const trackedAcceptedArtifacts = Object.freeze([
   "docs/implementation-evidence/2026-12-29-deployment-cloudflare-0.18.1-cleanup-recovery-receipt.md",
   "docs/implementation-evidence/2026-12-29-deployment-cloudflare-0.18.1-deployed-application-receipt.md",
   "docs/implementation-evidence/2026-12-29-deployment-cloudflare-0.18.1-fresh-scaffold-receipt.md",
+  "docs/implementation-evidence/2026-12-29-multilingual-0.1.1-existing-repository-lifecycle-receipt.md",
+  "docs/implementation-evidence/2026-12-29-multilingual-0.1.1-fresh-scaffold-receipt.md",
   "docs/implementation-evidence/persistence-standards-certification-receipt.md",
   "docs/implementation-evidence/released-standards-certification-receipt.md",
   "docs/implementation-evidence/retired-recipe-visuals/app-0.2.1/apps/web/tests/visual/home-visual.spec.ts-snapshots/home-desktop-chromium-linux.png",

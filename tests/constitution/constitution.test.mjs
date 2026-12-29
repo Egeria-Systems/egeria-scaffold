@@ -4646,7 +4646,7 @@ test("executable capability certification ownership is current", async () => {
   const taskPlanOverrides = new Map([
     ["background-job-delivery", "docs/superpowers/plans/2026-11-20-background-job-checked-attempt-certification-handoff.md"],
     ["deployment-cloudflare", "docs/superpowers/plans/2026-12-18-deployment-cloudflare-adapter-successor-certification.md"],
-    ["multilingual", `docs/superpowers/plans/capability-repairs/2026-11-18-multilingual-section-links-${compactLabel("gate", "-", "2")}.md`],
+    ["multilingual", "docs/superpowers/plans/2026-12-16-multilingual-certification.md"],
     ["standards", "docs/superpowers/plans/2026-12-12-released-standards-certification.md"],
   ]);
   for (const [identifier, record] of Object.entries(registry.records)) {
