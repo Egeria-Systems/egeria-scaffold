@@ -85,7 +85,7 @@ function createRecord(identifier) {
     taskPlan: identifier === "background-job-delivery"
       ? "docs/superpowers/plans/2026-11-20-background-job-checked-attempt-certification-handoff.md"
       : identifier === "multilingual"
-        ? ["docs/superpowers/plans/capability-repairs/2026-11-18-multilingual-section-links", "gate", "2.md"].join("-")
+        ? "docs/superpowers/plans/2026-12-16-multilingual-certification.md"
         : identifier === "deployment-cloudflare"
           ? "docs/superpowers/plans/2026-12-18-deployment-cloudflare-adapter-successor-certification.md"
           : identifier === "standards"
@@ -219,6 +219,7 @@ test("certification subjects bind the descriptor and required evidence", () => {
 test("current certification binds every generation subject to its renewal contract", () => {
   assert.deepEqual(Object.keys(committedRegistry.records), expectedIdentifiers);
   assert.equal(committedRegistry.records["deployment-cloudflare"].status, "certified");
+  assert.equal(committedRegistry.records.multilingual.status, "certified");
   assert.deepEqual(Object.keys(requiredEvidence), expectedIdentifiers);
   for (const [identifier, record] of Object.entries(committedRegistry.records)) {
     const expected = createRecord(identifier);

@@ -243,9 +243,30 @@
         "existing-repository-lifecycle",
         "fresh-scaffold"
       ],
-      "status": "pending",
-      "taskPlan": "docs/superpowers/plans/capability-repairs/2026-11-18-multilingual-section-links-gate-2.md",
-      "evidence": []
+      "status": "certified",
+      "taskPlan": "docs/superpowers/plans/2026-12-16-multilingual-certification.md",
+      "evidence": [
+        {
+          "kind": "existing-repository-lifecycle",
+          "path": "docs/implementation-evidence/2026-12-29-multilingual-0.1.1-existing-repository-lifecycle-receipt.md",
+          "outcome": "passed",
+          "revision": "4f0816582e3b34710f9102cbe366dec19e2cf12d",
+          "subject": {
+            "descriptorVersion": "0.1.1",
+            "behaviorContractDigest": "sha256:76f26b43ab7b952f23e472abde9958efe844b2f5730c4a7edb3d0a9acde27615"
+          }
+        },
+        {
+          "kind": "fresh-scaffold",
+          "path": "docs/implementation-evidence/2026-12-29-multilingual-0.1.1-fresh-scaffold-receipt.md",
+          "outcome": "passed",
+          "revision": "8c3d0f6da1986347c334a64b35906d569c8d5999",
+          "subject": {
+            "descriptorVersion": "0.1.1",
+            "behaviorContractDigest": "sha256:76f26b43ab7b952f23e472abde9958efe844b2f5730c4a7edb3d0a9acde27615"
+          }
+        }
+      ]
     },
     "observability": {
       "subject": {
