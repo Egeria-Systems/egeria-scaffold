@@ -512,7 +512,11 @@ async function checkStandingTransport(deadline: number) {
   ];
   try {
     const { stdout } = await execute(process.execPath, [join(workspace, "scripts", "clarity-unattended-staging.mjs"), "check-transport"], {
-      env: { NODE_ENV: "test", ...Object.fromEntries(metadata.map(name => [name, process.env[name]])) },
+      env: {
+        ...Object.fromEntries(metadata.map(name => [name, process.env[name]])),
+        NODE_ENV: "test",
+        APPLICATION_ENVIRONMENT: "staging",
+      },
       timeout: Math.min(remaining, 8_000), maxBuffer: 1024,
     });
     const until = Number(stdout.trim());
