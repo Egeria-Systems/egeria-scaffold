@@ -915,6 +915,40 @@ test("Deployment reconciliation requires the exact original cleanup receipts and
   }
 });
 
+test("Deployment reconciliation uses the original dispatch window for both predecessors", async t => {
+  const [workflow, mode, lane, inputs, prerequisites] = admissions.find(row => row[0] === deploy && row[1] === "reconcile");
+  const originalEnd = Date.parse(startsAt) - 60 * 60_000;
+  const originalStart = originalEnd - 60 * 60_000;
+  const utcSecond = instant => new Date(instant).toISOString().replace(/\.000Z$/u, "Z");
+  const originalWindowStart = utcSecond(originalStart);
+  const originalWindowEnd = utcSecond(originalEnd);
+  const reconciliationInputs = {
+    ...inputs,
+    reconciliation_scope: JSON.stringify({ ...JSON.parse(inputs.reconciliation_scope), originalWindowStart, originalWindowEnd }),
+  };
+  const current = await admittedCase(t, [workflow, mode, lane, reconciliationInputs, prerequisites]);
+  const baseline = current.content["actions/runs/1202"];
+  const exercise = current.content["actions/runs/1203"];
+  baseline.created_at = originalWindowStart;
+  exercise.created_at = utcSecond(originalEnd - 1_000);
+  const fresh = (await current.invoke()).result;
+  assert.equal(fresh.status, "ready_to_queue", JSON.stringify(fresh));
+
+  for (const [predecessor, prerequisite] of [[baseline, "deployment-baseline"], [exercise, "deployment-recovery"]]) {
+    const validCreatedAt = predecessor.created_at;
+    for (const createdAt of [utcSecond(originalStart - 1_000), originalWindowEnd, observed]) {
+      predecessor.created_at = createdAt;
+      const { result } = await current.invoke();
+      assert.deepEqual(result.blockers, ["prerequisite_unverified"]);
+      assert.deepEqual(result.missingPrerequisites, [prerequisite]);
+    }
+    predecessor.created_at = validCreatedAt;
+  }
+
+  const { result } = await current.invoke({ now: Date.parse(endsAt) - 24 * 60_000 });
+  assert.deepEqual(result.blockers, ["approval_window_unavailable"]);
+});
+
 test("the read-only Deployment closure path has no registry install dependency", async () => {
   const { createRequire } = await import("node:module");
   const require = createRequire(join(root, "packages/builder-core/package.json"));

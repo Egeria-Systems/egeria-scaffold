@@ -421,7 +421,7 @@ function matchingArtifacts(expected, refs, host, validUntil, revision) {
 }
 
 function verifyPredecessor(expected, refs, description, host, reviewerLogin, historicalContext) {
-  const { context, startsAt, endsAt, stage } = description;
+  const { context, endsAt, stage } = description;
   if (!positiveId(refs?.id) || !commit.test(refs.revision ?? "") ||
       (expected.id !== undefined && expected.id !== refs.id) ||
       refs.workflow !== expected.workflow || (expected.revision && refs.revision !== expected.revision) ||
@@ -445,7 +445,9 @@ function verifyPredecessor(expected, refs, description, host, reviewerLogin, his
     }
   }
   if (expected.validateReview) {
-    if (!(stamp(run.created_at) >= startsAt && stamp(run.created_at) < endsAt)) return false;
+    const dispatchWindow = expected.dispatchWindow ?? description;
+    const dispatchedAt = stamp(run.created_at);
+    if (!(dispatchedAt >= dispatchWindow.startsAt && dispatchedAt < dispatchWindow.endsAt)) return false;
     try {
       expected.validateReview(item.approvals, reviewerLogin);
     } catch {
