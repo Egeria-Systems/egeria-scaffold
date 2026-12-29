@@ -188,6 +188,7 @@ function deploymentCase(mode, inputs, revision) {
   }
   let priorRevision = revision;
   let priorApproval = inputs.authority_sha256;
+  let dispatchWindow;
   if (mode === "reconcile") {
     if (!inputs.exercise_confirmation_sha256 || !inputs.exercise_effects_sha256 || inputs.exercise_park_confirmation_sha256) return undefined;
     try {
@@ -195,6 +196,7 @@ function deploymentCase(mode, inputs, revision) {
       if (scope.originalRevision === revision) return undefined;
       priorRevision = scope.originalRevision;
       priorApproval = scope.originalApproval;
+      dispatchWindow = { startsAt: Date.parse(scope.originalWindowStart), endsAt: Date.parse(scope.originalWindowEnd) };
       exerciseFields.push("reconciliation_scope");
     } catch {
       return undefined;
@@ -205,7 +207,7 @@ function deploymentCase(mode, inputs, revision) {
   const requirements = [{ name: "deployment-authority", bind: authorityInputs }];
   if (baseline) requirements.push({ name: "deployment-baseline", bind: ["baseline_receipt_sha256"], leaseContinuity: mode === "exercise" ? "required" : undefined,
     runs: [{ workflow: combined, id: baseline, revision: priorRevision, title: deploymentTitle("baseline", priorApproval),
-      validateReview: requireStagingReview,
+      validateReview: requireStagingReview, dispatchWindow,
       artifacts: namedArtifacts("deployment-" + baseline + "-baseline-confirmation") }] });
   if (exercise) {
     const reconcile = mode === "reconcile";
@@ -215,7 +217,7 @@ function deploymentCase(mode, inputs, revision) {
       ...(inputs.exercise_effects_sha256 ? ["effects"] : [])];
     requirements.push({ name: "deployment-recovery", bind: exerciseFields, leaseContinuity: "required",
       runs: [{ workflow: combined, id: exercise, revision: priorRevision, conclusions: reconcile ? ["failure"] : recorded,
-        title: deploymentTitle("exercise", priorApproval), validateReview: requireStagingReview,
+        title: deploymentTitle("exercise", priorApproval), validateReview: requireStagingReview, dispatchWindow,
         artifacts: namedArtifacts(...names.map(name => "deployment-" + exercise + "-" + name)),
         validateArtifactInventory: artifacts => reconcile ? requireReconciliationArtifacts(artifacts, String(exercise)) :
           requireOriginalDeployArtifacts(artifacts, String(exercise), inputs.exercise_confirmation_sha256),
