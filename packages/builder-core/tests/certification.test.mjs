@@ -218,7 +218,7 @@ test("certification subjects bind the descriptor and required evidence", () => {
 
 test("current certification binds every generation subject to its renewal contract", () => {
   assert.deepEqual(Object.keys(committedRegistry.records), expectedIdentifiers);
-  assert.deepEqual(committedRegistry.records["deployment-cloudflare"], createRecord("deployment-cloudflare"));
+  assert.equal(committedRegistry.records["deployment-cloudflare"].status, "certified");
   assert.deepEqual(Object.keys(requiredEvidence), expectedIdentifiers);
   for (const [identifier, record] of Object.entries(committedRegistry.records)) {
     const expected = createRecord(identifier);

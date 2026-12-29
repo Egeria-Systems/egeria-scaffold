@@ -199,9 +199,40 @@
         "deployed-application",
         "fresh-scaffold"
       ],
-      "status": "pending",
+      "status": "certified",
       "taskPlan": "docs/superpowers/plans/2026-12-18-deployment-cloudflare-adapter-successor-certification.md",
-      "evidence": []
+      "evidence": [
+        {
+          "kind": "cleanup-recovery",
+          "path": "docs/implementation-evidence/2026-12-29-deployment-cloudflare-0.18.1-cleanup-recovery-receipt.md",
+          "outcome": "passed",
+          "revision": "fac05185796d0e6a96bf6af95deff0ede33a79c9",
+          "subject": {
+            "descriptorVersion": "0.18.1",
+            "behaviorContractDigest": "sha256:b480278a72ea222c55aca83402b54c6443a6cd7366185a4bfc87b52ee7eca22b"
+          }
+        },
+        {
+          "kind": "deployed-application",
+          "path": "docs/implementation-evidence/2026-12-29-deployment-cloudflare-0.18.1-deployed-application-receipt.md",
+          "outcome": "passed",
+          "revision": "60cf33083ae4848801860c6fa7a5d82b5b81af9b",
+          "subject": {
+            "descriptorVersion": "0.18.1",
+            "behaviorContractDigest": "sha256:b480278a72ea222c55aca83402b54c6443a6cd7366185a4bfc87b52ee7eca22b"
+          }
+        },
+        {
+          "kind": "fresh-scaffold",
+          "path": "docs/implementation-evidence/2026-12-29-deployment-cloudflare-0.18.1-fresh-scaffold-receipt.md",
+          "outcome": "passed",
+          "revision": "60cf33083ae4848801860c6fa7a5d82b5b81af9b",
+          "subject": {
+            "descriptorVersion": "0.18.1",
+            "behaviorContractDigest": "sha256:b480278a72ea222c55aca83402b54c6443a6cd7366185a4bfc87b52ee7eca22b"
+          }
+        }
+      ]
     },
     "multilingual": {
       "subject": {

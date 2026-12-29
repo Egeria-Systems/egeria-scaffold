@@ -47,6 +47,9 @@ docs/implementation-evidence/*
 !docs/implementation-evidence/2026-12-12-deployment-cloudflare-fresh-scaffold-receipt.md
 !docs/implementation-evidence/2026-12-12-observability-0.4.0-certification-receipt.md
 !docs/implementation-evidence/2026-12-16-site-routing-0.5.0-certification-receipt.md
+!docs/implementation-evidence/2026-12-29-deployment-cloudflare-0.18.1-cleanup-recovery-receipt.md
+!docs/implementation-evidence/2026-12-29-deployment-cloudflare-0.18.1-deployed-application-receipt.md
+!docs/implementation-evidence/2026-12-29-deployment-cloudflare-0.18.1-fresh-scaffold-receipt.md
 !docs/implementation-evidence/released-standards-certification-receipt.md
 !docs/implementation-evidence/retired-recipe-visuals/
 docs/review-packets/
