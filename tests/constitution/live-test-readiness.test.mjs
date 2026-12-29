@@ -1312,6 +1312,73 @@ test("a predecessor proof includes the digest available for its hosted artifact"
   assert.equal((await current.invoke()).result.status, "ready_to_queue");
 });
 
+test("manual Clarity reconciliation requires continuous custody, exact evidence and the native review", async t => {
+  const archived = [51398970756, clarityExercise, [
+    { id: 17693827356, name: "clarity-staging-parked-worker-identity",
+      metadata: { digest: "sha256:e39a58db7c4107e2fe052ab013993386d25d4159cb75fbb5a136f94a523b5730" } },
+    { id: 17692599588, name: "clarity-staging-closure",
+      metadata: { digest: "sha256:350ddeaef5399b8da868e1779d5791375334ad183f6e67da9d8083e017786ff8" } },
+  ], { head_sha: "86a015b6872785f32c9612fbef9581a55ae16ef8", conclusion: "failure" }];
+  const reconciliation = {
+    runId: 52570240082, jobId: 162680673549, headSha: "893349275d1f761279965bac06eb754ca390d124",
+    scopeSha256: "1c144d6031135f27712182261b5a872c3de051bb1878d7fb27ccdc5a47397c08",
+    preparationArtifact: { id: 18169294051, sha256: "82604ed1b4f31522d0e60754e4deb408c537ce1ac219247aa6369e1010dc7332" },
+    deploymentSha256: "e919b894a1a51723f6f7cf4d435d6e7b9d5039ceeb99160e65c235fe86b9f2a5",
+    versionSha256: "f8dc5d10a61edd294a79475483a650e837c70d03268ec2278eb7ec269df189e5",
+  };
+  const { id, sha256 } = reconciliation.preparationArtifact;
+  const failed = [reconciliation.runId, clarityExercise, [
+    { id, name: "clarity-staging-preparation", metadata: { digest: "sha256:" + sha256 } },
+  ], { head_sha: reconciliation.headSha, conclusion: "failure", display_title: "Clarity staging " + reconciliation.scopeSha256 }];
+  const bound = clarityInputs(clarityExercise, archived, { reconciliation_evidence: JSON.stringify(reconciliation) });
+  bound.predecessor_evidence = JSON.stringify({ ...JSON.parse(bound.predecessor_evidence), jobId: 158836462356 });
+  const current = await admittedCase(t, [clarityExercise, "exercise", integration, bound, [
+    [closureEvidence, [archived]], ["clarity-reconciliation", [failed], ["scope_sha256", "reconciliation_evidence"]],
+    ["clarity-settings"],
+  ]]);
+  const job = runId => current.content["actions/runs/" + runId + "/attempts/1/jobs?per_page=100"].jobs[0];
+  job(archived[0]).id = 158836462356;
+  const interruptedJob = job(failed[0]);
+  interruptedJob.id = reconciliation.jobId;
+  interruptedJob.steps = [
+    ...["Verify closed staging predecessor", "Prepare controlled Clarity candidate", "Upload controlled Clarity preparation proof"]
+      .map((name, index) => ({ name, status: "completed", number: 19 + index, conclusion: "success" })),
+    ...interruptedJob.steps.map((step, index) => ({ ...step, conclusion: index === 0 ? "failure" : "skipped" })),
+  ];
+  const released = await current.invoke();
+  assert.deepEqual(released.result.blockers, ["lease_unverified"]);
+  Object.assign(current.stage.lease, { state: "held", scopeSha256: scope, runId: failed[0] });
+  const { result: ready } = await current.invoke();
+  assert.equal(ready.status, "ready_to_queue", JSON.stringify(ready));
+
+  current.stage.lease.runId = archived[0];
+  assert.deepEqual((await current.invoke()).result.blockers, ["lease_unverified"]);
+  current.stage.lease.runId = failed[0];
+  const opened = interruptedJob.steps.find(step => step.name === "Open protected Worker route");
+  opened.conclusion = "success";
+  assert.ok((await current.invoke()).result.blockers.includes("prerequisite_unverified"));
+  opened.conclusion = "skipped";
+  const proof = current.stage.evidence["clarity-reconciliation"];
+  proof.inputDigests.reconciliation_evidence = hash("other replacement");
+  assert.ok((await current.invoke()).result.blockers.includes("prerequisite_unverified"));
+  proof.inputDigests.reconciliation_evidence = hash(bound.reconciliation_evidence);
+
+  setPending(current, ready.approvalKey);
+  current.content["actions/runs/" + currentRunId + "/jobs?filter=latest&per_page=100"] = { total_count: 3, jobs: [
+    { name: "verify-and-deploy", status: "queued", conclusion: null, run_attempt: 1 },
+    ...["contracts", "analytics"].map(group => ({ name: "Compiled CLI (" + group + ")", status: "completed",
+      conclusion: "success", run_attempt: 1 })),
+  ] };
+  const pending = await current.invoke();
+  assert.equal(pending.result.status, "awaiting_environment_review", JSON.stringify(pending.result));
+
+  const diagnosticRequest = await fixture(t);
+  diagnosticRequest.request.inputs.reconciliation_evidence = bound.reconciliation_evidence;
+  const diagnosticResult = (await diagnosticRequest.invoke()).result;
+  assert.equal(diagnosticResult.status, "blocked");
+  assert.equal(diagnosticResult.approvalKey, undefined);
+});
+
 test("both Clarity routes admit the retained closure and refuse unpinned predecessor evidence", async t => {
   const exercise = admissions.find(row => row[0] === clarityExercise);
   const inspection = admissions.find(row => row[0] === diagnostic);

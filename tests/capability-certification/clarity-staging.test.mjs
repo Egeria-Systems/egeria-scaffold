@@ -10,6 +10,8 @@ import {
   createClarityStagingWorker,
   parseClarityPredecessorEvidence,
   verifyClarityProtectedDispatch,
+  readClarityDispatchInputs,
+  verifyClarityPreparationArchive,
   readClarityBrowserReceipt,
   readClarityStagingPredecessor,
   readClarityTrafficCheckpoint,
@@ -76,6 +78,39 @@ const predecessorEvidence = JSON.stringify(descriptor);
 const context = { origin, revision, predecessorEvidence, before: Date.parse("2026-12-24T01:00:00Z"),
   reviewerId: 43, environmentId: 42 };
 const review = { state: "approved", user: { id: 43 }, environments: [{ name: "integration-test-deploy", id: 42 }] };
+
+const interruptedRun = {
+  runId: 52570240082, jobId: 162680673549, headSha: "893349275d1f761279965bac06eb754ca390d124",
+  scopeSha256: "1c144d6031135f27712182261b5a872c3de051bb1878d7fb27ccdc5a47397c08",
+  preparationArtifact: { id: 18169294051, sha256: "82604ed1b4f31522d0e60754e4deb408c537ce1ac219247aa6369e1010dc7332" },
+  deploymentSha256: "e919b894a1a51723f6f7cf4d435d6e7b9d5039ceeb99160e65c235fe86b9f2a5",
+  versionSha256: "f8dc5d10a61edd294a79475483a650e837c70d03268ec2278eb7ec269df189e5",
+};
+const interruptedPredecessor = {
+  runId: 51398970756, headSha: "86a015b6872785f32c9612fbef9581a55ae16ef8", jobId: 158836462356,
+  parkedArtifact: { id: 17693827356, sha256: "e39a58db7c4107e2fe052ab013993386d25d4159cb75fbb5a136f94a523b5730" },
+  closureArtifact: { id: 17692599588, sha256: "350ddeaef5399b8da868e1779d5791375334ad183f6e67da9d8083e017786ff8" },
+};
+
+test("the protected inputs bind reconciliation to the exact failed run, archive, parked pair and original predecessor", () => {
+  const env = {
+    GITHUB_REPOSITORY: repository, GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_RUN_ATTEMPT: "1", GITHUB_RUN_ID: "52580000000", GITHUB_SHA: revision, EXPECTED_REVISION: revision,
+    SCOPE_SHA256: "d".repeat(64), ALLOW_SAME_REVISION: "false",
+    PREDECESSOR_EVIDENCE: JSON.stringify(interruptedPredecessor), RECONCILIATION_EVIDENCE: JSON.stringify(interruptedRun),
+  };
+  assert.deepEqual(readClarityDispatchInputs(env).reconciliation, interruptedRun);
+  const invalid = { code: "CLARITY_STAGING_RECONCILIATION_INVALID" };
+  for (const change of [
+    { PREDECESSOR_EVIDENCE: predecessorEvidence },
+    { RECONCILIATION_EVIDENCE: JSON.stringify({ ...interruptedRun, runId: interruptedRun.runId - 1 }) },
+    { RECONCILIATION_EVIDENCE: JSON.stringify({ ...interruptedRun, versionSha256: "e".repeat(64) }) },
+    { RECONCILIATION_EVIDENCE: JSON.stringify({ ...interruptedRun, preparationArtifact: { ...interruptedRun.preparationArtifact, id: 1 } }) },
+    { ALLOW_SAME_REVISION: "true" },
+    { GITHUB_SHA: interruptedRun.headSha, EXPECTED_REVISION: interruptedRun.headSha },
+  ]) assert.throws(() => readClarityDispatchInputs({ ...env, ...change }), invalid);
+  assert.equal(readClarityDispatchInputs({ ...env, RECONCILIATION_EVIDENCE: "" }).reconciliation, undefined);
+});
 
 function evidenceFixture({ run = predecessor, closed = closure, ancestor = true, changeJobs = result => result } = {}) {
   const downloads = [];
@@ -180,31 +215,166 @@ test("an open, replaced, secret-bearing or anonymously accessible Worker cannot 
   }
 });
 
-test("deployment recording uses the same parked predecessor binding before checking its replacement", async () => {
+test("reconciliation verifies historical evidence before reading and admitting only the closed replacement", async () => {
+  const hash = value => createHash("sha256").update(value).digest("hex");
+  const replacement = { name: parked.worker.name, deploymentId: "33333333-3333-4333-8333-333333333333",
+    versionId: "44444444-4444-4444-8444-444444444444" };
+  const reconciliation = { ...interruptedRun, deploymentSha256: hash(replacement.deploymentId),
+    versionSha256: hash(replacement.versionId) };
+  const failed = { ...predecessor, id: reconciliation.runId, head_sha: reconciliation.headSha,
+    display_title: "Clarity staging " + reconciliation.scopeSha256, created_at: "2026-12-29T17:02:45Z",
+    updated_at: "2026-12-29T18:09:28Z" };
+  const steps = [
+    ...["Verify closed staging predecessor", "Prepare controlled Clarity candidate", "Upload controlled Clarity preparation proof"]
+      .map((name, index) => ({ name, status: "completed", number: 15 + index, conclusion: "success" })),
+    ...protectedSteps.map((step, index) => ({ ...step, conclusion: index ? "skipped" : "failure" })),
+  ];
+  const baseline = evidenceFixture();
+  let verifiedArchive = false;
+  let rejectArchive = false;
+  let active = replacement;
+  let percent = 100;
+  let route = { enabled: false, previews_enabled: false };
+  let secrets = [];
+  const evidence = { ...baseline,
+    readRun: id => id === String(failed.id) ? failed : baseline.readRun(id),
+    requireAncestor: head => head === failed.head_sha || baseline.requireAncestor(head),
+    readAttemptJobs: (id, attempt) => id === failed.id ? { total_count: 1, jobs: [{
+      id: reconciliation.jobId, name: "verify-and-deploy", run_id: failed.id, run_attempt: attempt,
+      head_sha: failed.head_sha, status: "completed", conclusion: "failure", steps,
+    }] } : baseline.readAttemptJobs(id, attempt),
+    async verifyPreparationArchive(run, reference) {
+      assert.equal(run, failed);
+      assert.deepEqual(reference, reconciliation.preparationArtifact);
+      if (rejectArchive) throw new Error("archive did not match");
+      verifiedArchive = true;
+    },
+  };
+  const worker = createClarityStagingWorker({ origin, revision, reconciliation, accountId: "1".repeat(32),
+    deploymentToken: "synthetic", anonymousFetch: async () => new Response(null, { status: 403 }),
+    async controlPlaneFetch(url, { method = "GET" }) {
+      assert.equal(verifiedArchive, true);
+      assert.equal(method, "GET");
+      const path = new URL(url).pathname;
+      const result = path.endsWith("/deployments") ? { deployments: [{ id: active.deploymentId,
+        created_on: failed.updated_at, versions: [{ version_id: active.versionId, percentage: percent }] }] }
+        : path.endsWith("/workers/subdomain") ? { subdomain: "sample-stage" }
+        : path.endsWith("/subdomain") ? route : path.endsWith("/secrets") ? secrets : {};
+      return Response.json({ success: true, result });
+    },
+  });
+  const next = { ...context, before: Date.parse("2026-12-29T21:10:00Z") };
+  rejectArchive = true;
+  await assert.rejects(worker.admit(next, evidence), /archive did not match/u);
+  assert.equal(verifiedArchive, false);
+  rejectArchive = false;
+  const recovered = await worker.admit(next, evidence);
+  assert.deepEqual(recovered, { ...parked, headSha: failed.head_sha, worker: replacement });
+  const changed = { ...recovered, worker: { ...replacement, deploymentId: parked.worker.deploymentId } };
+  await assert.rejects(worker.verifyClosed(changed), { code: "CLARITY_STAGING_RECONCILIATION_INVALID" });
+  active = changed.worker;
+  await assert.rejects(worker.admit(next, evidence), { code: "CLARITY_STAGING_RECONCILIATION_INVALID" });
+  active = replacement;
+  percent = 50;
+  await assert.rejects(worker.admit(next, evidence), { code: "CLARITY_STAGING_RECONCILIATION_INVALID" });
+  percent = 100;
+  route = { enabled: true, previews_enabled: false };
+  await assert.rejects(worker.admit(next, evidence), { code: "OBSERVABILITY_STAGING_WORKER_INVALID" });
+  route = { enabled: false, previews_enabled: false };
+  secrets = [{ name: "SYNTHETIC_SECRET", type: "secret_text" }];
+  await assert.rejects(worker.admit(next, evidence), { code: "OBSERVABILITY_STAGING_WORKER_INVALID" });
+});
+
+test("the preparation archive download verifies the sealed bytes and drops credentials on the approved redirect", async () => {
+  const bytes = Buffer.from("sealed preparation archive fixture");
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  const reference = { id: 23, sha256: digest };
+  const run = { id: 123, head_sha: revision };
+  const record = { id: reference.id, name: "clarity-staging-preparation", expired: false,
+    expires_at: new Date(Date.now() + 60_000).toISOString(), size_in_bytes: bytes.length, digest: "sha256:" + digest,
+    workflow_run: { id: run.id, head_sha: revision, head_branch: "main" } };
+  let artifactBytes = bytes;
+  const requests = [];
+  async function request(input, options) {
+    const url = new URL(input);
+    requests.push(url.hostname);
+    if (url.pathname.endsWith("/zip")) {
+      assert.equal(options.redirect, "manual");
+      return new Response(null, { status: 302, headers: { location: "https://artifact.example.net/sealed" } });
+    }
+    if (url.hostname === "artifact.example.net") {
+      assert.equal(options.headers, undefined);
+      return new Response(artifactBytes, { headers: { "content-length": String(bytes.length) } });
+    }
+    assert.equal(options.headers.Authorization, "Bearer synthetic");
+    return Response.json({ total_count: 1, artifacts: [record] });
+  }
+  await verifyClarityPreparationArchive("synthetic", run, reference, request);
+  assert.deepEqual(requests, ["api.github.com", "api.github.com", "artifact.example.net"]);
+  artifactBytes = Buffer.alloc(bytes.length);
+  await assert.rejects(verifyClarityPreparationArchive("synthetic", run, reference, request),
+    { code: "CLARITY_STAGING_RECONCILIATION_INVALID" });
+});
+
+function deployEvent(versionId, overrides = {}) {
+  return JSON.stringify({ type: "deploy", version: 1, worker_name: "integration-test-deploy", version_id: versionId,
+    wrangler_environment: "staging", ...overrides }) + "\n";
+}
+
+test("deployment recording uses the machine-reported version and retries only the unchanged parked pair", async () => {
   const current = { name: "integration-test-deploy", deploymentId: "33333333-3333-4333-8333-333333333333",
     versionId: "44444444-4444-4444-8444-444444444444" };
   const seen = [];
+  const deployments = [];
+  let route = { enabled: false, previews_enabled: false };
   const worker = createClarityStagingWorker({
     origin, revision, predecessorHead: predecessor.head_sha, accountId: "1".repeat(32), deploymentToken: "synthetic",
     controlPlaneFetch: async (url, { method = "GET" }) => {
       assert.equal(method, "GET");
       const path = new URL(url).pathname;
       seen.push(path);
+      const active = path.endsWith("/deployments") ? deployments.shift() ?? current : current;
       const result = path.endsWith("/deployments") ? { deployments: [{
-        id: current.deploymentId, created_on: "2026-12-11T16:30:00Z",
-        versions: [{ version_id: current.versionId, percentage: 100 }],
+        id: active.deploymentId, created_on: "2026-12-11T16:30:00Z",
+        versions: [{ version_id: active.versionId, percentage: 100 }],
       }] } : path.endsWith("/workers/subdomain") ? { subdomain: "sample-stage" }
-        : path.endsWith("/subdomain") ? { enabled: false, previews_enabled: false } : [];
+        : path.endsWith("/subdomain") ? route : [];
       return Response.json({ success: true, result });
     },
   });
-  const deployOutput = "Current Version ID: " + current.versionId;
+  const deployOutput = deployEvent(current.versionId);
   const obsolete = { ...parked, headSha: "e54ab959bfa9397e1ae18ad1839b1abcdd6800cd" };
   await assert.rejects(worker.record(obsolete, deployOutput), { code: "OBSERVABILITY_STAGING_WORKER_INVALID" });
   await assert.rejects(worker.verifyClosed(obsolete), { code: "OBSERVABILITY_STAGING_WORKER_INVALID" });
   assert.deepEqual(seen, []);
   assert.deepEqual(await worker.record(parked, deployOutput), { ...parked, headSha: revision, worker: current });
-  assert.equal(seen.length, 7);
+  const deploymentReads = () => seen.filter(path => path.endsWith("/deployments")).length;
+  const settledReads = deploymentReads();
+  assert.ok(settledReads > 0);
+
+  seen.length = 0;
+  deployments.push(parked.worker, parked.worker, current);
+  assert.deepEqual((await worker.record(parked, deployOutput)).worker, current);
+  assert.equal(deploymentReads(), settledReads + 2);
+
+  seen.length = 0;
+  deployments.push({ ...parked.worker, deploymentId: "55555555-5555-4555-8555-555555555555" });
+  await assert.rejects(worker.record(parked, deployOutput), { code: "CLARITY_STAGING_DEPLOYMENT_BINDING_INVALID" });
+  assert.equal(deploymentReads(), 1);
+
+  seen.length = 0;
+  const competingRollout = { ...current, deploymentId: "66666666-6666-4666-8666-666666666666" };
+  deployments.push(current, competingRollout, competingRollout);
+  await assert.rejects(worker.record(parked, deployOutput), { code: "CLARITY_STAGING_PARKED_READBACK_INVALID" });
+  assert.equal(deploymentReads(), 3);
+
+  route = { enabled: false, previews_enabled: true };
+  await assert.rejects(worker.record(parked, deployOutput), { code: "CLARITY_STAGING_PARKED_READBACK_INVALID" });
+  seen.length = 0;
+  for (const output of ["", deployOutput + deployOutput, deployEvent(current.versionId, { wrangler_environment: "production" })]) {
+    await assert.rejects(worker.record(parked, output), { code: "CLARITY_STAGING_DEPLOYMENT_VERSION_OUTPUT_INVALID" });
+  }
+  assert.deepEqual(seen, []);
 });
 
 async function replacementCommands(t) {
@@ -898,6 +1068,17 @@ test("the protected runner requires its first current main dispatch and excludes
       { total_count: 1, workflow_runs: [{ id: 7633, display_title: title }] }; } },
   ]) await assert.rejects(verifyClarityProtectedDispatch(dispatch, workflow, { ...baseline, ...changes }, deadline));
   await assert.rejects(verifyClarityProtectedDispatch({ ...dispatch, currentRunId: descriptor.runId }, workflow, baseline, deadline));
+
+  const recovery = { ...dispatch, reconciliation: interruptedRun };
+  const otherScope = { ...current, id: currentRunId - 1, display_title: "Clarity staging " + "e".repeat(64) };
+  const recoveryHistory = rows => async name => name === workflow
+    ? { total_count: rows.length, workflow_runs: rows } : baseline.readWorkflowRuns(name);
+  await verifyClarityProtectedDispatch(recovery, workflow, {
+    ...baseline, readWorkflowRuns: recoveryHistory([current, otherScope]),
+  }, deadline);
+  await assert.rejects(verifyClarityProtectedDispatch(recovery, workflow, {
+    ...baseline, readWorkflowRuns: recoveryHistory([current, { ...otherScope, display_title: title }]),
+  }, deadline), { code: "CLARITY_STAGING_DISPATCH_INVALID" });
 });
 
 test("same-revision protected dispatch requires the exact prior certification history", async () => {

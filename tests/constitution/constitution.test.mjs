@@ -2981,7 +2981,9 @@ test("the Clarity workflow cannot deploy without its compiled checks, exact pred
   const firstAttempt = "github.repository == 'Egeria-Systems/egeria-scaffold' && github.ref == 'refs/heads/main' && github.run_attempt == '1'";
   assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
   const { inputs } = workflow.on.workflow_dispatch;
-  assert.deepEqual(Object.keys(inputs), ["expected_revision", "scope_sha256", "predecessor_evidence", "allow_same_revision"]);
+  assert.deepEqual(Object.keys(inputs), ["expected_revision", "scope_sha256", "predecessor_evidence", "reconciliation_evidence", "allow_same_revision"]);
+  assert.equal(inputs.reconciliation_evidence.required, false);
+  assert.equal(inputs.reconciliation_evidence.type, "string");
   for (const input of ["expected_revision", "scope_sha256", "predecessor_evidence"]) {
     assert.equal(inputs[input].required, true);
     assert.equal(inputs[input].type, "string");
@@ -3010,6 +3012,7 @@ test("the Clarity workflow cannot deploy without its compiled checks, exact pred
   assert.deepEqual(protectedJob.environment, { name: "integration-test-deploy", url: "${{ vars.DEPLOY_URL }}" });
   assert.deepEqual(protectedJob.permissions, { actions: "read", contents: "read" });
   assert.equal(protectedJob["timeout-minutes"], 60);
+  assert.equal(protectedJob.env.RECONCILIATION_EVIDENCE, "${{ inputs.reconciliation_evidence }}");
   assert.doesNotMatch(JSON.stringify(protectedJob.env), /runner\.|secrets\.|github\.token/u);
 
   const access = ["CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET"];
@@ -3060,7 +3063,7 @@ test("the Clarity workflow cannot deploy without its compiled checks, exact pred
   assert.match(deploy,
     /(?:^|\n)node scripts\/clarity-staging\.mjs verify-closed\n\(\s+unset CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_DEPLOY_API_TOKEN GITHUB_TOKEN[\s\S]+check:prepared-artifact verify staging[\s\S]+remote_main="\$\(git ls-remote --exit-code origin refs\/heads\/main\)"\s+test "\$remote_main" = "\$EXPECTED_REVISION"\$'\\t'refs\/heads\/main[\s\S]+opennextjs-cloudflare deploy --env staging --name integration-test-deploy[\s\S]+--x-provision=false --x-auto-create=false[\s\S]+clarity-staging\.mjs record/u);
   assert.match(deploy,
-    /WRANGLER_DEPLOY_LOG="\$EVIDENCE_DIRECTORY\/wrangler-deploy\.log"\s+trap 'rm -f "\$DEPLOY_LOG" "\$WRANGLER_DEPLOY_LOG"' EXIT\s+unset GITHUB_TOKEN\s+if ! WRANGLER_LOG_PATH="\$WRANGLER_DEPLOY_LOG"/u);
+    /WRANGLER_DEPLOY_OUTPUT="\$EVIDENCE_DIRECTORY\/wrangler-deploy\.jsonl"\s+trap 'rm -f "\$DEPLOY_LOG" "\$WRANGLER_DEPLOY_LOG" "\$WRANGLER_DEPLOY_OUTPUT"' EXIT\s+unset GITHUB_TOKEN\s+if ! WRANGLER_LOG_PATH="\$WRANGLER_DEPLOY_LOG"[\s\\]+WRANGLER_OUTPUT_FILE_PATH="\$WRANGLER_DEPLOY_OUTPUT"/u);
   const failedRead = [
     "node() {",
     '  [[ "$*" == "scripts/clarity-staging.mjs verify-closed" ]] || return 98',
