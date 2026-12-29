@@ -1,8 +1,9 @@
 import { requireD1ScheduleWindow } from "../application-persistence-staging.mjs";
 import { requireQueueContinuationArtifacts } from "../background-job-delivery-staging-predecessor.mjs";
 import {
-  clarityCertificationWorkflow, clarityPredecessorArtifacts, clarityPreflightWorkflow, clarityRunTitle, clarityWorkflows,
-  parseClarityPredecessorEvidence, verifyClarityPredecessorRun,
+  clarityCertificationWorkflow, clarityPredecessorArtifacts, clarityPreflightWorkflow, clarityPreparationArtifact, clarityRunTitle,
+  clarityWorkflows, parseClarityPredecessorEvidence, parseClarityReconciliationEvidence,
+  verifyClarityPredecessorRun, verifyClarityReconciliationRun,
 } from "../clarity-staging.mjs";
 import { parseStagingReconciliationScope, reconciliationArtifactNames, requireOriginalDeployArtifacts,
   requireReconciliationArtifacts, requireStagingReview } from "../deployment-cloudflare-staging.mjs";
@@ -226,7 +227,16 @@ function deploymentCase(mode, inputs, revision) {
   return requirements;
 }
 
-function clarityCase(mode, inputs, scopeSha256) {
+function requireClarityArchives(inventory, artifacts) {
+  for (const { id, name, digest } of artifacts) {
+    const matching = inventory.filter(item => item?.id === id || item?.name === name);
+    if (matching.length !== 1 || matching[0].id !== id || matching[0].name !== name || matching[0].digest !== digest) {
+      throw new Error("CLARITY_STAGING_PREDECESSOR_INVALID");
+    }
+  }
+}
+
+function clarityCase(mode, inputs, { scopeSha256, revision }) {
   if (inputs.scope_sha256 !== scopeSha256 || !/^[a-f0-9]{64}$/u.test(inputs.scope_sha256 ?? "") ||
       typeof inputs.allow_same_revision !== "boolean" ||
       (inputs.inspect_provider_tag === true && inputs.inspect_application_documents === true) ||
@@ -234,11 +244,15 @@ function clarityCase(mode, inputs, scopeSha256) {
       (inputs.inspect_worker_trace === true &&
         (inputs.inspect_application_documents !== true || inputs.inspect_provider_tag !== false))) return undefined;
   let descriptor;
+  let reconciliation;
   try {
     descriptor = parseClarityPredecessorEvidence(inputs.predecessor_evidence);
+    reconciliation = parseClarityReconciliationEvidence(inputs.reconciliation_evidence,
+      inputs.predecessor_evidence, revision, inputs.allow_same_revision);
   } catch {
     return undefined;
   }
+  if (reconciliation && mode !== "exercise") return undefined;
   const artifacts = [descriptor.parkedArtifact, descriptor.closureArtifact].map(({ id, sha256 }, index) =>
     ({ id, name: clarityPredecessorArtifacts[index], digest: "sha256:" + sha256 }));
   const requirement = {
@@ -248,19 +262,32 @@ function clarityCase(mode, inputs, scopeSha256) {
       workflow: clarityCertificationWorkflow, id: descriptor.runId, revision: descriptor.headSha,
       conclusions: ["success", "failure"], strictAncestor: !inputs.allow_same_revision, artifacts,
       validateArtifactInventory(inventory) {
-        for (const { id, name, digest } of artifacts) {
-          const matching = inventory.filter(item => item?.id === id || item?.name === name);
-          if (matching.length !== 1 || matching[0].id !== id || matching[0].name !== name || matching[0].digest !== digest) {
-            throw new Error("CLARITY_STAGING_PREDECESSOR_INVALID");
-          }
-        }
+        requireClarityArchives(inventory, artifacts);
       },
       validateHistoricalRun(item, context) {
         verifyClarityPredecessorRun(item, { ...context, descriptor, allowSameRevision: inputs.allow_same_revision });
       },
     }],
   };
-  return [requirement, ...(mode === "exercise" || inputs.inspect_provider_tag === true ? [{ name: "clarity-settings" }] : [])];
+  const requirements = [requirement];
+  if (reconciliation) {
+    const { runId, headSha, preparationArtifact: { id, sha256 } } = reconciliation;
+    const prepared = [{ id, name: clarityPreparationArtifact, digest: "sha256:" + sha256 }];
+    requirements.push({
+      name: "clarity-reconciliation",
+      bind: ["scope_sha256", "reconciliation_evidence"],
+      leaseContinuity: "required",
+      custodyRunId: runId,
+      runs: [{
+        workflow: clarityCertificationWorkflow, id: runId, revision: headSha, strictAncestor: true,
+        conclusions: ["failure"], artifacts: prepared,
+        validateArtifactInventory(inventory) { requireClarityArchives(inventory, prepared); },
+        validateHistoricalRun(item, context) { verifyClarityReconciliationRun(item, { ...context, reconciliation }); },
+      }],
+    });
+  }
+  if (mode === "exercise" || inputs.inspect_provider_tag === true) requirements.push({ name: "clarity-settings" });
+  return requirements;
 }
 
 export function liveTestCase(workflow, mode, inputs, times) {
@@ -285,7 +312,7 @@ export function liveTestCase(workflow, mode, inputs, times) {
       break;
     case clarityCertificationWorkflow:
     case clarityPreflight:
-      requirements = clarityCase(mode, inputs, times.scopeSha256);
+      requirements = clarityCase(mode, inputs, times);
       break;
     case "synthetic-client-journey.yml":
       if (!/^[a-f0-9]{32}$/u.test(inputs.cloudflare_web_analytics_site_token)) return undefined;

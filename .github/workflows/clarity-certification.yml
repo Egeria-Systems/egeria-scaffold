@@ -16,6 +16,10 @@ on:
         description: Canonical JSON descriptor of the verified closed Clarity run and its two archives
         required: true
         type: string
+      reconciliation_evidence:
+        description: Exact descriptor of the independently verified closed replacement from the interrupted attempt
+        required: false
+        type: string
       allow_same_revision:
         description: Permit an earlier closed run at this revision only when explicitly reviewed for this scope
         type: boolean
@@ -119,6 +123,7 @@ jobs:
       EXPECTED_REVISION: ${{ inputs.expected_revision }}
       SCOPE_SHA256: ${{ inputs.scope_sha256 }}
       PREDECESSOR_EVIDENCE: ${{ inputs.predecessor_evidence }}
+      RECONCILIATION_EVIDENCE: ${{ inputs.reconciliation_evidence }}
       ALLOW_SAME_REVISION: ${{ inputs.allow_same_revision }}
     steps:
       - name: Check out repository
@@ -196,9 +201,11 @@ jobs:
           )
           DEPLOY_LOG="$EVIDENCE_DIRECTORY/deploy.log"
           WRANGLER_DEPLOY_LOG="$EVIDENCE_DIRECTORY/wrangler-deploy.log"
-          trap 'rm -f "$DEPLOY_LOG" "$WRANGLER_DEPLOY_LOG"' EXIT
+          WRANGLER_DEPLOY_OUTPUT="$EVIDENCE_DIRECTORY/wrangler-deploy.jsonl"
+          trap 'rm -f "$DEPLOY_LOG" "$WRANGLER_DEPLOY_LOG" "$WRANGLER_DEPLOY_OUTPUT"' EXIT
           unset GITHUB_TOKEN
           if ! WRANGLER_LOG_PATH="$WRANGLER_DEPLOY_LOG" \
+            WRANGLER_OUTPUT_FILE_PATH="$WRANGLER_DEPLOY_OUTPUT" \
             CLOUDFLARE_API_TOKEN="$CLOUDFLARE_DEPLOY_API_TOKEN" WRANGLER_SEND_METRICS=false NO_COLOR=1 FORCE_COLOR=0 \
             pnpm --dir "$CERTIFICATION_ROOT/apps/web" exec opennextjs-cloudflare deploy --env staging --name integration-test-deploy \
               -- --x-provision=false --x-auto-create=false > "$DEPLOY_LOG" 2>&1; then

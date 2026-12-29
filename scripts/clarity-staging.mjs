@@ -3,15 +3,16 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-import { updateAnalyticsCertificationWorkerRoute } from "./analytics-certification-provider-receipt.mjs";
+import { readAnalyticsCertificationWorkerDeployment, updateAnalyticsCertificationWorkerRoute } from "./analytics-certification-provider-receipt.mjs";
 import { verifyCalendlyAnonymousDenial, verifyCalendlyStagingReadiness } from "./booking-calendly-staging.mjs";
 import {
   createObservabilityStagingWorker,
   readGitHubEvidence,
-  readObservabilityDeployVersion,
   requireObservabilityStagingIdentity,
   requireObservabilityStagingOrigin,
+  selectObservabilityStagingArtifact,
 } from "./observability-staging-worker.mjs";
 
 const repository = "Egeria-Systems/egeria-scaffold";
@@ -20,10 +21,21 @@ export const clarityCertificationWorkflow = "clarity-certification.yml";
 export const clarityPreflightWorkflow = "clarity-staging-preflight-diagnostic.yml";
 export const clarityWorkflows = [clarityCertificationWorkflow, clarityPreflightWorkflow];
 export const clarityPredecessorArtifacts = ["clarity-staging-parked-worker-identity", "clarity-staging-closure"];
+export const clarityPreparationArtifact = "clarity-staging-preparation";
+const interruptedDeployment = {
+  runId: 52570240082, jobId: 162680673549, headSha: "893349275d1f761279965bac06eb754ca390d124",
+  scopeSha256: "1c144d6031135f27712182261b5a872c3de051bb1878d7fb27ccdc5a47397c08",
+  preparationArtifact: { id: 18169294051, sha256: "82604ed1b4f31522d0e60754e4deb408c537ce1ac219247aa6369e1010dc7332" },
+  deploymentSha256: "e919b894a1a51723f6f7cf4d435d6e7b9d5039ceeb99160e65c235fe86b9f2a5",
+  versionSha256: "f8dc5d10a61edd294a79475483a650e837c70d03268ec2278eb7ec269df189e5",
+};
+const interruptedPredecessorSha256 = "76b0970d34dfde1f94a2f8649f6e09ca89d68225583a5e39d3ad566848868cca";
 const clarityRunTitlePrefix = "Clarity staging ";
 const refusedBeforeOpening = "refused-before-opening";
 const revisionPattern = /^[0-9a-f]{40}$/u;
 const digestPattern = /^[0-9a-f]{64}$/u;
+const versionPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
+const stagingEvidenceLimit = 65_536;
 const positiveId = value => Number.isSafeInteger(value) && value > 0;
 
 function stagingError(reason) {
@@ -50,6 +62,14 @@ export function parseClarityPredecessorEvidence(input) {
     closureArtifact: { id: closureArtifact.id, sha256: closureArtifact.sha256 } };
   if (JSON.stringify(canonical) !== input) throw stagingError("PREDECESSOR_INVALID");
   return canonical;
+}
+
+export function parseClarityReconciliationEvidence(input, predecessorEvidence, revision, allowSameRevision) {
+  if (input === undefined || input === "") return undefined;
+  if (input !== JSON.stringify(interruptedDeployment) || typeof predecessorEvidence !== "string" ||
+      sha256(predecessorEvidence) !== interruptedPredecessorSha256 || allowSameRevision !== false ||
+      revision === interruptedDeployment.headSha) throw stagingError("RECONCILIATION_INVALID");
+  return JSON.parse(input);
 }
 
 function timestamp(value) {
@@ -82,7 +102,7 @@ function confirmedReview(approvals) {
   return { reviewerId: review.user.id, environmentId: environment.id };
 }
 
-function requireProtectedClosure(result, run, jobId) {
+function requireProtectedJob(result, run, jobId) {
   const jobs = result?.jobs;
   if (!Array.isArray(jobs) || result.total_count !== jobs.length || jobs.length > 100) {
     throw stagingError("PREDECESSOR_INVALID");
@@ -94,6 +114,22 @@ function requireProtectedClosure(result, run, jobId) {
       job.status !== "completed" || job.conclusion !== run.conclusion || !Array.isArray(job.steps)) {
     throw stagingError("PREDECESSOR_INVALID");
   }
+  return job;
+}
+
+function requireProtectedSteps(job, steps) {
+  let previous = 0;
+  for (const [name, conclusion] of steps) {
+    const matching = job.steps.filter(step => step?.name === name);
+    const step = matching[0];
+    if (matching.length !== 1 || !positiveId(step.number) || step.number <= previous ||
+        job.steps.filter(item => item?.number === step.number).length !== 1 ||
+        step.status !== "completed" || step.conclusion !== conclusion) throw stagingError("PREDECESSOR_INVALID");
+    previous = step.number;
+  }
+}
+
+function requireProtectedClosure(job, run) {
   const browserReceipt = run.conclusion === "success" ? "success" : "skipped";
   const preparation = "Upload controlled Clarity preparation proof";
   const open = "Open protected Worker route";
@@ -106,7 +142,7 @@ function requireProtectedClosure(result, run, jobId) {
     }
     openingDisposition = { runId: run.id, scopeSha256, revision: run.head_sha, outcome: refusedBeforeOpening };
   }
-  const required = [
+  requireProtectedSteps(job, [
     ...(refused || job.steps.some(step => step?.name === preparation) ? [[preparation, "success"]] : []),
     ["Deploy closed Worker", "success"],
     ["Upload parked Worker identity", "success"],
@@ -119,20 +155,11 @@ function requireProtectedClosure(result, run, jobId) {
     ["Upload staging closure evidence", "success"],
     ["Upload protected staging receipt", browserReceipt],
     ["Report protected traffic checkpoint", refused ? "skipped" : "success"],
-  ];
-  let previous = 0;
-  for (const [name, conclusion] of required) {
-    const matching = job.steps.filter(step => step?.name === name);
-    const step = matching[0];
-    if (matching.length !== 1 || !positiveId(step.number) || step.number <= previous ||
-        job.steps.filter(item => item?.number === step.number).length !== 1 ||
-        step.status !== "completed" || step.conclusion !== conclusion) throw stagingError("PREDECESSOR_INVALID");
-    previous = step.number;
-  }
+  ]);
   return openingDisposition;
 }
 
-export function verifyClarityPredecessorRun({ run, jobs, workflow, approvals }, {
+function requireHistoricalClarityJob({ run, jobs, workflow, approvals }, {
   descriptor, revision, before, reconciledAt = before, reviewerId, environmentId, allowSameRevision = false, currentRunId,
 }) {
   if (!matchesRun(run, descriptor.runId, descriptor.headSha, clarityCertificationWorkflow, workflow) ||
@@ -146,7 +173,30 @@ export function verifyClarityPredecessorRun({ run, jobs, workflow, approvals }, 
   }
   const review = confirmedReview(approvals);
   if (review.reviewerId !== reviewerId || review.environmentId !== environmentId) throw stagingError("REVIEW_UNCONFIRMED");
-  return requireProtectedClosure(jobs, run, descriptor.jobId);
+  return requireProtectedJob(jobs, run, descriptor.jobId);
+}
+
+export function verifyClarityPredecessorRun(historical, context) {
+  return requireProtectedClosure(requireHistoricalClarityJob(historical, context), historical.run);
+}
+
+export function verifyClarityReconciliationRun(historical, context) {
+  const { reconciliation } = context;
+  const { run } = historical;
+  const job = requireHistoricalClarityJob(historical, { ...context, descriptor: reconciliation, allowSameRevision: false });
+  if (run.conclusion !== "failure" || run.display_title !== clarityRunTitle(reconciliation.scopeSha256)) {
+    throw stagingError("RECONCILIATION_INVALID");
+  }
+  requireProtectedSteps(job, [
+    ["Verify closed staging predecessor", "success"],
+    ["Prepare controlled Clarity candidate", "success"],
+    ["Upload controlled Clarity preparation proof", "success"],
+    ["Deploy closed Worker", "failure"],
+    ...["Upload parked Worker identity", "Open protected Worker route", "Verify protected readiness",
+      "Test protected Clarity journey", "Record protected browser outcomes", "Close protected Worker route",
+      "Verify closed anonymous access", "Upload staging closure evidence", "Upload protected staging receipt",
+      "Report protected traffic checkpoint"].map(name => [name, "skipped"]),
+  ]);
 }
 
 export function clarityRunTitle(scopeSha256) {
@@ -170,19 +220,23 @@ export function hasClaritySameRevisionPredecessor(rows, prior, { runId, revision
 
 export function readClarityDispatchInputs(env) {
   const { GITHUB_RUN_ID: runId, GITHUB_SHA: revision, SCOPE_SHA256: scopeSha256,
-    PREDECESSOR_EVIDENCE: predecessorEvidence, ALLOW_SAME_REVISION: sameRevision } = env;
+    PREDECESSOR_EVIDENCE: predecessorEvidence, ALLOW_SAME_REVISION: sameRevision,
+    RECONCILIATION_EVIDENCE: reconciliationEvidence } = env;
   if (env.GITHUB_REPOSITORY !== repository || env.GITHUB_REF !== "refs/heads/main" ||
       env.GITHUB_EVENT_NAME !== "workflow_dispatch" || env.GITHUB_RUN_ATTEMPT !== "1" ||
       !/^[1-9][0-9]{0,15}$/u.test(runId ?? "") || !positiveId(Number(runId)) ||
       !revisionPattern.test(revision ?? "") || revision !== env.EXPECTED_REVISION || !digestPattern.test(scopeSha256 ?? "") ||
       !["true", "false"].includes(sameRevision)) throw stagingError("DISPATCH_INVALID");
   const descriptor = parseClarityPredecessorEvidence(predecessorEvidence);
+  const reconciliation = parseClarityReconciliationEvidence(reconciliationEvidence, predecessorEvidence, revision, sameRevision === "true");
   return { currentRunId: Number(runId), revision, scopeSha256, predecessorEvidence, descriptor,
-    allowSameRevision: sameRevision === "true" };
+    allowSameRevision: sameRevision === "true", ...(reconciliation ? { reconciliation } : {}) };
 }
 
 export async function verifyClarityProtectedDispatch(dispatch, workflow, evidence, now = Date.now()) {
-  if (!clarityWorkflows.includes(workflow)) throw stagingError("DISPATCH_INVALID");
+  if (!clarityWorkflows.includes(workflow) || (dispatch.reconciliation && workflow !== clarityCertificationWorkflow)) {
+    throw stagingError("DISPATCH_INVALID");
+  }
   const { currentRunId, revision, scopeSha256, descriptor } = dispatch;
   const run = await evidence.readRun(String(currentRunId));
   const [definition, currentMain, approvals, histories] = await Promise.all([
@@ -244,6 +298,45 @@ export async function readClarityStagingPredecessor(context, evidence) {
     return closed;
   } catch {
     throw stagingError("PREDECESSOR_INVALID");
+  }
+}
+
+async function verifyInterruptedDeployment(context, evidence) {
+  const { runId, headSha, preparationArtifact } = context.reconciliation;
+  const [run, jobs, workflow, approvals] = await Promise.all([
+    evidence.readRun(String(runId)), evidence.readAttemptJobs(runId, 1),
+    evidence.readWorkflow(clarityCertificationWorkflow), evidence.readApprovals(runId),
+  ]);
+  verifyClarityReconciliationRun({ run, jobs, workflow, approvals }, context);
+  if (!await evidence.requireAncestor(headSha)) throw stagingError("RECONCILIATION_INVALID");
+  await evidence.verifyPreparationArchive(run, preparationArtifact);
+}
+
+export async function verifyClarityPreparationArchive(token, run, reference, request = fetch) {
+  const base = "https://api.github.com/repos/" + repository + "/actions/";
+  const headers = { Authorization: "Bearer " + token, Accept: "application/vnd.github+json" };
+  const signal = AbortSignal.timeout(10_000);
+  try {
+    const list = await request(base + "runs/" + run.id + "/artifacts?name=" + clarityPreparationArtifact + "&per_page=100",
+      { headers, redirect: "error", signal });
+    if (!list.ok) throw stagingError("RECONCILIATION_INVALID");
+    const artifact = selectObservabilityStagingArtifact(await list.json(), run, clarityPreparationArtifact, reference.id);
+    if (artifact.digest !== "sha256:" + reference.sha256 || !(Date.parse(artifact.expires_at) > Date.now()) ||
+        !Number.isSafeInteger(artifact.size_in_bytes) || artifact.size_in_bytes < 22 ||
+        artifact.size_in_bytes > stagingEvidenceLimit) throw stagingError("RECONCILIATION_INVALID");
+    let response = await request(base + "artifacts/" + artifact.id + "/zip", { headers, redirect: "manual", signal });
+    if (response.status === 302) {
+      const url = URL.parse(response.headers.get("location") ?? "");
+      if (url?.protocol !== "https:" || url.username || url.password) throw stagingError("RECONCILIATION_INVALID");
+      response = await request(url, { redirect: "error", signal });
+    }
+    if (!response.ok || Number(response.headers.get("content-length")) !== artifact.size_in_bytes) {
+      throw stagingError("RECONCILIATION_INVALID");
+    }
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.length !== artifact.size_in_bytes || sha256(bytes) !== reference.sha256) throw stagingError("RECONCILIATION_INVALID");
+  } catch {
+    throw stagingError("RECONCILIATION_INVALID");
   }
 }
 
@@ -377,13 +470,45 @@ export function readClarityTrafficCheckpoint(value) {
   return checkpoint;
 }
 
-export function createClarityStagingWorker({ origin, revision, predecessorHead = revision, accountId, deploymentToken,
+function readClarityDeploymentVersion(output) {
+  const invalid = stagingError("DEPLOYMENT_VERSION_OUTPUT_INVALID");
+  if (typeof output !== "string" || Buffer.byteLength(output) > stagingEvidenceLimit) throw invalid;
+  let rows;
+  try {
+    rows = output.trim().split(/\r?\n/u).map(line => JSON.parse(line)).filter(value => value?.type === "deploy");
+  } catch {
+    throw invalid;
+  }
+  const [event] = rows;
+  if (rows.length !== 1 || event.version !== 1 || event.worker_name !== workerName ||
+      event.wrangler_environment !== "staging" || typeof event.version_id !== "string" ||
+      !versionPattern.test(event.version_id)) throw invalid;
+  return event.version_id;
+}
+
+export function createClarityStagingWorker({ origin, revision, predecessorHead = revision, reconciliation, accountId, deploymentToken,
   deploymentMetadataOnly = false, controlPlaneFetch = fetch, anonymousFetch = fetch }) {
   const { hostname } = requireObservabilityStagingOrigin(origin);
   const worker = createObservabilityStagingWorker({ origin, revision, accountId, deploymentToken, deploymentMetadataOnly, controlPlaneFetch });
+  const accountWorkers = "https://api.cloudflare.com/client/v4/accounts/" + accountId + "/workers";
+  const endpoint = accountWorkers + "/scripts/" + workerName;
+  const headers = { Authorization: "Bearer " + deploymentToken };
+
+  async function readDeployment(signal) {
+    const response = await controlPlaneFetch(endpoint + "/deployments", { headers, redirect: "error", signal });
+    if (!response.ok) throw stagingError("DEPLOYMENT_BINDING_INVALID");
+    return readAnalyticsCertificationWorkerDeployment(await response.json());
+  }
+
+  function requirePredecessor(previous) {
+    const identity = requireObservabilityStagingIdentity(previous, hostname, reconciliation?.headSha ?? predecessorHead);
+    if (reconciliation && (sha256(identity.worker.deploymentId) !== reconciliation.deploymentSha256 ||
+        sha256(identity.worker.versionId) !== reconciliation.versionSha256)) throw stagingError("RECONCILIATION_INVALID");
+    return identity;
+  }
 
   async function verifyClosed(previous) {
-    await worker.preflight(requireObservabilityStagingIdentity(previous, hostname, predecessorHead));
+    await worker.preflight(requirePredecessor(previous));
     await verifyCalendlyAnonymousDenial(origin, anonymousFetch);
   }
 
@@ -396,21 +521,58 @@ export function createClarityStagingWorker({ origin, revision, predecessorHead =
   return {
     async admit(dispatch, evidence) {
       const previous = await readClarityStagingPredecessor({ ...dispatch, origin, revision }, evidence);
-      await verifyClosed(previous);
-      return previous;
+      if (!reconciliation) {
+        await verifyClosed(previous);
+        return previous;
+      }
+      await verifyInterruptedDeployment({ ...dispatch, revision, reconciliation }, evidence);
+      const signal = AbortSignal.timeout(5_000);
+      const account = await controlPlaneFetch(accountWorkers + "/subdomain", { headers, redirect: "error", signal });
+      const accountInfo = account.ok ? await account.json() : null;
+      if (accountInfo?.success !== true || hostname !== workerName + "." + accountInfo.result?.subdomain + ".workers.dev") {
+        throw stagingError("RECONCILIATION_INVALID");
+      }
+      const active = await readDeployment(signal).catch(() => { throw stagingError("RECONCILIATION_INVALID"); });
+      if (active.deploymentId === previous.worker.deploymentId || active.versionId === previous.worker.versionId) {
+        throw stagingError("RECONCILIATION_INVALID");
+      }
+      const recovered = { ...previous, headSha: reconciliation.headSha, worker: active };
+      await verifyClosed(recovered);
+      return recovered;
     },
     verifyClosed,
     verifyParked,
     async record(previous, deployOutput) {
-      const identity = requireObservabilityStagingIdentity(previous, hostname, predecessorHead);
-      return worker.recordBaseline(identity.worker, readObservabilityDeployVersion(deployOutput));
+      const identity = requirePredecessor(previous);
+      const versionId = readClarityDeploymentVersion(deployOutput);
+      const signal = AbortSignal.timeout(5_000);
+      const checkpoint = reason => Object.assign(stagingError(reason), { deploymentVersionSha256: sha256(versionId) });
+      let active;
+      try {
+        active = await readDeployment(signal);
+        for (let attempt = 0; attempt < 2 && isDeepStrictEqual(active, identity.worker); attempt++) {
+          await delay(500, undefined, { signal });
+          active = await readDeployment(signal);
+        }
+      } catch {
+        throw checkpoint("DEPLOYMENT_BINDING_INVALID");
+      }
+      if (active.versionId !== versionId || versionId === identity.worker.versionId ||
+          active.deploymentId === identity.worker.deploymentId) throw checkpoint("DEPLOYMENT_BINDING_INVALID");
+      let recorded;
+      try {
+        recorded = await worker.recordBaseline(identity.worker, versionId);
+      } catch {
+        throw checkpoint("PARKED_READBACK_INVALID");
+      }
+      if (recorded.worker.deploymentId !== active.deploymentId) throw checkpoint("PARKED_READBACK_INVALID");
+      return recorded;
     },
     async open(deployment) {
       if (deploymentMetadataOnly) {
         return worker.openRetainedDocuments(requireObservabilityStagingIdentity(deployment, hostname, revision));
       }
       const identity = await verifyParked(deployment);
-      const endpoint = `https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/scripts/${workerName}`;
       const request = (url, options) => controlPlaneFetch(url, {
         ...options, redirect: "error", signal: AbortSignal.timeout(10_000),
       });
@@ -558,6 +720,7 @@ async function runCommand(command, env) {
   }
 
   const worker = createClarityStagingWorker({ origin, revision, predecessorHead: dispatch.descriptor.headSha,
+    reconciliation: dispatch.reconciliation,
     accountId: env.CLOUDFLARE_ACCOUNT_ID,
     deploymentToken: env.CLOUDFLARE_DEPLOY_API_TOKEN });
   switch (command) {
@@ -565,7 +728,9 @@ async function runCommand(command, env) {
       await mkdir(directory, { mode: 0o700 });
       const evidence = readGitHubEvidence(env.GITHUB_TOKEN, directory);
       const current = await verifyClarityProtectedDispatch(dispatch, clarityCertificationWorkflow, evidence);
-      await write("predecessor.json", await worker.admit(current, evidence));
+      await write("predecessor.json", await worker.admit(current, { ...evidence,
+        verifyPreparationArchive: (run, reference) => verifyClarityPreparationArchive(env.GITHUB_TOKEN, run, reference),
+      }));
       return;
     }
     case "verify-closed":
@@ -573,7 +738,8 @@ async function runCommand(command, env) {
       await worker.verifyClosed(await read("predecessor.json"));
       return;
     case "record": {
-      const output = await readBoundedFile(join(directory, "deploy.log"), 65_536);
+      const output = await readBoundedFile(join(directory, "wrangler-deploy.jsonl"), stagingEvidenceLimit)
+        .catch(() => { throw stagingError("DEPLOYMENT_VERSION_OUTPUT_INVALID"); });
       await write("worker-identity.json", await worker.record(await read("predecessor.json"), output));
       return;
     }
@@ -622,6 +788,9 @@ if (fileURLToPath(import.meta.url) === process.argv[1]) {
     const reason = /^(?:CLARITY|CALENDLY|OBSERVABILITY)_STAGING_([A-Z_]+)$/u.exec(error?.code ?? "")?.[1];
     if (process.argv[2] === "ready" && error?.code === "CALENDLY_STAGING_READINESS_UNVERIFIED" && error.readinessReport) {
       process.stderr.write("Clarity readiness checkpoint " + JSON.stringify(error.readinessReport) + "\n");
+    }
+    if (process.argv[2] === "record" && digestPattern.test(error?.deploymentVersionSha256 ?? "")) {
+      process.stderr.write("Clarity deployment checkpoint " + JSON.stringify({ versionSha256: error.deploymentVersionSha256 }) + "\n");
     }
     process.stderr.write(stagingError(reason ?? "OPERATION_FAILED").code + "\n");
     process.exitCode = 1;
