@@ -5,6 +5,7 @@ import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
+import { compiledGroupNames, manualClarityQualification } from "./lib/certification-qualification.mjs";
 import { readAnalyticsCertificationWorkerDeployment, updateAnalyticsCertificationWorkerRoute } from "./analytics-certification-provider-receipt.mjs";
 import { verifyCalendlyAnonymousDenial, verifyCalendlyStagingReadiness } from "./booking-calendly-staging.mjs";
 import {
@@ -622,7 +623,7 @@ function requirePassedSteps(env, names) {
   if (names.some(name => env[name] !== "success")) throw stagingError("EVIDENCE_INVALID");
 }
 
-export async function writeClarityPreparationProof(command, env, dispatch) {
+export async function writeClarityPreparationProof(command, env, dispatch, { manual = false } = {}) {
   const { revision, currentRunId, scopeSha256 } = dispatch;
   const { GITHUB_WORKSPACE: workspace, RUNNER_TEMP: runnerTemp } = env;
   const toolchain = { node: process.versions.node,
@@ -639,10 +640,14 @@ export async function writeClarityPreparationProof(command, env, dispatch) {
   const write = (name, receipt) => writeFile(join(runnerTemp, name), JSON.stringify(receipt) + "\n", { mode: 0o600, flag: "wx" });
   if (command === "compiled-proof") {
     const group = env.CLARITY_COMPILED_GROUP;
-    if (!["contracts", "analytics"].includes(group)) throw stagingError("EVIDENCE_INVALID");
-    requirePassedSteps(env, ["CLARITY_BUILDER_INSTALL", "CLARITY_BUILDER_BUILD", "CLARITY_COMPILED_TEST"]);
+    const groups = manual ? compiledGroupNames(manualClarityQualification.scopes) : ["contracts", "analytics"];
+    if (!groups.includes(group)) throw stagingError("EVIDENCE_INVALID");
+    const fixture = manual && group === "contracts";
+    requirePassedSteps(env, ["CLARITY_BUILDER_INSTALL", "CLARITY_BUILDER_BUILD", "CLARITY_COMPILED_TEST",
+      ...(fixture ? ["CLARITY_FIXTURE_CHECK"] : [])]);
     return write("clarity-compiled-" + group + ".json", { ...common, group,
-      checks: { frozenInstall: "passed", builderBuild: "passed", compiledTests: "passed" } });
+      checks: { frozenInstall: "passed", builderBuild: "passed", compiledTests: "passed",
+        ...(fixture ? { generatedTypecheck: "passed" } : {}) } });
   }
 
   requirePassedSteps(env, ["CLARITY_GENERATED_INSTALL", "CLARITY_GENERATED_PEERS",
@@ -673,7 +678,7 @@ async function runCommand(command, env) {
       revision !== env.EXPECTED_REVISION || !runnerTemp || !isAbsolute(runnerTemp)) throw stagingError("DISPATCH_INVALID");
 
   const dispatch = readClarityDispatchInputs(env);
-  if (command === "compiled-proof" || command === "prepared-proof") return writeClarityPreparationProof(command, env, dispatch);
+  if (command === "compiled-proof" || command === "prepared-proof") return writeClarityPreparationProof(command, env, dispatch, { manual: true });
   const { hostname } = requireObservabilityStagingOrigin(origin);
   const directory = join(runnerTemp, "clarity-staging");
   const read = async (name) => JSON.parse(await readBoundedFile(join(directory, name)));

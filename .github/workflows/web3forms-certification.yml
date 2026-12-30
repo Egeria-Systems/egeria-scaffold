@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [contracts, contact]
+        group: [contracts, contact-composition-and-preservation, contact-environment-profiles]
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -59,6 +59,10 @@ jobs:
         env:
           EGERIA_CLI_TEST_SCOPE: ${{ matrix.group }}
         run: pnpm --filter @egeria-systems/cli run test
+
+      - name: Check generated certification fixture
+        if: matrix.group == 'contracts'
+        run: node scripts/qualify-certification-fixture.mjs web3forms
 
   verify-and-deploy:
     needs: [verify-compiled-cli]

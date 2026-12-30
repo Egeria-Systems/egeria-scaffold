@@ -11,6 +11,7 @@ import { requireObservabilityStagingOrigin, selectObservabilityStagingArtifact }
 import { isAnalyticsWorkersDevHostname, requireAnalyticsStagingOrigin } from "./analytics-staging-origin.mjs";
 
 import { standingEnvironment, standingWorkflow } from "./clarity-standing-admission.mjs";
+import { manualClarityQualification, web3formsQualification } from "./certification-qualification.mjs";
 
 const shared = "test-deploy";
 const integration = "integration-test-deploy";
@@ -31,24 +32,38 @@ const combined = "deployment-cloudflare-certification.yml";
 const deployJob = "verify-and-deploy";
 const clarityPreflight = clarityPreflightWorkflow;
 
-// Input definitions, defaults and slot references come from the exact hosted workflow YAML.
+const withinProtection = reason => ({ jobs: [], reason });
+
+// Keep required qualification independent of the hosted YAML that implements it.
 export const liveTestRoutes = new Map([
-  ["compatibility-proof.yml", shared, [deployJob], ["deploy", "recover"]],
-  [analytics, integration, ["certify"], ["exercise", "cleanup"], true],
-  [observability, integration, [deployJob], ["exercise", "cleanup", "reconcile", "baseline"], true],
-  [calendly, integration, [deployJob], ["exercise"]],
-  [web3forms, integration, [deployJob], ["exercise"]],
-  [clarityCertificationWorkflow, integration, [deployJob], ["exercise"]],
-  [standingWorkflow, standingEnvironment, ["exercise", "verify-closure"], ["exercise"]],
-  [clarityPreflight, integration, ["inspect-preflight"], ["inspect"]],
-  ["synthetic-client-journey.yml", synthetic, [deployJob], ["exercise"]],
-  [topology, queue, ["inspect-topology"], ["inspect"]],
-  [queueExercise, queue, ["verify-and-exercise"], ["exercise"]],
-  ["background-job-delivery-continuation.yml", queue, ["continue-and-close"], ["continue"]],
-  [d1Baseline, d1, ["bootstrap", "readback"], ["bootstrap", "readback"]],
-  [d1Exercise, d1, [deployJob], ["exercise", "continue"]],
-  [combined, deployment, ["staging"], ["baseline", "exercise", "recover", "reconcile"], true],
-].map(([workflow, environment, jobs, cases, workflowMode = false]) => [workflow, { environment, jobs, cases, workflowMode }]));
+  ["compatibility-proof.yml", shared, [deployJob], ["deploy", "recover"],
+    withinProtection("The protected job owns the prepared deployment and recovery paths.")],
+  [analytics, integration, ["certify"], ["exercise", "cleanup"],
+    withinProtection("The protected analytics job owns the exact provider journey and cleanup."), true],
+  [observability, integration, [deployJob], ["exercise", "cleanup", "reconcile", "baseline"],
+    withinProtection("The protected job binds the retained Worker, provider checks and recovery."), true],
+  [calendly, integration, [deployJob], ["exercise"], { split: false,
+    scopes: ["contracts", "analytics", "contact", "booking-and-multilingual", "app-transitions", "foundation-optionals"] }],
+  [web3forms, integration, [deployJob], ["exercise"], web3formsQualification],
+  [clarityCertificationWorkflow, integration, [deployJob], ["exercise"], manualClarityQualification],
+  [standingWorkflow, standingEnvironment, ["exercise", "verify-closure"], ["exercise"], { standing: true }],
+  [clarityPreflight, integration, ["inspect-preflight"], ["inspect"],
+    withinProtection("The diagnostic inspects the exact protected Worker and provider scope.")],
+  ["synthetic-client-journey.yml", synthetic, [deployJob], ["exercise"],
+    withinProtection("The protected job owns the synthetic candidate preparation and journey.")],
+  [topology, queue, ["inspect-topology"], ["inspect"], withinProtection("The job inspects protected Queue topology.")],
+  [queueExercise, queue, ["verify-and-exercise"], ["exercise"],
+    withinProtection("The protected job verifies the Queue candidate and effects.")],
+  ["background-job-delivery-continuation.yml", queue, ["continue-and-close"], ["continue"],
+    withinProtection("Continuation reconciles protected Queue effects and closes the exact deployment.")],
+  [d1Baseline, d1, ["bootstrap", "readback"], ["bootstrap", "readback"],
+    withinProtection("The baseline and readback require the exact protected database.")],
+  [d1Exercise, d1, [deployJob], ["exercise", "continue"],
+    { jobs: [{ name: "qualify", steps: ["Verify the native scheduled witness and closed HTTP paths"] }] }],
+  [combined, deployment, ["staging"], ["baseline", "exercise", "recover", "reconcile"],
+    withinProtection("The protected job owns the release artifact and recovery of the exact provider resources."), true],
+].map(([workflow, environment, jobs, cases, qualification, workflowMode = false]) =>
+  [workflow, { environment, jobs, cases, qualification, workflowMode }]));
 
 export const activeStatuses = ["queued", "requested", "waiting", "in_progress", "pending"];
 

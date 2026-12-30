@@ -1138,6 +1138,29 @@ test("same-revision protected dispatch requires the exact prior certification hi
   assert.deepEqual(valid.reads, [String(currentRunId), String(prior.id)]);
 });
 
+test("credential-free qualification renders the bilingual app and its exact Clarity overlays", async t => {
+  const { renderQualificationFixture } = await import("../../scripts/qualify-certification-fixture.mjs");
+  const root = await mkdtemp(join(tmpdir(), "clarity-qualification-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const project = join(root, "project");
+  await renderQualificationFixture("clarity", project);
+  const { parseProjectYaml } = await import("../../packages/builder-core/dist/index.js");
+  const configuration = parseProjectYaml(await readFile(join(project, ".egeria/project.yaml"), "utf8"));
+  assert.equal(configuration.ok, true);
+  assert.equal(configuration.value.originProfile, "app");
+  assert.ok(configuration.value.selectedCapabilities.includes("multilingual"));
+  assert.deepEqual(configuration.value.capabilitySettings.analytics, {
+    consent: { policy: "explicit-opt-in" },
+    providers: { microsoftClarity: { audience: "not-directed-to-minors" } },
+    operationalIntegrations: {},
+  });
+  for (const file of ["clarity-provider.spec.ts", "clarity-tag-destinations.ts"]) {
+    assert.deepEqual(await readFile(join(project, "apps/web/tests/e2e", file)),
+      await readFile(join("tests/capability-certification/fixtures/analytics-provider", file)));
+  }
+  await assert.rejects(readFile(join(project, ".egeria/state.json")), { code: "ENOENT" });
+});
+
 test("preparation proof records observed sources, toolchain, outcomes and the prepared manifest without retaining inputs", async t => {
   const root = await mkdtemp(join(tmpdir(), "clarity-preparation-proof-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -1192,7 +1215,7 @@ test("preparation proof records observed sources, toolchain, outcomes and the pr
     CERTIFICATION_ROOT: generated, GENERATED_REVISION: second.revision,
     CLARITY_GENERATED_INSTALL: "success", CLARITY_GENERATED_PEERS: "success",
     CLARITY_GENERATED_AUDIT: "success", CLARITY_GENERATED_SIGNATURES: "success",
-    CLARITY_COMPILED_GROUP: "analytics", CLARITY_BUILDER_INSTALL: "success",
+    CLARITY_COMPILED_GROUP: "analytics-public-profiles", CLARITY_BUILDER_INSTALL: "success",
     CLARITY_BUILDER_BUILD: "success", CLARITY_COMPILED_TEST: "success" };
   const execute = (command, overrides = {}) => spawnSync(process.execPath, ["scripts/clarity-staging.mjs", command],
     { env: { ...proofEnv, ...overrides }, encoding: "utf8", timeout: 10_000 });
@@ -1216,8 +1239,24 @@ test("preparation proof records observed sources, toolchain, outcomes and the pr
   assert.equal(execute("compiled-proof", { CLARITY_COMPILED_TEST: "failure" }).status, 1);
   const compiled = execute("compiled-proof");
   assert.equal(compiled.status, 0, compiled.stderr);
-  const qualification = JSON.parse(await readFile(join(runner, "clarity-compiled-analytics.json"), "utf8"));
+  const qualification = JSON.parse(await readFile(join(runner, "clarity-compiled-analytics-public-profiles.json"), "utf8"));
   assert.deepEqual(qualification.builder, first);
-  assert.equal(qualification.group, "analytics");
-  assert.deepEqual(qualification.checks, { frozenInstall: "passed", builderBuild: "passed", compiledTests: "passed" });
+  assert.equal(qualification.group, "analytics-public-profiles");
+  const checks = { frozenInstall: "passed", builderBuild: "passed", compiledTests: "passed" };
+  assert.deepEqual(qualification.checks, checks);
+  assert.equal(execute("compiled-proof", { CLARITY_COMPILED_GROUP: "analytics" }).status, 1);
+  assert.equal(execute("compiled-proof", { CLARITY_COMPILED_GROUP: "contracts", CLARITY_FIXTURE_CHECK: "skipped" }).status, 1);
+  const contractsPath = join(runner, "clarity-compiled-contracts.json");
+  await assert.rejects(readFile(contractsPath), { code: "ENOENT" });
+  assert.equal(execute("compiled-proof", { CLARITY_COMPILED_GROUP: "contracts", CLARITY_FIXTURE_CHECK: "success" }).status, 0);
+  assert.deepEqual(JSON.parse(await readFile(contractsPath, "utf8")).checks, { ...checks, generatedTypecheck: "passed" });
+
+  const standing = spawnSync(process.execPath, ["--input-type=module", "--eval", `
+    import { writeClarityPreparationProof } from "./scripts/clarity-staging.mjs";
+    await writeClarityPreparationProof("compiled-proof", process.env, {
+      revision: process.env.GITHUB_SHA, currentRunId: 991, scopeSha256: process.env.SCOPE_SHA256,
+    });
+  `], { env: { ...proofEnv, CLARITY_COMPILED_GROUP: "analytics" }, encoding: "utf8", timeout: 10_000 });
+  assert.equal(standing.status, 0, standing.stderr);
+  assert.deepEqual(JSON.parse(await readFile(join(runner, "clarity-compiled-analytics.json"), "utf8")).checks, checks);
 });

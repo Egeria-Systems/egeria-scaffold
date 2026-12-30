@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { currentRunJob, verifiedQualification, workflowQualification } from "./certification-qualification.mjs";
 import { clarityCertificationWorkflow, clarityWorkflows, hasClaritySameRevisionPredecessor } from "../clarity-staging.mjs";
 import { allowedStagingSlots, approvalWindow, liveTestCase, liveTestRoutes, requiredHostedSlots, stagingConfigurationMatches } from "./live-test-routes.mjs";
 
@@ -117,30 +118,6 @@ function slotReferences(definition, job) {
   return { secrets: [...references.secrets].sort(), variables: [...references.vars].sort() };
 }
 
-function qualificationJobs(jobs, job) {
-  const dependencies = [job.needs ?? []].flat();
-  const names = [];
-  for (const id of dependencies) {
-    const prerequisite = jobs[id];
-    if (!prerequisite || prerequisite.environment) return undefined;
-    const name = prerequisite.name ?? id;
-    if (typeof name !== "string") return undefined;
-    const matrix = prerequisite.strategy?.matrix;
-    if (!matrix && !name.includes("$" + "{{")) {
-      names.push(name);
-      continue;
-    }
-    const group = /\$\{\{\s*matrix\.group\s*\}\}/u;
-    if (!matrix || Object.keys(matrix).length !== 1 || !Array.isArray(matrix.group) ||
-        matrix.group.length === 0 || matrix.group.length > 16 ||
-        new Set(matrix.group).size !== matrix.group.length ||
-        !matrix.group.every(value => typeof value === "string" && /^[a-z0-9-]+$/u.test(value)) ||
-        !group.test(name) || name.replace(group, "").includes("$" + "{{")) return undefined;
-    names.push(...matrix.group.map(value => name.replace(group, value)));
-  }
-  return new Set(names).size === names.length ? names : undefined;
-}
-
 export function describeRequest(request, staging, { definition, workflowSha256 }, revision, now) {
   const workflow = liveTestRoutes.get(request?.workflow);
   if (!workflow) return blocked(["unsupported_workflow"]);
@@ -192,13 +169,13 @@ export function describeRequest(request, staging, { definition, workflowSha256 }
   const selection = inputs && liveTestCase(request.workflow, request.case, inputs, { now, endsAt, revision, scopeSha256: request.scope.sha256 });
   const job = workflow.jobs.length === 1 ? workflow.jobs[0] : request.case;
   if (!workflow.jobs.includes(job)) return blocked(["workflow_contract_changed"], context);
-  const needs = qualificationJobs(definition.jobs, definition.jobs[job]);
+  const qualification = workflowQualification(definition, job, workflow.qualification);
   const jobName = definition.jobs[job].name ?? job;
-  if (!needs || typeof jobName !== "string" || jobName.includes("$" + "{{")) {
+  if (!qualification || typeof jobName !== "string" || jobName.includes("$" + "{{")) {
     return blocked(["workflow_contract_changed"], context);
   }
   return {
-    context: { ...context, case: request.case, job }, startsAt, endsAt, now, jobName, needs,
+    context: { ...context, case: request.case, job }, startsAt, endsAt, now, jobName, qualification,
     inputs: selection ? inputs : undefined, requirements: selection?.requirements ?? [],
     inputBlocker: inputs ? (selection ? undefined : "case_inputs_invalid") : "inputs_invalid", missingInputs,
     alternativeJobs: workflow.jobs.filter(name => name !== job).map(name => definition.jobs[name].name ?? name),
@@ -496,7 +473,7 @@ function checkEvidence(description, predecessors, blockers, reviewerLogin, histo
 }
 
 function checkExistingDispatch(description, hosted, approvalKey, window) {
-  const { request, startsAt, endsAt, stage, context, jobName, needs, alternativeJobs } = description;
+  const { request, startsAt, endsAt, stage, context, jobName, qualification, alternativeJobs } = description;
   const id = request.dispatch.runId;
   const run = hosted.dispatch;
   if (request.dispatch.approvalKey !== approvalKey || !matchingRun(run, id, context.workflow, context.revision) ||
@@ -509,14 +486,14 @@ function checkExistingDispatch(description, hosted, approvalKey, window) {
       !(stamp(run.created_at) >= startsAt && stamp(run.created_at) < endsAt)) return "dispatch_binding_unverified";
   const jobs = completeInventory(hosted.jobs, "jobs");
   const selected = jobs?.filter(job => job?.name === jobName) ?? [];
-  if (jobs?.some(job => needs.includes(job?.name) && job.run_attempt === 1 && job.status === "completed" &&
+  if (jobs?.some(job => qualification.some(({ name }) => name === job?.name) && currentRunJob(job, run) && job.status === "completed" &&
       typeof job.conclusion === "string" && job.conclusion !== "success")) return "qualification_failed";
-  if (selected.some(job => job.run_attempt === 1 && job.status === "completed" && job.conclusion === "skipped")) {
+  if (selected.some(job => currentRunJob(job, run) && job.status === "completed" && job.conclusion === "skipped")) {
     return "protected_job_skipped";
   }
   if (run.status === "completed") return "dispatch_completed";
   if (!jobs) return "pending_review_unverified";
-  if (selected.some(job => job.run_attempt === 1 && ["in_progress", "completed"].includes(job.status))) {
+  if (selected.some(job => currentRunJob(job, run) && ["in_progress", "completed"].includes(job.status))) {
     return "dispatch_already_started";
   }
   if (window === "too_late") return "approval_window_unavailable";
@@ -525,13 +502,11 @@ function checkExistingDispatch(description, hosted, approvalKey, window) {
   }
   const pending = hosted.pending?.[0];
   const pendingReviewers = reviewIds(pending?.reviewers);
-  const holding = job => job?.run_attempt === 1 && ["waiting", "queued", "pending"].includes(job.status);
+  const holding = job => currentRunJob(job, run) && ["waiting", "queued", "pending"].includes(job.status);
   if (run.status !== "waiting" || hosted.pending?.length !== 1 ||
       pending?.environment?.id !== hosted.environment.id || pending?.environment?.name !== context.environment ||
       !pendingReviewers || !sameList(pendingReviewers, [...stage.protection.reviewerIds].sort((left, right) => left - right)) ||
-      needs.some(name => !jobs.some(job => job?.name === name && job.run_attempt === 1 &&
-        job.status === "completed" && job.conclusion === "success")) ||
-      selected.length !== 1 || !holding(selected[0]) ||
+      selected.length !== 1 || !holding(selected[0]) || !verifiedQualification(jobs, run, qualification) ||
       jobs.some(job => alternativeJobs.includes(job?.name) && holding(job))) return "pending_review_unverified";
   if (window !== "open") return "preparing";
   const receipt = stage.lease.dispatch.receipt;
