@@ -279,8 +279,7 @@ function manualClosureRequirement(consumer, producer, inputs, descriptor) {
 }
 
 function scopedWeb3FormsCase(inputs, { scopeSha256 }) {
-  if (inputs.scope_sha256 !== scopeSha256 ||
-      (inputs.allow_same_revision !== undefined && typeof inputs.allow_same_revision !== "boolean")) return undefined;
+  if (inputs.scope_sha256 !== scopeSha256) return undefined;
   try {
     const producer = selectedPredecessorWorkflow(inputs.predecessor_workflow, web3forms);
     const descriptor = parseManualPredecessorEvidence(inputs.predecessor_evidence, web3forms);
@@ -347,12 +346,16 @@ export function liveTestCase(workflow, mode, inputs, times) {
     case calendly:
       requirements = calendlyCase(inputs);
       break;
-    case web3forms:
-      requirements = ["scope_sha256", "predecessor_evidence", "predecessor_workflow", "allow_same_revision"]
-        .some(name => Object.hasOwn(inputs, name))
+    case web3forms: {
+      const { allow_same_revision: allowSameRevision } = inputs;
+      if (allowSameRevision !== undefined && typeof allowSameRevision !== "boolean") return undefined;
+      const scoped = allowSameRevision === true ||
+        ["scope_sha256", "predecessor_evidence", "predecessor_workflow"].some(name => Object.hasOwn(inputs, name));
+      requirements = scoped
         ? scopedWeb3FormsCase(inputs, times)
         : [{ name: "calendly-closure", runs: [fixedCalendly] }, { name: "web3forms-form" }];
       break;
+    }
     case clarityCertificationWorkflow:
     case clarityPreflight:
       requirements = clarityCase(workflow, mode, inputs, times);

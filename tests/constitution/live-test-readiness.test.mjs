@@ -1420,6 +1420,31 @@ test("combined exercise inherits only its exact held baseline and selected revie
   assert.ok((await current.invoke()).result.blockers.includes("staging_configuration_mismatch"));
 });
 
+test("legacy Web3Forms accepts explicit false with its own input grant", async t => {
+  const current = await admittedCase(t, admissions.find(row => row[0] === "web3forms-certification.yml"));
+  const omitted = (await current.invoke()).result;
+  assert.equal(omitted.status, "ready_to_queue");
+
+  const grant = current.stage.dispatchGrants[0];
+  current.request.inputs.allow_same_revision = false;
+  grant.inputDigests.allow_same_revision = hash("false");
+  const explicit = (await current.invoke()).result;
+  assert.equal(explicit.status, "ready_to_queue");
+  assert.notEqual(explicit.inputsSha256, omitted.inputsSha256);
+  assert.notEqual(explicit.approvalKey, omitted.approvalKey);
+
+  delete grant.inputDigests.allow_same_revision;
+  assert.ok((await current.invoke()).result.blockers.includes("preparatory_dispatch_unverified"));
+
+  current.request.inputs.allow_same_revision = true;
+  grant.inputDigests.allow_same_revision = hash("true");
+  assert.ok((await current.invoke()).result.blockers.includes("case_inputs_invalid"));
+
+  current.request.inputs = { allow_same_revision: false, predecessor_workflow: "web3forms-certification.yml" };
+  grant.inputDigests = { allow_same_revision: hash("false"), predecessor_workflow: hash("web3forms-certification.yml") };
+  assert.ok((await current.invoke()).result.blockers.includes("case_inputs_invalid"));
+});
+
 function web3ScopedInputs(options = {}) {
   const from = options.source ?? clarityExercise;
   const id = options.id ?? previousRunId;
