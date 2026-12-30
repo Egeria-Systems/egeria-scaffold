@@ -13,7 +13,7 @@ import {
 } from "../catalog/capability-catalog.js";
 import { createGenerationRenderingContext, isApplicationEnvironmentRenderingContext, withCurrentDependencyPolicy, withStandardsView } from "../catalog/verified-package-versions.js";
 import { globModuleEntriesPatch } from "./recipe-lockfiles.js";
-import { currentNextVersion, currentParse5DependencyPolicy, currentViteDependencyPolicy, nextVersionForDependencyPolicy, openNextVersionForDependencyPolicy, type RetainedDependencyPolicy } from "./recipe-lockfile-versions.js";
+import { currentMinimatchDependencyPolicy, currentMinimatchVersion, currentNextVersion, currentParse5DependencyPolicy, currentViteDependencyPolicy, nextVersionForDependencyPolicy, openNextVersionForDependencyPolicy, type RetainedDependencyPolicy } from "./recipe-lockfile-versions.js";
 import { applicationBoundaryLauncher, backgroundJobDeliveryVersions, standardsTypecheck, standardsVersions, standardsViewForVersion, type ManagedSurfaceDescriptor, type StandardsView } from "../contracts/capability.js";
 import {
   type ProjectConfiguration,
@@ -355,10 +355,11 @@ function enrichApplicationManifest(
           .replace('  "@node-minify/core@9.0.2>glob": "14.0.6"\n', "")
           .replace('"@opennextjs/cloudflare@1.20.12>glob"', '"@opennextjs/cloudflare@1.20.20>glob"');
       }
-      if (dependencyPolicy === currentParse5DependencyPolicy) {
+      if (dependencyPolicy === currentParse5DependencyPolicy || dependencyPolicy === currentMinimatchDependencyPolicy) {
+        const minimatchVersion = dependencyPolicy === currentMinimatchDependencyPolicy ? currentMinimatchVersion : "11.0.10";
         workspaceSource = workspaceSource.replace(
           '"minimatch@>=7.0.0 <11.0.8": "11.0.8"',
-          '"minimatch@>=7.0.0 <11.0.10": "11.0.10"\n  "parse5@>=8.0.0 <8.1.1": "8.1.1"',
+          `"minimatch@>=7.0.0 <${minimatchVersion}": "${minimatchVersion}"\n  "parse5@>=8.0.0 <8.1.1": "8.1.1"`,
         );
       }
       return { path: file.path, content: encoder.encode(workspaceSource) };

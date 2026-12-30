@@ -200,8 +200,8 @@ test("current installed projects preserve their exact generated dependency bytes
   const { readVerifiedProjectSnapshot } = await import("../dist/catalog/verified-package-versions.js");
   const { createRecipeLockfileUrl, resolveRecipeLockfileVersion } = await import("../dist/generation/recipe-lockfiles.js");
   for (const [root, profile, projectName, displayName, persistent, lock] of [
-    ["portfolio-0.12.0-next-16.5.2", "portfolio", "acme-portfolio", "Acme Portfolio", false, "portfolio-0.12.0-next-16.5.2-standards-0.3.0-parse5-8.1.1-minimatch-11.0.10"],
-    ["app-persistence-0.3.0-next-16.5.2", "app", "acme-app-persistence", "Acme App Persistence", true, "app-0.2.7-persistence-next-16.5.2-standards-0.3.0-parse5-8.1.1-minimatch-11.0.10"],
+    ["portfolio-0.12.0-next-16.5.2", "portfolio", "acme-portfolio", "Acme Portfolio", false, "portfolio-0.12.0-next-16.5.2-standards-0.3.0-parse5-8.1.1-minimatch-11.0.25"],
+    ["app-persistence-0.3.0-next-16.5.2", "app", "acme-app-persistence", "Acme App Persistence", true, "app-0.2.7-persistence-next-16.5.2-standards-0.3.0-parse5-8.1.1-minimatch-11.0.25"],
   ]) {
     const fixture = new URL("../../../fixtures/generated/" + root + "/", import.meta.url);
     const reader = core.createFileSystemRepositoryReader(fileURLToPath(fixture));
@@ -6937,7 +6937,7 @@ test("rendering context factories preserve positional choices and refuse the ret
     const priorContext = structuredClone(retained);
     const renewed = withCurrentDependencyPolicy(retained);
     assert.deepEqual(retained, priorContext);
-    assert.equal(renewed.retainDependencyPolicy, "parse5-8.1.1-minimatch-11.0.10");
+    assert.equal(renewed.retainDependencyPolicy, "parse5-8.1.1-minimatch-11.0.25");
     assert.equal(renewed.catalogSnapshot.deploymentCloudflare, "0.10.1");
     assert.equal(renewed.retainedAnalyticsConsentView, "preSession");
     for (const choice of ["retainAppFoundation", "retainSections", "retainPublicContentRouting", "retainPersistenceTarget"]) {
@@ -6958,7 +6958,7 @@ test("rendering context factories preserve positional choices and refuse the ret
 test("current Next projects reconstruct each complete installed consent view", async () => {
   const core = await import("../dist/index.js");
   const { createVerifiedProjectSnapshot, isApplicationEnvironmentRenderingContext } = await import("../dist/catalog/verified-package-versions.js");
-  const { currentNextDependencyPolicy, currentParse5DependencyPolicy } = await import("../dist/generation/recipe-lockfile-versions.js");
+  const { currentMinimatchDependencyPolicy, currentNextDependencyPolicy, currentParse5DependencyPolicy } = await import("../dist/generation/recipe-lockfile-versions.js");
   const retainedContext = core.createApplicationEnvironmentRenderingContext();
   const consentBrowserSpecification = "apps/web/tests/e2e/analytics-consent.spec.ts";
   const expectedFresh = await readConsentView("cookieJarAssertions");
@@ -6984,6 +6984,9 @@ test("current Next projects reconstruct each complete installed consent view", a
   const priorContexts = Object.fromEntries(Object.entries(currentContexts).map(
     ([view, context]) => [view, { ...context, retainDependencyPolicy: currentNextDependencyPolicy }],
   ));
+  const parse5Contexts = Object.fromEntries(Object.entries(currentContexts).map(
+    ([view, context]) => [view, { ...context, retainDependencyPolicy: currentParse5DependencyPolicy }],
+  ));
   const withdrawal = await readConsentView("withdrawal");
   const authoredNotices = await readConsentView("authoredNotices");
   assert.notDeepEqual(expectedFresh.get(consentBrowserSpecification), authoredNotices.get(consentBrowserSpecification));
@@ -7008,7 +7011,8 @@ test("current Next projects reconstruct each complete installed consent view", a
   for (const [contexts, expectedNext, expectedAdapter, expectedDeployment, expectedPolicy] of [
     [retainedContexts, "16.4.5", "1.20.12", "0.13.0", undefined],
     [priorContexts, "16.5.2", "1.20.20", "0.13.1", currentNextDependencyPolicy],
-    [currentContexts, "16.5.2", "1.20.20", "0.13.1", currentParse5DependencyPolicy],
+    [parse5Contexts, "16.5.2", "1.20.20", "0.13.1", currentParse5DependencyPolicy],
+    [currentContexts, "16.5.2", "1.20.20", "0.13.1", currentMinimatchDependencyPolicy],
   ]) {
     const freshContext = contexts.cookieJarAssertions;
     for (const invalid of ["unknown", "cookieJarAssertions", true, ["preSession", "session"]]) {
@@ -7255,7 +7259,7 @@ test("fresh security declarations match their locked Next across supported depen
       const manifest = parseGeneratedJson(rendered.files, "apps/web/package.json");
       assert.equal(manifest.dependencies.next, "16.5.2");
       const lock = resolveRecipeLockfileVersion(rendered.project, manifest);
-      assert.ok(lock?.endsWith("-standards-0.3.0-parse5-8.1.1-minimatch-11.0.10"));
+      assert.ok(lock?.endsWith("-standards-0.3.0-parse5-8.1.1-minimatch-11.0.25"));
       for (const version of ["16.3.1", "16.3.4", "^16.4.5", "99.0.0"]) {
         assert.equal(resolveRecipeLockfileVersion(rendered.project, { ...manifest, dependencies: { ...manifest.dependencies, next: version } }), undefined);
       }
@@ -7309,7 +7313,7 @@ test("security dependency policy shares exact reviewed patches with environment 
     assert.equal(policy.overrides["@node-minify/core@9.0.2>glob"], undefined);
     assert.equal(policy.overrides["@opennextjs/cloudflare@1.20.12>glob"], undefined);
     assert.equal(policy.overrides["@opennextjs/cloudflare@1.20.20>glob"], "14.0.6");
-    assert.equal(policy.overrides["minimatch@>=7.0.0 <11.0.10"], "11.0.10");
+    assert.equal(policy.overrides["minimatch@>=7.0.0 <11.0.25"], "11.0.25");
     assert.equal(policy.overrides["parse5@>=8.0.0 <8.1.1"], "8.1.1");
     const prior = assertSuccess(await core.renderSkeleton(request, {
       ...withCurrentDependencyPolicy(core.createApplicationEnvironmentRenderingContext()),
@@ -7320,7 +7324,7 @@ test("security dependency policy shares exact reviewed patches with environment 
     assert.equal(priorPolicy.overrides["parse5@>=8.0.0 <8.1.1"], undefined);
     const expectedOverrides = { ...priorPolicy.overrides };
     delete expectedOverrides["minimatch@>=7.0.0 <11.0.8"];
-    expectedOverrides["minimatch@>=7.0.0 <11.0.10"] = "11.0.10";
+    expectedOverrides["minimatch@>=7.0.0 <11.0.25"] = "11.0.25";
     expectedOverrides["parse5@>=8.0.0 <8.1.1"] = "8.1.1";
     assert.deepEqual(policy, { ...priorPolicy, overrides: expectedOverrides });
     assert.equal(policy.overrides["miniflare@5.20261006.0-alpha>ws"], "8.23.0");
@@ -7972,8 +7976,8 @@ test("current generation owns literal lint patches across foundation and persist
         : profile === "app" ? "app-0.3.0-next-16.5.2"
         : foundation ? profile === "portfolio" ? "portfolio-0.11.7-foundation-next-16.5.2" : "app-0.2.7-next-16.5.2"
         : profile === "portfolio" ? "portfolio-0.12.0-next-16.5.2" : "site-0.13.0-next-16.5.2";
-      assert.equal(resolveRecipeLockfileVersion(rendered.project, manifest), `${expectedLock}-standards-0.3.0-parse5-8.1.1-minimatch-11.0.10`);
-      const lock = parseDocument(await readFile(new URL(`../lockfiles/web-recipe-${expectedLock}/pnpm-lock.standards-0.3.0-parse5-8.1.1-minimatch-11.0.10.yaml`, import.meta.url), "utf8")).toJS();
+      assert.equal(resolveRecipeLockfileVersion(rendered.project, manifest), `${expectedLock}-standards-0.3.0-parse5-8.1.1-minimatch-11.0.25`);
+      const lock = parseDocument(await readFile(new URL(`../lockfiles/web-recipe-${expectedLock}/pnpm-lock.standards-0.3.0-parse5-8.1.1-minimatch-11.0.25.yaml`, import.meta.url), "utf8")).toJS();
       assert.equal(lock.patchedDependencies[plugin], createHash("sha256").update(patch).digest("hex"));
     }
   }

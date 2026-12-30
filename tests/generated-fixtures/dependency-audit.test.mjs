@@ -9,7 +9,7 @@ import { inspectDependencyAuditInputs, runDependencyAudit } from "../../scripts/
 import { generatedFixtureContracts } from "../../scripts/verify-generated-skeletons.mjs";
 import { createApplicationEnvironmentRenderingContext, renderSkeleton } from "../../packages/builder-core/dist/index.js";
 import { createRecipeLockfileUrl, resolveRenderedRecipeLockfileVersion } from "../../packages/builder-core/dist/generation/recipe-lockfiles.js";
-import { currentLegacyDependencyPolicy, currentNextDependencyPolicy, currentViteDependencyPolicy, previousDependencyPolicy, retainedReleasedDependencyPolicy } from "../../packages/builder-core/dist/generation/recipe-lockfile-versions.js";
+import { currentLegacyDependencyPolicy, currentNextDependencyPolicy, currentParse5DependencyPolicy, currentViteDependencyPolicy, previousDependencyPolicy, retainedReleasedDependencyPolicy } from "../../packages/builder-core/dist/generation/recipe-lockfile-versions.js";
 import { packageVersionsFor, withCurrentDependencyPolicy, withStandardsView } from "../../packages/builder-core/dist/catalog/verified-package-versions.js";
 import { readArchivedGeneratedFixture, requestForFixture } from "../helpers/installed-fixture-ancestor.mjs";
 
@@ -166,6 +166,7 @@ test("current and retained generated graphs bind their counts and reject blockin
   const nextReleasedSuffix = "-standards-0.3.0-next-16.5.2";
   const nextLegacySuffix = "-standards-0.1.0-next-16.5.2";
   const parse5Suffix = "-parse5-8.1.1-minimatch-11.0.10";
+  const minimatchSuffix = "-parse5-8.1.1-minimatch-11.0.25";
   const ids = new Set();
   for (const [family, dependencies, historicalDev, optionalDependencies, historicalTotal] of [
     ["portfolio", 321, 453, 180, 876], ["site", 321, 453, 180, 876], ["app", 325, 453, 188, 888],
@@ -209,6 +210,10 @@ test("current and retained generated graphs bind their counts and reject blockin
     const nextLegacy = await renderSkeleton(legacyRequest, {
       ...withCurrentDependencyPolicy(legacyContext), retainDependencyPolicy: currentNextDependencyPolicy,
     });
+    const parse5Legacy = await renderSkeleton(legacyRequest, {
+      ...withCurrentDependencyPolicy(legacyContext), retainDependencyPolicy: currentParse5DependencyPolicy,
+    });
+    assert.equal(parse5Legacy.ok, true, JSON.stringify(parse5Legacy.issues));
     const freshLegacy = await renderSkeleton(legacyRequest, withCurrentDependencyPolicy(legacyContext));
     const freshReleased = await renderSkeleton(request);
     assert.equal(freshLegacy.ok, true, JSON.stringify(freshLegacy.issues));
@@ -217,10 +222,11 @@ test("current and retained generated graphs bind their counts and reject blockin
     const nextLegacyVersion = resolveRenderedRecipeLockfileVersion(nextLegacy.value);
     assert.equal(nextLegacyVersion, legacyVersion.replace("-next-16.4.5", "-next-16.5.2") + "-standards-0.1.0");
     const nextReleasedVersion = legacyVersion.replace("-next-16.4.5", "-next-16.5.2") + "-standards-0.3.0";
-    assert.equal(resolveRenderedRecipeLockfileVersion(freshLegacy.value), nextLegacyVersion + parse5Suffix);
-    assert.equal(resolveRenderedRecipeLockfileVersion(freshReleased.value), nextReleasedVersion + parse5Suffix);
+    assert.equal(resolveRenderedRecipeLockfileVersion(parse5Legacy.value), nextLegacyVersion + parse5Suffix);
+    assert.equal(resolveRenderedRecipeLockfileVersion(freshLegacy.value), nextLegacyVersion + minimatchSuffix);
+    assert.equal(resolveRenderedRecipeLockfileVersion(freshReleased.value), nextReleasedVersion + minimatchSuffix);
     const [previousLock, legacyLock, retainedReleasedLock, releasedLock, currentLegacyLock, viteReleasedLock, viteLegacyLock,
-      nextReleasedLock, nextLegacyLock, freshReleasedLock, freshLegacyLock] = await Promise.all([
+      nextReleasedLock, nextLegacyLock, parse5ReleasedLock, parse5LegacyLock, freshReleasedLock, freshLegacyLock] = await Promise.all([
       readFile(createRecipeLockfileUrl(previousLockfile)),
       readFile(createRecipeLockfileUrl(legacyVersion)),
       readFile(createRecipeLockfileUrl(legacyVersion + releasedSuffix + "-" + retainedReleasedDependencyPolicy)),
@@ -232,17 +238,21 @@ test("current and retained generated graphs bind their counts and reject blockin
       readFile(createRecipeLockfileUrl(nextLegacyVersion)),
       readFile(createRecipeLockfileUrl(nextReleasedVersion + parse5Suffix)),
       readFile(createRecipeLockfileUrl(nextLegacyVersion + parse5Suffix)),
+      readFile(createRecipeLockfileUrl(nextReleasedVersion + minimatchSuffix)),
+      readFile(createRecipeLockfileUrl(nextLegacyVersion + minimatchSuffix)),
     ]);
     const semverWorkspace = currentLegacy.value.files.find(({ path }) => path === "pnpm-workspace.yaml").content;
     const viteWorkspace = viteLegacy.value.files.find(({ path }) => path === "pnpm-workspace.yaml").content;
     const nextWorkspace = nextLegacy.value.files.find(({ path }) => path === "pnpm-workspace.yaml").content;
+    const parse5Workspace = parse5Legacy.value.files.find(({ path }) => path === "pnpm-workspace.yaml").content;
     const newWorkspace = freshLegacy.value.files.find(({ path }) => path === "pnpm-workspace.yaml").content;
     assert.deepEqual(newWorkspace, freshReleased.value.files.find(({ path }) => path === "pnpm-workspace.yaml").content);
     assert.notDeepEqual(newWorkspace, nextWorkspace);
     const crossed = await fixture(t);
     for (const [lock, workspace] of [[currentLegacyLock, retainedWorkspace], [viteLegacyLock, semverWorkspace],
       [releasedLock, nextWorkspace], [viteReleasedLock, nextWorkspace], [nextLegacyLock, viteWorkspace], [nextReleasedLock, viteWorkspace],
-      [nextReleasedLock, newWorkspace], [nextLegacyLock, newWorkspace], [freshReleasedLock, nextWorkspace], [freshLegacyLock, nextWorkspace]]) {
+      [nextReleasedLock, newWorkspace], [nextLegacyLock, newWorkspace], [freshReleasedLock, nextWorkspace], [freshLegacyLock, nextWorkspace],
+      [parse5ReleasedLock, newWorkspace], [freshReleasedLock, parse5Workspace]]) {
       await writeFile(join(crossed.directory, "pnpm-lock.yaml"), lock);
       await writeFile(join(crossed.directory, "pnpm-workspace.yaml"), workspace);
       assert.equal((await inspectDependencyAuditInputs(crossed.directory)).graph, null);
@@ -258,8 +268,10 @@ test("current and retained generated graphs bind their counts and reject blockin
       [viteLegacySuffix, viteLegacyLock, viteWorkspace, 1, 5],
       [nextReleasedSuffix, nextReleasedLock, nextWorkspace, -10, 5, true],
       [nextLegacySuffix, nextLegacyLock, nextWorkspace, 1, 5, true],
-      [nextReleasedSuffix + parse5Suffix, freshReleasedLock, newWorkspace, -10, 5, true],
-      [nextLegacySuffix + parse5Suffix, freshLegacyLock, newWorkspace, 1, 5, true],
+      [nextReleasedSuffix + parse5Suffix, parse5ReleasedLock, parse5Workspace, -10, 5, true],
+      [nextLegacySuffix + parse5Suffix, parse5LegacyLock, parse5Workspace, 1, 5, true],
+      [nextReleasedSuffix + minimatchSuffix, freshReleasedLock, newWorkspace, -10, 5, true],
+      [nextLegacySuffix + minimatchSuffix, freshLegacyLock, newWorkspace, 1, 5, true],
     ]) {
       const id = family + suffix;
       const { directory, input, adapters } = await fixture(t);
@@ -290,7 +302,7 @@ test("current and retained generated graphs bind their counts and reject blockin
       }
     }
   }
-  assert.equal(ids.size, 60);
+  assert.equal(ids.size, 70);
 });
 
 test("real generated inputs identify a known graph and bind both audit files", async t => {
@@ -300,7 +312,7 @@ test("real generated inputs identify a known graph and bind both audit files", a
   const names = ["pnpm-lock.yaml", "pnpm-workspace.yaml"];
   for (const name of names) await writeFile(join(directory, name), await readFile(new URL(name, committed)));
   const recognized = await inspectDependencyAuditInputs(directory);
-  assert.equal(recognized.graph?.id, "portfolio-standards-0.3.0-next-16.5.2-parse5-8.1.1-minimatch-11.0.10");
+  assert.equal(recognized.graph?.id, "portfolio-standards-0.3.0-next-16.5.2-parse5-8.1.1-minimatch-11.0.25");
   for (const name of names) {
     const path = join(directory, name);
     const original = await readFile(path);
