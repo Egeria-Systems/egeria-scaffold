@@ -16,6 +16,10 @@ on:
         description: Canonical JSON descriptor of the verified closed Clarity run and its two archives
         required: true
         type: string
+      predecessor_workflow:
+        description: Use web3forms-certification.yml as the scoped producer instead of Clarity
+        required: false
+        type: string
       reconciliation_evidence:
         description: Exact descriptor of the independently verified closed replacement from the interrupted attempt
         required: false
@@ -129,6 +133,7 @@ jobs:
       EXPECTED_REVISION: ${{ inputs.expected_revision }}
       SCOPE_SHA256: ${{ inputs.scope_sha256 }}
       PREDECESSOR_EVIDENCE: ${{ inputs.predecessor_evidence }}
+      PREDECESSOR_WORKFLOW: ${{ inputs.predecessor_workflow }}
       RECONCILIATION_EVIDENCE: ${{ inputs.reconciliation_evidence }}
       ALLOW_SAME_REVISION: ${{ inputs.allow_same_revision }}
     steps:

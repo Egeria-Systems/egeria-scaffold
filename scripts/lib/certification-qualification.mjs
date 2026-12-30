@@ -115,13 +115,12 @@ export function currentRunJob(job, run) {
     job.run_attempt === 1 && job.head_sha === run.head_sha;
 }
 
-export function verifiedQualification(jobs, run, requirements, protectedJob) {
-  if (!Array.isArray(jobs) || jobs.some(job => !currentRunJob(job, run)) ||
+export function verifiedQualification(jobs, run, requirements) {
+  if (!Array.isArray(jobs) || jobs.some(job => !currentRunJob(job, run) || typeof job.name !== "string") ||
       new Set(jobs.map(job => job.id)).size !== jobs.length ||
       (requirements.some(({ name }) => name.startsWith("Compiled CLI (")) &&
         jobs.some(job => job.name?.startsWith("Compiled CLI (") && !requirements.some(({ name }) => name === job.name)))) {
     return false;
   }
-  return (!protectedJob || currentRunJob(protectedJob, run)) && requirements.every(({ name, steps }) =>
-    successfulJob(jobs, run, name, steps));
+  return requirements.every(({ name, steps }) => successfulJob(jobs, run, name, steps));
 }

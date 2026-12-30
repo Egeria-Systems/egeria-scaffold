@@ -2855,8 +2855,11 @@ test("the Web3Forms staging workflow admits one isolated native browser exercise
   const workflow = parse(source);
   const policy = await readRepositoryFile("docs/governance/shared-test-deployment.md");
   assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
-  assert.deepEqual(Object.keys(workflow.on.workflow_dispatch.inputs), ["expected_revision"]);
-  assert.equal(workflow.on.workflow_dispatch.inputs.expected_revision.required, true);
+  const dispatchInputs = workflow.on.workflow_dispatch.inputs;
+  assert.deepEqual(Object.keys(dispatchInputs), ["expected_revision", "scope_sha256", "predecessor_evidence", "predecessor_workflow", "allow_same_revision"]);
+  assert.equal(dispatchInputs.expected_revision.required, true);
+  assert.equal(dispatchInputs.allow_same_revision.default, undefined);
+  for (const name of Object.keys(dispatchInputs).slice(1)) assert.equal(dispatchInputs[name].required, false);
   assert.deepEqual(workflow.permissions, { contents: "read" });
   assert.equal(workflow.env, undefined);
   assert.deepEqual(workflow.concurrency, { group: "integration-test-deploy", "cancel-in-progress": false, queue: "max" });
@@ -2927,7 +2930,7 @@ test("the Web3Forms staging workflow admits one isolated native browser exercise
     const references = [...JSON.stringify(step).matchAll(/secrets\.([A-Z_]+)/gu)].map(([, key]) => key);
     assert.deepEqual(references.sort(), [...(secretSteps.get(step.name) ?? [])].sort(), step.name);
     const token = JSON.stringify(step).includes("github.token");
-    assert.equal(token, step.name === "Verify closed staging predecessor", step.name);
+    assert.equal(token, ["Verify closed staging predecessor", "Deploy closed Worker", "Open protected Worker route"].includes(step.name), step.name);
   }
   assert.equal(protectedJob.env.DEPLOY_URL, undefined);
   assert.doesNotMatch(JSON.stringify(protectedJob.env), /secrets\.|github\.token/u);
@@ -2966,7 +2969,7 @@ test("the Web3Forms staging workflow admits one isolated native browser exercise
     assert.match(step.run, /--project=chromium --workers=1 --retries=0/u);
   }
   assert.match(steps["Deploy closed Worker"].run,
-    /web3forms-staging\.mjs verify-closed[\s\S]+unset CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_DEPLOY_API_TOKEN[\s\S]+check:prepared-artifact verify staging[\s\S]+git ls-remote --exit-code origin refs\/heads\/main[\s\S]+opennextjs-cloudflare deploy --env staging --name integration-test-deploy[\s\S]+--x-provision=false --x-auto-create=false[\s\S]+web3forms-staging\.mjs record/u);
+    /web3forms-staging\.mjs verify-closed[\s\S]+unset CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_DEPLOY_API_TOKEN GITHUB_TOKEN[\s\S]+check:prepared-artifact verify staging[\s\S]+git ls-remote --exit-code origin refs\/heads\/main[\s\S]+opennextjs-cloudflare deploy --env staging --name integration-test-deploy[\s\S]+--x-provision=false --x-auto-create=false[\s\S]+web3forms-staging\.mjs record/u);
   assert.equal(steps["Open protected Worker route"].id, "open");
   const close = steps["Close protected Worker route"];
   assert.equal(close.if, "always() && (steps.open.outcome == 'success' || steps.open.outcome == 'failure' || steps.open.outcome == 'cancelled')");
@@ -2986,7 +2989,8 @@ test("the Clarity workflow cannot deploy without its compiled checks, exact pred
   const firstAttempt = "github.repository == 'Egeria-Systems/egeria-scaffold' && github.ref == 'refs/heads/main' && github.run_attempt == '1'";
   assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
   const { inputs } = workflow.on.workflow_dispatch;
-  assert.deepEqual(Object.keys(inputs), ["expected_revision", "scope_sha256", "predecessor_evidence", "reconciliation_evidence", "allow_same_revision"]);
+  assert.deepEqual(Object.keys(inputs), ["expected_revision", "scope_sha256", "predecessor_evidence", "predecessor_workflow", "reconciliation_evidence", "allow_same_revision"]);
+  assert.equal(inputs.predecessor_workflow.required, false);
   assert.equal(inputs.reconciliation_evidence.required, false);
   assert.equal(inputs.reconciliation_evidence.type, "string");
   for (const input of ["expected_revision", "scope_sha256", "predecessor_evidence"]) {
@@ -3185,7 +3189,7 @@ test("Clarity keeps sanitized provider evidence through protected receipt public
     refusals: { applicationMethod: 0, applicationDiagnostic: 0, unsupportedRoute: 0, consentOrWindow: 0, budget: 0, providerTransport: 0 },
   };
   const revision = "5".repeat(40);
-  for (const outcome of ["skipped", "failure", "success"]) {
+  for (const outcome of ["skipped", "failure", "success", "cancelled"]) {
     const runner = await mkdtemp(join(tmpdir(), "egeria-clarity-checkpoint-"));
     context.after(() => rm(runner, { recursive: true, force: true }));
     const directory = join(runner, "clarity-staging");
@@ -3194,6 +3198,8 @@ test("Clarity keeps sanitized provider evidence through protected receipt public
     const checkpointFile = browserResult + ".checkpoint";
     await writeFile(browserResult, JSON.stringify(browser));
     await writeFile(checkpointFile, JSON.stringify(checkpoint));
+    const pendingFile = checkpointFile + ".pending";
+    if (outcome === "cancelled") await writeFile(pendingFile, "incomplete diagnostic data");
     const env = {
       PATH: dirname(process.execPath) + ":/usr/bin:/bin",
       DEPLOY_URL: "https://integration-test-deploy.sample-stage.workers.dev",
@@ -3210,9 +3216,15 @@ test("Clarity keeps sanitized provider evidence through protected receipt public
     assert.deepEqual(JSON.parse(await readFile(join(directory, "browser-journey.json"), "utf8")), browser);
     await assert.rejects(access(browserResult), { code: "ENOENT" });
     assert.deepEqual(JSON.parse(await readFile(checkpointFile, "utf8")), checkpoint, outcome);
-    const { stdout } = await runStep("Report protected traffic checkpoint");
-    assert.equal(stdout, outcome === "success" ? "" : "Clarity traffic checkpoint " + JSON.stringify(checkpoint) + "\n", outcome);
+    if (outcome === "cancelled") {
+      await assert.rejects(runStep("Report protected traffic checkpoint"), error => error.code === 1 &&
+        error.stdout === "Clarity incomplete traffic checkpoint " + JSON.stringify(checkpoint) + "\n");
+    } else {
+      const { stdout } = await runStep("Report protected traffic checkpoint");
+      assert.equal(stdout, outcome === "success" ? "" : "Clarity traffic checkpoint " + JSON.stringify(checkpoint) + "\n", outcome);
+    }
     await assert.rejects(access(checkpointFile), { code: "ENOENT" });
+    await assert.rejects(access(pendingFile), { code: "ENOENT" });
   }
 });
 

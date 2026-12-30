@@ -2,11 +2,16 @@ import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import {
+  openingBinding, parseManualPredecessorEvidence, readManualClosedPredecessor, readManualStagingDeployment,
+  recordManualStagingDeployment, refusedBeforeOpening, selectedPredecessorWorkflow, verifyManualStagingDispatch,
+  web3formsCertificationWorkflow,
+} from "./lib/manual-staging-evidence.mjs";
 import { updateAnalyticsCertificationWorkerRoute } from "./analytics-certification-provider-receipt.mjs";
 import {
   createObservabilityStagingWorker,
   readGitHubEvidence,
-  readObservabilityDeployVersion,
   requireObservabilityStagingIdentity,
   requireObservabilityStagingOrigin,
 } from "./observability-staging-worker.mjs";
@@ -41,7 +46,10 @@ function isDenied(status) {
   return status === 401 || status === 403;
 }
 
-export async function readWeb3FormsStagingPredecessor({ origin, revision }, evidence) {
+export async function readWeb3FormsStagingPredecessor({ origin, revision, dispatch }, evidence) {
+  if (dispatch?.scopeSha256 !== undefined) {
+    return readManualClosedPredecessor({ ...dispatch, origin, revision }, evidence, web3formsCertificationWorkflow);
+  }
   const { hostname } = requireObservabilityStagingOrigin(origin);
   try {
     const run = await evidence.readRun(predecessorRun.id);
@@ -71,28 +79,38 @@ export function createWeb3FormsStagingWorker({
 }) {
   const { hostname } = requireObservabilityStagingOrigin(origin);
   const worker = createObservabilityStagingWorker({ origin, revision, accountId, deploymentToken, controlPlaneFetch });
+  const endpoint = "https://api.cloudflare.com/client/v4/accounts/" + accountId + "/workers/scripts/" + workerName;
+  const headers = { Authorization: "Bearer " + deploymentToken };
+  const readDeployment = readManualStagingDeployment(endpoint, headers, controlPlaneFetch, web3formsCertificationWorkflow);
+  async function verifyClosed(predecessor) {
+    await worker.preflight(predecessor);
+    await verifyAnonymousDenial(origin, anonymousFetch);
+  }
   return {
-    async admit(evidence) {
-      const predecessor = await readWeb3FormsStagingPredecessor({ origin, revision }, evidence);
-      await worker.preflight(predecessor);
-      await verifyAnonymousDenial(origin, anonymousFetch);
+    async admit(evidence, dispatch) {
+      const predecessor = await readWeb3FormsStagingPredecessor({ origin, revision, dispatch }, evidence);
+      await verifyClosed(predecessor);
       return predecessor;
     },
-    verifyClosed(predecessor) {
-      return worker.preflight(predecessor);
+    verifyClosed,
+    async verifyParked(deployment) {
+      const identity = requireObservabilityStagingIdentity(deployment, hostname, revision);
+      await worker.verifyParked(identity.worker);
+      return identity;
     },
-    async record(predecessor, deploymentOutput) {
-      const previous = requireObservabilityStagingIdentity(predecessor, hostname);
-      return worker.recordBaseline(previous.worker, readObservabilityDeployVersion(deploymentOutput));
+    async record(predecessor, output) {
+      const previous = requireObservabilityStagingIdentity(predecessor, hostname).worker;
+      return recordManualStagingDeployment({
+        previous, output, readDeployment, recordBaseline: worker.recordBaseline, workflow: web3formsCertificationWorkflow,
+      });
     },
     async open(deployment) {
       const identity = requireObservabilityStagingIdentity(deployment, hostname, revision);
       await worker.verifyParked(identity.worker);
-      const endpoint = "https://api.cloudflare.com/client/v4/accounts/" + accountId + "/workers/scripts/" + workerName;
       const request = (url, options) => controlPlaneFetch(url, {
         ...options, redirect: "error", signal: AbortSignal.timeout(10_000),
       });
-      await updateAnalyticsCertificationWorkerRoute(request, endpoint, { Authorization: "Bearer " + deploymentToken }, {
+      await updateAnalyticsCertificationWorkerRoute(request, endpoint, headers, {
         context: { headSha: revision, environment: workerName, hostname, worker: workerName },
         workerIdentity: identity, enabled: true,
       });
@@ -101,7 +119,10 @@ export function createWeb3FormsStagingWorker({
       const identity = requireObservabilityStagingIdentity(deployment, hostname, revision);
       await worker.close(identity);
       await worker.verifyParked(identity.worker);
-      if (openConfirmed !== true) throw stagingError("OPEN_UNCONFIRMED");
+      if (openConfirmed !== true) {
+        await verifyAnonymousDenial(origin, anonymousFetch);
+        throw stagingError("OPEN_UNCONFIRMED");
+      }
     },
   };
 }
@@ -207,6 +228,23 @@ export async function readWeb3FormsBrowserReport(path) {
   return readWeb3FormsBrowserResults(report);
 }
 
+function protectedDispatch(environment, revision) {
+  const { GITHUB_RUN_ID: id, SCOPE_SHA256: scopeSha256, PREDECESSOR_EVIDENCE: predecessorEvidence,
+    PREDECESSOR_WORKFLOW: source, ALLOW_SAME_REVISION: sameRevision } = environment;
+  const currentRunId = Number(id);
+  if (!/^[1-9][0-9]{0,15}$/u.test(id ?? "") || !Number.isSafeInteger(currentRunId)) throw stagingError("DISPATCH_INVALID");
+  if (!scopeSha256 && !predecessorEvidence && !source && sameRevision !== "true") {
+    if (sameRevision !== undefined && sameRevision !== "" && sameRevision !== "false") throw stagingError("DISPATCH_INVALID");
+    return { currentRunId, revision };
+  }
+  if (!/^[a-f0-9]{64}$/u.test(scopeSha256 ?? "") ||
+      (sameRevision && !["true", "false"].includes(sameRevision))) throw stagingError("DISPATCH_INVALID");
+  return { currentRunId, revision, scopeSha256, predecessorEvidence, allowSameRevision: sameRevision === "true",
+    predecessorWorkflow: selectedPredecessorWorkflow(source, web3formsCertificationWorkflow),
+    descriptor: parseManualPredecessorEvidence(predecessorEvidence, web3formsCertificationWorkflow),
+  };
+}
+
 async function runCommand(command, environment) {
   const {
     DEPLOY_URL: origin, GITHUB_SHA: revision, GITHUB_REF: ref, GITHUB_REPOSITORY: runRepository,
@@ -236,36 +274,68 @@ async function runCommand(command, environment) {
     return;
   }
   if (command === "closed-access") {
-    const identity = requireObservabilityStagingIdentity(await read("closed-worker.json"), hostname, revision);
+    const recorded = await read("closed-worker.json");
+    const identity = requireObservabilityStagingIdentity(recorded, hostname, revision);
+    const { openingDisposition } = recorded;
+    if (openingDisposition !== undefined && !isDeepStrictEqual(openingDisposition,
+      openingBinding(protectedDispatch(environment, revision), refusedBeforeOpening))) throw stagingError("EVIDENCE_INVALID");
     const anonymousStatus = await verifyAnonymousDenial(origin);
-    await write("closure-receipt.json", { ...identity, workersDevEnabled: false, previewUrlsEnabled: false, workerSecretCount: 0, anonymousStatus });
+    await write("closure-receipt.json", { ...identity, ...(openingDisposition ? { openingDisposition } : {}),
+      workersDevEnabled: false, previewUrlsEnabled: false, workerSecretCount: 0, anonymousStatus });
     return;
   }
 
   const worker = createWeb3FormsStagingWorker({
     origin, revision, accountId: environment.CLOUDFLARE_ACCOUNT_ID, deploymentToken: environment.CLOUDFLARE_DEPLOY_API_TOKEN,
   });
+  const dispatch = protectedDispatch(environment, revision);
+  const refusal = openingBinding(dispatch, refusedBeforeOpening);
+  const attemptRecord = openingBinding(dispatch, "attempted");
+  const github = () => readGitHubEvidence(environment.GITHUB_TOKEN, directory);
+  const verifyCurrent = evidence => verifyManualStagingDispatch(dispatch, web3formsCertificationWorkflow, evidence);
   switch (command) {
     case "preflight": {
       await mkdir(directory, { mode: 0o700 });
-      const predecessor = await worker.admit(readGitHubEvidence(environment.GITHUB_TOKEN, directory));
-      await write("predecessor.json", predecessor);
+      const evidence = github();
+      const verified = await verifyCurrent(evidence);
+      await write("predecessor.json", await worker.admit(evidence, verified));
       return;
     }
     case "verify-closed":
+      await verifyCurrent(github());
       await worker.verifyClosed(await read("predecessor.json"));
       return;
     case "record": {
-      const output = await readBoundedFile(join(directory, "deploy.log"), 65_536);
+      const output = await readBoundedFile(join(directory, "wrangler-deploy.jsonl"), 65_536)
+        .catch(() => { throw stagingError("DEPLOYMENT_VERSION_OUTPUT_INVALID"); });
       await write("worker-identity.json", await worker.record(await read("predecessor.json"), output));
       return;
     }
-    case "open":
-      await worker.open(await read("worker-identity.json"));
+    case "open": {
+      const deployment = requireObservabilityStagingIdentity(await read("worker-identity.json"), hostname, revision);
+      const evidence = github();
+      try {
+        await verifyCurrent(evidence);
+      } catch (error) {
+        await write("opening.json", { ...refusal, deployment });
+        throw error;
+      }
+      await write("opening.json", { ...attemptRecord, deployment });
+      await worker.open(deployment);
       return;
+    }
     case "close": {
       const identity = requireObservabilityStagingIdentity(await read("worker-identity.json"), hostname, revision);
-      await worker.close(identity, environment.WEB3FORMS_ROUTE_OPEN_OUTCOME === "success");
+      const outcome = environment.WEB3FORMS_ROUTE_OPEN_OUTCOME;
+      const { deployment, ...opening } = await read("opening.json");
+      if (!isDeepStrictEqual(identity, deployment)) throw stagingError("EVIDENCE_INVALID");
+      if (isDeepStrictEqual(opening, refusal) && outcome === "failure") {
+        const closed = await worker.verifyParked(identity);
+        await write("closed-worker.json", { ...closed, openingDisposition: refusal });
+        return;
+      }
+      if (!isDeepStrictEqual(opening, attemptRecord)) throw stagingError("EVIDENCE_INVALID");
+      await worker.close(identity, outcome === "success");
       await write("closed-worker.json", identity);
       return;
     }

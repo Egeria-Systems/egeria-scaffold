@@ -394,6 +394,23 @@ test("deployment recording uses the machine-reported version and retries only th
   assert.deepEqual(seen, []);
 });
 
+function currentQualification(run) {
+  const job = (name, number, status, steps) => ({
+    name, id: 6200 + number, run_id: run.id, head_sha: run.head_sha, run_attempt: 1, status,
+    conclusion: status === "completed" ? "success" : null, steps: steps.map(name => ({
+      name, status: "completed", conclusion: "success",
+    })),
+  });
+  const required = ["Verify approved revision", "Install builder dependencies", "Build builder", "Test compiled CLI scope"];
+  const proof = ["Record compiled Clarity qualification proof", "Upload compiled Clarity qualification proof"];
+  const jobs = ["contracts", "analytics-public-profiles", "analytics-app-and-install-order"].map((group, index) =>
+    job("Compiled CLI (" + group + ")", index, "completed", [
+      ...required, ...(group === "contracts" ? ["Check generated certification fixture"] : []), ...proof,
+    ]));
+  jobs.push(job("verify-and-deploy", jobs.length, "in_progress", []));
+  return { total_count: jobs.length, jobs };
+}
+
 async function replacementCommands(t) {
   const runner = await mkdtemp(join(tmpdir(), "clarity-parked-replacement-"));
   t.after(() => rm(runner, { recursive: true, force: true }));
@@ -424,6 +441,8 @@ async function replacementCommands(t) {
     [workflow]: { id: current.workflow_id, path: current.path, state: "active" },
     [main]: { ref: "refs/heads/main", object: { type: "commit", sha: predecessor.head_sha } },
     [github + "/actions/runs/" + current.id + "/approvals"]: [review],
+    [github + "/actions/runs/" + current.id + "/attempts/1/jobs?per_page=100"]: currentQualification(current),
+    [github + "/actions/workflows/web3forms-certification.yml" + query]: { total_count: 0, workflow_runs: [] },
     [workflow + query]: { total_count: 1, workflow_runs: [current] },
     [github + "/actions/workflows/clarity-staging-preflight-diagnostic.yml" + query]: { total_count: 0, workflow_runs: [] },
     [workers + "/subdomain"]: api({ subdomain: "sample-stage" }),
@@ -699,7 +718,7 @@ test("Clarity predecessor refuses a disagreement between archived disposition an
     [{ ...openingDisposition, revision }, exact],
     [{ ...openingDisposition, outcome: "attempted" }, exact],
     [{ ...openingDisposition, extra: true }, exact],
-    [openingDisposition, protectedSteps],
+    [openingDisposition, [exact[0], ...protectedSteps]],
   ]) {
     const evidence = input(record, steps);
     await assert.rejects(readClarityStagingPredecessor(context, evidence), { code: "CLARITY_STAGING_PREDECESSOR_INVALID" });
@@ -950,11 +969,16 @@ test("the checkpoint command emits closed-schema failure evidence without exposi
     ...rejected.map(() => ({ status: 1, stdout: "", stderr: "CLARITY_STAGING_CHECKPOINT_INVALID\n" })),
   ]);
   await writeFile(file, JSON.stringify(beforeTag));
-  await writeFile(file + ".pending", "");
+  await writeFile(file + ".pending", "synthetic private partial data");
   const { status, stdout, stderr } = runCommand();
   assert.equal(status, 1);
-  assert.equal(stdout, "");
+  assert.equal(stdout, "Clarity incomplete traffic checkpoint " + JSON.stringify(beforeTag) + "\n");
   assert.equal(stderr, "CLARITY_STAGING_CHECKPOINT_UNCONFIRMED\n");
+  await writeFile(file, "unreadable snapshot");
+  const invalid = runCommand();
+  assert.equal(invalid.status, 1);
+  assert.equal(invalid.stdout, "");
+  assert.equal(invalid.stderr, "CLARITY_STAGING_CHECKPOINT_UNCONFIRMED\n");
 });
 
 test("the ready command emits bounded health failure evidence without exposing inputs", async context => {
@@ -1066,7 +1090,7 @@ test("same-revision predecessors require distinct earlier authority, history and
   assert.deepEqual(reordered.downloads, []);
 });
 
-test("the protected runner requires its first current main dispatch and excludes repeated scoped titles across both workflows", async () => {
+test("the protected runner requires its first current main dispatch and excludes replay across the compatible workflows", async () => {
   const workflow = "clarity-certification.yml";
   const scopeSha256 = "d".repeat(64);
   const currentRunId = 7632;
@@ -1080,6 +1104,7 @@ test("the protected runner requires its first current main dispatch and excludes
     async readWorkflow() { return { id: current.workflow_id, path: current.path, state: "active" }; },
     async readMain() { return { ref: "refs/heads/main", object: { type: "commit", sha: revision } }; },
     async readApprovals() { return [review]; },
+    async readAttemptJobs() { return currentQualification(current); },
     async readWorkflowRuns(name) { return name === workflow ?
       { total_count: 1, workflow_runs: [current] } : { total_count: 0, workflow_runs: [] }; },
   };
@@ -1161,8 +1186,126 @@ test("same-revision protected dispatch requires the exact prior certification hi
 
   const valid = fixture([prior]);
   const verified = await verifyClarityProtectedDispatch(dispatch, diagnostic, valid, now);
-  assert.deepEqual(await readClarityStagingPredecessor(verified, valid), parked);
+  const job = await valid.readAttemptJobs(prior.id, 1);
+  await assert.rejects(readClarityStagingPredecessor(verified, valid), { code: "CLARITY_STAGING_PREDECESSOR_INVALID" });
+  assert.deepEqual(valid.downloads, []);
+  const recorded = {
+    ...valid,
+    async readAttemptJobs() {
+      return { ...job, jobs: [{ ...job.jobs[0], steps: [
+        { name: "Upload controlled Clarity preparation proof", number: 17, status: "completed", conclusion: "success" },
+        ...job.jobs[0].steps,
+      ] }] };
+    },
+  };
+  assert.deepEqual(await readClarityStagingPredecessor(verified, recorded), parked);
   assert.deepEqual(valid.reads, [String(currentRunId), String(prior.id)]);
+});
+
+test("protected Clarity validates a same-revision Web3Forms return against the exact producer history and archives", async () => {
+  const clarity = "clarity-certification.yml";
+  const web3forms = "web3forms-certification.yml";
+  const diagnostic = "clarity-staging-preflight-diagnostic.yml";
+  const priorScope = "e".repeat(64);
+  const scope = "d".repeat(64);
+  const prior = { ...predecessor, id: 93210, workflow_id: predecessor.workflow_id + 2,
+    path: ".github/workflows/" + web3forms, head_sha: revision, display_title: "Web3Forms staging " + priorScope };
+  const current = { ...prior, id: 93211, workflow_id: predecessor.workflow_id, path: ".github/workflows/" + clarity,
+    created_at: "2026-12-24T00:00:00Z", display_title: "Clarity staging " + scope, status: "in_progress", conclusion: null };
+  const archived = { runId: prior.id, headSha: revision, jobId: 91005,
+    parkedArtifact: { id: 91006, sha256: "1".repeat(64) }, closureArtifact: { id: 91007, sha256: "2".repeat(64) } };
+  const dispatch = readClarityDispatchInputs({
+    GITHUB_REPOSITORY: repository, GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_RUN_ATTEMPT: "1", GITHUB_RUN_ID: String(current.id), GITHUB_SHA: revision, EXPECTED_REVISION: revision,
+    SCOPE_SHA256: scope, ALLOW_SAME_REVISION: "true", PREDECESSOR_WORKFLOW: web3forms,
+    PREDECESSOR_EVIDENCE: JSON.stringify(archived),
+  });
+  const expected = { ...parked, headSha: revision };
+  const opening = { runId: prior.id, revision, scopeSha256: priorScope, outcome: "refused-before-opening" };
+  const outcomes = [
+    { number: 16, name: "Prepare staging artifact", status: "completed", conclusion: "success" },
+    { number: 17, name: "Test generated staging site in Workerd", status: "completed", conclusion: "success" },
+    ...parkedRefusalSteps().slice(1).filter(step => step.name !== "Report protected traffic checkpoint").map(step =>
+      step.name === "Test protected Clarity journey" ? { ...step, name: "Test protected staging site" } : step),
+  ];
+  let listed = [prior];
+  let archivedOpening = opening;
+  const downloads = [];
+  const evidence = {
+    readRun(id) {
+      assert.ok([String(current.id), String(prior.id)].includes(id));
+      return id === String(current.id) ? current : prior;
+    },
+    readWorkflow(name) {
+      assert.ok([clarity, web3forms].includes(name));
+      const run = name === clarity ? current : prior;
+      return { id: run.workflow_id, path: run.path, state: "active" };
+    },
+    readWorkflowRuns(name, head) {
+      assert.equal(head, revision);
+      assert.ok([clarity, web3forms, diagnostic].includes(name));
+      const rows = name === web3forms ? listed : name === clarity ? [current] : [];
+      return { total_count: rows.length, workflow_runs: rows };
+    },
+    readMain: () => ({ ref: "refs/heads/main", object: { type: "commit", sha: revision } }),
+    readApprovals: () => [review],
+    readAttemptJobs(id, attempt) {
+      assert.equal(attempt, 1);
+      if (id === current.id) return currentQualification(current);
+      assert.equal(id, prior.id);
+      return { total_count: 1, jobs: [{ id: archived.jobId, run_id: prior.id, name: "verify-and-deploy",
+        status: "completed", conclusion: prior.conclusion, run_attempt: 1, head_sha: revision, steps: outcomes }] };
+    },
+    readArtifact(run, name, member, byRevision, id, digest) {
+      assert.equal(run, prior);
+      downloads.push([name, member, byRevision, id, digest]);
+      if (name === "web3forms-staging-parked-worker-identity") return expected;
+      return { ...closure, ...expected, openingDisposition: archivedOpening };
+    },
+  };
+  const now = Date.parse("2026-12-24T00:01:00Z");
+  const endpoint = "/client/v4/accounts/" + "1".repeat(32) + "/workers";
+  const script = endpoint + "/scripts/integration-test-deploy";
+  const responses = {
+    [endpoint + "/subdomain"]: { subdomain: "sample-stage" },
+    [script]: {},
+    [script + "/deployments"]: { deployments: [{ id: expected.worker.deploymentId,
+      created_on: prior.updated_at, versions: [{ version_id: expected.worker.versionId, percentage: 100 }] }] },
+    [script + "/subdomain"]: { enabled: false, previews_enabled: false },
+    [script + "/secrets"]: [],
+  };
+  const reads = [];
+  const worker = createClarityStagingWorker({
+    origin, revision, accountId: "1".repeat(32), deploymentToken: "synthetic",
+    controlPlaneFetch: async (url, { method = "GET" }) => {
+      const target = new URL(url);
+      assert.equal(method, "GET");
+      assert.equal(target.origin, "https://api.cloudflare.com");
+      assert.ok(Object.hasOwn(responses, target.pathname));
+      reads.push(target.pathname);
+      return Response.json({ success: true, result: responses[target.pathname] });
+    },
+    anonymousFetch: async url => {
+      assert.equal(String(url), origin + "/api/health");
+      reads.push("anonymous");
+      return new Response(null, { status: 403 });
+    },
+  });
+  const admitted = await verifyClarityProtectedDispatch(dispatch, clarity, evidence, now);
+  assert.deepEqual(await worker.admit(admitted, evidence), expected);
+  assert.deepEqual(reads, [...Object.keys(responses), "anonymous"]);
+  assert.deepEqual(downloads, [
+    ["web3forms-staging-parked-worker-identity", "worker-identity.json", false, archived.parkedArtifact.id, archived.parkedArtifact.sha256],
+    ["web3forms-staging-closure", "closure-receipt.json", false, archived.closureArtifact.id, archived.closureArtifact.sha256],
+  ]);
+  listed = [{ ...prior, display_title: "Web3Forms staging " + "f".repeat(64) }];
+  await assert.rejects(verifyClarityProtectedDispatch(dispatch, clarity, evidence, now), { code: "CLARITY_STAGING_DISPATCH_INVALID" });
+  assert.equal(downloads.length, 2);
+  await assert.rejects(verifyClarityProtectedDispatch(dispatch, diagnostic, evidence, now), { code: "CLARITY_STAGING_DISPATCH_INVALID" });
+  archivedOpening = { ...opening, outcome: "attempted" };
+  reads.length = 0;
+  await assert.rejects(worker.admit(admitted, evidence), { code: "CLARITY_STAGING_PREDECESSOR_INVALID" });
+  assert.deepEqual(reads, []);
 });
 
 test("credential-free qualification renders the bilingual app and its exact Clarity overlays", async t => {

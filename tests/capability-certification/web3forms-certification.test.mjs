@@ -124,6 +124,25 @@ test("credential-free qualification renders the real multilingual Web3Forms site
   await assert.rejects(renderQualificationFixture("other", join(outputRoot, "child")), /CERTIFICATION_FIXTURE_INPUT_INVALID/u);
 });
 
+test("a generated fixture typecheck failure reaches the qualification step exit status", async context => {
+  const root = await temporaryInput(context);
+  const bin = join(root.outputRoot, "bin");
+  await mkdir(bin, { recursive: true });
+  await writeFile(join(bin, "pnpm"), `#!/bin/sh
+case "$*" in
+  'install --frozen-lockfile'|'--dir apps/web run cf-typegen') exit 0;;
+  'run typecheck') printf '%s\\n' 'synthetic typecheck failure' >&2; exit 2;;
+  *) exit 99;;
+esac
+`, { mode: 0o700 });
+  await assert.rejects(execute(process.execPath, ["scripts/qualify-certification-fixture.mjs", "web3forms"], {
+    cwd: repositoryRoot,
+    env: { PATH: bin + ":" + process.env.PATH },
+    timeout: 15_000,
+  }), error => error.code === 1 && error.stderr.includes("synthetic typecheck failure") &&
+    error.stderr.includes("Certification fixture qualification failed."));
+});
+
 test("invalid preparation inputs cannot create a candidate", async context => {
   for (const changed of [
     { accessKey: undefined }, { accessKey: "not-a-form" },

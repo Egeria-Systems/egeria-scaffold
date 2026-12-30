@@ -32,10 +32,15 @@ async function prepareClarityCertification(owner, project) {
   if (!isAbsolute(owner ?? "") || project !== join(owner, "project")) throw new Error("CLARITY_PREPARATION_INPUT_INVALID");
   await mkdir(owner, { mode: 0o700 });
   const run = async args => {
+    const output = join(owner, args[0] + ".json");
+    const save = stdout => writeFile(output, stdout, { mode: 0o600, flag: "wx" });
     const { stdout } = await execute(process.execPath, [cli, ...args], {
       ...isolatedProcessOptions, cwd: repositoryRoot, env: createIsolatedProcessEnvironment(), timeout: 15 * 60_000,
+    }).catch(async error => {
+      if (typeof error.stdout === "string") await save(error.stdout);
+      throw error;
     });
-    await writeFile(join(owner, args[0] + ".json"), stdout, { mode: 0o600, flag: "wx" });
+    await save(stdout);
     const result = JSON.parse(stdout);
     if (result?.ok !== true || result.command !== args[0]) throw new Error("CLARITY_PREPARATION_UNVERIFIED");
     return result;

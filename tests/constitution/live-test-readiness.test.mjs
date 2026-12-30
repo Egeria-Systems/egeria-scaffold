@@ -187,7 +187,7 @@ async function fixture(t, workflow = diagnostic, runCase = "inspect", environmen
     content["actions/runs?event=workflow_dispatch&status=" + status + "&per_page=100"] = { total_count: 0, workflow_runs: [] };
   }
   if (isClarity(workflow)) {
-    for (const name of [clarityExercise, diagnostic]) {
+    for (const name of [clarityExercise, diagnostic, ...(workflow === clarityExercise ? ["web3forms-certification.yml"] : [])]) {
       content[revisionHistoryPath(name)] = { total_count: 0, workflow_runs: [] };
     }
     content["actions/workflows/" + clarityExercise] =
@@ -300,7 +300,9 @@ function setPending(current, key, { status = "waiting", job = true, runAttempt =
   const { request, content, metadata, stage } = current;
   request.dispatch = { runId: currentRunId, approvalKey: key };
   const active = run(currentRunId, request.workflow, { run_attempt: runAttempt, status, conclusion: null,
-    ...(isClarity(request.workflow) ? { display_title: "Clarity staging " + request.inputs.scope_sha256 } : {}) });
+    ...(isClarity(request.workflow) ? { display_title: "Clarity staging " + request.inputs.scope_sha256 } :
+      request.workflow === "web3forms-certification.yml" && request.inputs.scope_sha256
+        ? { display_title: "Web3Forms staging " + request.inputs.scope_sha256 } : {}) });
   content["actions/runs/" + currentRunId] = active;
   content["actions/runs?event=workflow_dispatch&status=" + status + "&per_page=100"] = {
     total_count: 1, workflow_runs: [active],
@@ -1418,6 +1420,107 @@ test("combined exercise inherits only its exact held baseline and selected revie
   assert.ok((await current.invoke()).result.blockers.includes("staging_configuration_mismatch"));
 });
 
+function web3ScopedInputs(options = {}) {
+  const from = options.source ?? clarityExercise;
+  const id = options.id ?? previousRunId;
+  const head = options.head ?? protectedClarityPredecessorRevision;
+  const archives = options.archives ?? clarityFixed[2];
+  return clarityInputs(clarityExercise, [id, from, archives, { head_sha: head }], {
+    ...(from !== clarityExercise ? { predecessor_workflow: from } : {}),
+    ...options.extra,
+  });
+}
+
+test("scoped Web3Forms readiness accepts an independently bound Clarity predecessor", async t => {
+  const web3 = "web3forms-certification.yml";
+  const inputs = web3ScopedInputs();
+  const archived = [...clarityFixed.slice(0, 3), { ...clarityFixed[3],
+    display_title: "Clarity staging " + "e".repeat(64) }];
+  const current = await admittedCase(t, [web3, "exercise", integration, inputs, [
+    [closureEvidence, [archived], ["scope_sha256", "predecessor_evidence", "allow_same_revision"]], ["web3forms-form"],
+  ]]);
+  const key = "/runs?event=workflow_dispatch&head_sha=" + revision + "&per_page=100";
+  for (const file of [clarityExercise, diagnostic, web3]) {
+    current.content["actions/workflows/" + file + key] ??= { total_count: 0, workflow_runs: [] };
+    current.content["actions/workflows/" + file] ??= {
+      id: workflowId, path: ".github/workflows/" + file, state: "active",
+    };
+  }
+  current.stage.dispatchGrants[0].revision = revision;
+  const { jobs: [job] } = current.content["actions/runs/" + previousRunId + "/attempts/1/jobs?per_page=100"];
+  job.steps.unshift({ name: "Upload controlled Clarity preparation proof", number: 19, status: "completed", conclusion: "success" });
+  assert.equal((await current.invoke()).result.status, "ready_to_queue");
+});
+
+test("a scoped Web3Forms closure supports later Web3Forms and the return to Clarity", async t => {
+  const web3 = "web3forms-certification.yml";
+  for (const [consumer, id, head] of [[web3, 82111, priorRevision], [clarityExercise, 82112, revision]]) {
+    const archives = [
+      { id: id + 10, name: "web3forms-staging-parked-worker-identity", metadata: { digest: "sha256:" + "1".repeat(64) } },
+      { id: id + 20, name: "web3forms-staging-closure", metadata: { digest: "sha256:" + "2".repeat(64) } },
+    ];
+    const bound = web3ScopedInputs({ source: web3, id, head, archives, extra: { allow_same_revision: head === revision } });
+    const archived = [id, web3, archives, { head_sha: head, created_at: clarityCreatedAt, updated_at: clarityClosedAt,
+      display_title: "Web3Forms staging " + "e".repeat(64), conclusion: "failure" }];
+    const current = await admittedCase(t, [consumer, "exercise", integration, bound, [
+      ["web3forms-closure", [archived], ["scope_sha256", "predecessor_workflow", "predecessor_evidence", "allow_same_revision"]],
+      [consumer === web3 ? "web3forms-form" : "clarity-settings"],
+    ]]);
+    current.stage.dispatchGrants[0].revision = revision;
+    for (const name of [clarityExercise, diagnostic, web3]) {
+      current.content[revisionHistoryPath(name)] ??= { total_count: 0, workflow_runs: [] };
+      current.content["actions/workflows/" + name] ??= { id: workflowId, path: ".github/workflows/" + name, state: "active" };
+    }
+    current.content["actions/runs/" + id + "/approvals"] = [{ state: "approved", user: { id: reviewer },
+      environments: [{ id: 401, name: integration }] }];
+    const prior = current.content["actions/runs/" + id];
+    if (head === revision) current.content[revisionHistoryPath(web3)] = { total_count: 1, workflow_runs: [prior] };
+    const job = { id: clarityJobId, name: "verify-and-deploy", run_id: id, head_sha: head, run_attempt: 1,
+      status: "completed", conclusion: "failure", steps: [
+        ["Prepare staging artifact", "success"], ["Test generated staging site in Workerd", "success"],
+        ["Deploy closed Worker", "success"], ["Upload parked Worker identity", "success"],
+        ["Open protected Worker route", "failure"], ["Verify protected readiness", "skipped"], ["Test protected staging site", "skipped"],
+        ["Record protected browser outcomes", "skipped"], ["Close protected Worker route", "success"],
+        ["Verify closed anonymous access", "success"], ["Upload staging closure evidence", "success"], ["Upload protected staging receipt", "skipped"],
+      ].map(([name, conclusion], index) => ({ name, conclusion, status: "completed", number: index + 1 })),
+    };
+    current.content["actions/runs/" + id + "/attempts/1/jobs?per_page=100"] = { total_count: 1, jobs: [job] };
+    const { result: ready } = await current.invoke();
+    assert.equal(ready.status, "ready_to_queue", JSON.stringify(ready));
+    const inventory = current.content["actions/runs/" + id + "/artifacts?per_page=100"];
+    const [parked, closure] = inventory.artifacts;
+    const assertPredecessorRefused = async () =>
+      assert.ok((await current.invoke()).result.blockers.includes("prerequisite_unverified"));
+    inventory.artifacts = [parked];
+    inventory.total_count = 1;
+    await assertPredecessorRefused();
+    inventory.artifacts = [parked, closure];
+    inventory.total_count = 2;
+    const expiry = closure.expires_at;
+    closure.expires_at = startsAt;
+    await assertPredecessorRefused();
+    closure.expires_at = expiry;
+    if (head === revision) {
+      current.content[revisionHistoryPath(web3)] = { total_count: 0, workflow_runs: [] };
+      await assertPredecessorRefused();
+      current.content[revisionHistoryPath(web3)] = { total_count: 1, workflow_runs: [prior] };
+    }
+    setPending(current, ready.approvalKey);
+    const jobs = [...await compiledJobsFor(consumer), currentJob("verify-and-deploy", 1500, "waiting")];
+    current.content["actions/runs/" + currentRunId + "/jobs?filter=latest&per_page=100"] = { total_count: jobs.length, jobs };
+    const { result: pending } = await current.invoke();
+    assert.equal(pending.status, "awaiting_environment_review", JSON.stringify(pending));
+    assert.equal(pending.approvalKey, ready.approvalKey);
+    assert.notEqual(pending.reviewKey, pending.approvalKey);
+    assert.notEqual(ready.inputsSha256, ready.approvalKey);
+    if (consumer === web3) {
+      current.content[revisionHistoryPath(clarityExercise)] = { total_count: 1,
+        workflow_runs: [run(id + 200, clarityExercise, { display_title: "Clarity staging " + scope })] };
+      assert.ok((await current.invoke()).result.blockers.includes("dispatch_history_unverified"));
+    }
+  }
+});
+
 test("a predecessor proof includes the digest available for its hosted artifact", async t => {
   const current = await admittedCase(t, admissions.find(row => row[0] === "web3forms-certification.yml"));
   const [predecessor] = current.stage.evidence["calendly-closure"].runs;
@@ -1930,6 +2033,9 @@ test("Clarity requires a distinct revision-bound grant and history for same-revi
   assert.equal(missing.status, "blocked", JSON.stringify(missing));
   assert.ok(missing.blockers.includes("prerequisite_unverified"));
   setHistory([{ ...prior }]);
+  assert.deepEqual((await current.invoke()).result.blockers, ["prerequisite_unverified"]);
+  const job = current.content["actions/runs/" + prior.id + "/attempts/1/jobs?per_page=100"].jobs[0];
+  job.steps.unshift({ name: "Upload controlled Clarity preparation proof", number: 21, status: "completed", conclusion: "success" });
   const { result: ready } = await current.invoke();
   assert.equal(ready.status, "ready_to_queue", JSON.stringify(ready));
   setPending(current, ready.approvalKey);
