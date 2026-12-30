@@ -134,7 +134,10 @@ function requireProtectedClosure(job, run) {
   const browserReceipt = run.conclusion === "success" ? "success" : "skipped";
   const preparation = "Upload controlled Clarity preparation proof";
   const open = "Open protected Worker route";
+  const readiness = "Verify protected readiness";
   const refused = job.steps.some(step => step?.name === open && step.conclusion === "failure");
+  const failedReadiness = job.steps.some(step => step?.name === readiness && step.conclusion === "failure");
+  if (failedReadiness && (refused || run.conclusion !== "failure")) throw stagingError("PREDECESSOR_INVALID");
   let openingDisposition;
   if (refused) {
     const scopeSha256 = typeof run.display_title === "string" ? run.display_title.slice(clarityRunTitlePrefix.length) : "";
@@ -148,14 +151,14 @@ function requireProtectedClosure(job, run) {
     ["Deploy closed Worker", "success"],
     ["Upload parked Worker identity", "success"],
     [open, refused ? "failure" : "success"],
-    ["Verify protected readiness", refused ? "skipped" : "success"],
-    ["Test protected Clarity journey", refused ? "skipped" : run.conclusion],
+    [readiness, refused ? "skipped" : failedReadiness ? "failure" : "success"],
+    ["Test protected Clarity journey", refused || failedReadiness ? "skipped" : run.conclusion],
     ["Record protected browser outcomes", browserReceipt],
     ["Close protected Worker route", "success"],
     ["Verify closed anonymous access", "success"],
     ["Upload staging closure evidence", "success"],
     ["Upload protected staging receipt", browserReceipt],
-    ["Report protected traffic checkpoint", refused ? "skipped" : "success"],
+    ["Report protected traffic checkpoint", refused || failedReadiness ? "skipped" : "success"],
   ]);
   return openingDisposition;
 }
@@ -700,8 +703,13 @@ async function runCommand(command, env) {
       return;
     }
     case "browser-checkpoint": {
+      const pending = await lstat(join(directory, "browser-result.json.checkpoint.pending")).catch(error => {
+        if (error.code !== "ENOENT") throw error;
+      });
+      if (pending) throw stagingError("CHECKPOINT_UNCONFIRMED");
       const checkpoint = readClarityTrafficCheckpoint(await read("browser-result.json.checkpoint"));
       process.stdout.write("Clarity traffic checkpoint " + JSON.stringify(checkpoint) + "\n");
+      if (Object.values(checkpoint.lanes).includes("unconfirmed")) throw stagingError("CHECKPOINT_UNCONFIRMED");
       return;
     }
     case "ready": {

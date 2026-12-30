@@ -1208,6 +1208,21 @@ test("the manual certification cannot reduce qualification by deleting a depende
   }
 });
 
+test("readiness only accepts closure after failed readiness when browser traffic was skipped", async t => {
+  const current = await admittedCase(t, admissions.find(row => row[0] === clarityExercise));
+  const { jobs: [job] } = current.content["actions/runs/" + previousRunId + "/attempts/1/jobs?per_page=100"];
+  const step = name => job.steps.find(item => item.name === name);
+  step("Verify protected readiness").conclusion = "failure";
+  step("Test protected Clarity journey").conclusion = "skipped";
+  step("Report protected traffic checkpoint").conclusion = "skipped";
+  assert.equal((await current.invoke()).result.status, "ready_to_queue");
+  step("Test protected Clarity journey").conclusion = "failure";
+  assert.deepEqual((await current.invoke()).result.blockers, ["prerequisite_unverified"]);
+  step("Test protected Clarity journey").conclusion = "skipped";
+  step("Verify closed anonymous access").conclusion = "skipped";
+  assert.deepEqual((await current.invoke()).result.blockers, ["prerequisite_unverified"]);
+});
+
 test("matrix qualification resolves every actual job label before native review", async t => {
   const current = await admittedCase(t, admissions.find(row => row[0] === "clarity-certification.yml"));
   const ready = (await current.invoke()).result;

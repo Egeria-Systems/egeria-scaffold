@@ -200,6 +200,23 @@ test("rejects incomplete or ambiguous protected job evidence before either archi
   }
 });
 
+test("a failed readiness check before the browser still allows a verified closed predecessor", async () => {
+  const jobEvidence = steps => evidenceFixture({ changeJobs: result => ({
+    ...result, jobs: [{ ...result.jobs[0], steps }],
+  }) });
+  const skipped = ["Test protected Clarity journey", "Report protected traffic checkpoint"];
+  const steps = protectedSteps.map(step => ({ ...step, conclusion: step.name === "Verify protected readiness" ? "failure"
+    : skipped.includes(step.name) ? "skipped" : step.conclusion }));
+  assert.deepEqual(await readClarityStagingPredecessor(context, jobEvidence(steps)), parked);
+  for (const [name, conclusion] of [
+    ["Open protected Worker route", "cancelled"], ["Test protected Clarity journey", "failure"],
+    ["Close protected Worker route", "skipped"], ["Verify closed anonymous access", "failure"],
+  ]) {
+    const changed = steps.map(step => step.name === name ? { ...step, conclusion } : step);
+    await assert.rejects(readClarityStagingPredecessor(context, jobEvidence(changed)), { code: "CLARITY_STAGING_PREDECESSOR_INVALID" });
+  }
+});
+
 test("an open, replaced, secret-bearing or anonymously accessible Worker cannot advance", async () => {
   const changes = [
     { worker: { ...parked.worker, deploymentId: "12d7f9d2-9c35-459d-9870-168f98d14cb5" } },
@@ -925,9 +942,19 @@ test("the checkpoint command emits closed-schema failure evidence without exposi
     output.push({ status, stdout, stderr });
   }
   assert.deepEqual(output, [
-    ...admitted.map(value => ({ status: 0, stdout: "Clarity traffic checkpoint " + JSON.stringify(value) + "\n", stderr: "" })),
+    ...admitted.map(value => {
+      const unconfirmed = Object.values(value.lanes).includes("unconfirmed");
+      return { status: unconfirmed ? 1 : 0, stdout: "Clarity traffic checkpoint " + JSON.stringify(value) + "\n",
+        stderr: unconfirmed ? "CLARITY_STAGING_CHECKPOINT_UNCONFIRMED\n" : "" };
+    }),
     ...rejected.map(() => ({ status: 1, stdout: "", stderr: "CLARITY_STAGING_CHECKPOINT_INVALID\n" })),
   ]);
+  await writeFile(file, JSON.stringify(beforeTag));
+  await writeFile(file + ".pending", "");
+  const { status, stdout, stderr } = runCommand();
+  assert.equal(status, 1);
+  assert.equal(stdout, "");
+  assert.equal(stderr, "CLARITY_STAGING_CHECKPOINT_UNCONFIRMED\n");
 });
 
 test("the ready command emits bounded health failure evidence without exposing inputs", async context => {
