@@ -17,6 +17,8 @@ export const currentLegacyDependencyPolicy = "semver-6.3.2-7.8.6";
 export const currentViteDependencyPolicy = "vite-8.2.6";
 export const currentNextDependencyPolicy = `next-${currentNextVersion}` as const;
 export const currentParse5DependencyPolicy = "parse5-8.1.1-minimatch-11.0.10";
+export const currentMinimatchVersion = "11.0.25";
+export const currentMinimatchDependencyPolicy = `parse5-8.1.1-minimatch-${currentMinimatchVersion}` as const;
 export type RetainedDependencyPolicy =
   | true
   | typeof previousDependencyPolicy
@@ -24,7 +26,8 @@ export type RetainedDependencyPolicy =
   | typeof currentLegacyDependencyPolicy
   | typeof currentViteDependencyPolicy
   | typeof currentNextDependencyPolicy
-  | typeof currentParse5DependencyPolicy;
+  | typeof currentParse5DependencyPolicy
+  | typeof currentMinimatchDependencyPolicy;
 type ArchivedDependencyPolicy = typeof earliestDependencyPolicy | typeof previousDependencyPolicy;
 type RetainedRecipeLockfileVersion = `${EnvironmentLockfileKey}-next-${typeof retainedNextVersion}`;
 const releasedStandardsSuffix = `standards-${standardsVersions.released.packageVersion}` as const;
@@ -35,21 +38,20 @@ const viteStandardsSuffixes = {
   legacy: `${legacyStandardsSuffix}-${currentViteDependencyPolicy}`,
   released: `${releasedStandardsSuffix}-${currentViteDependencyPolicy}`,
 } as const;
-const parse5StandardsSuffixes = {
-  legacy: `${legacyStandardsSuffix}-${currentParse5DependencyPolicy}`,
-  released: `${releasedStandardsSuffix}-${currentParse5DependencyPolicy}`,
-} as const;
 type RecipeLockfileSuffix =
   | ArchivedDependencyPolicy
   | typeof releasedStandardsSuffix
   | typeof retainedReleasedStandardsSuffix
   | typeof currentLegacyStandardsSuffix
   | typeof viteStandardsSuffixes[StandardsView];
-type FreshRecipeLockfileVersion = `${EnvironmentLockfileKey}-next-${typeof currentNextVersion}-${typeof legacyStandardsSuffix | typeof releasedStandardsSuffix | typeof parse5StandardsSuffixes[StandardsView]}`;
+type CurrentStandardsSuffix = typeof legacyStandardsSuffix | typeof releasedStandardsSuffix;
+type NextDependencySuffix = CurrentStandardsSuffix | `${CurrentStandardsSuffix}-${typeof currentParse5DependencyPolicy | typeof currentMinimatchDependencyPolicy}`;
+type FreshRecipeLockfileVersion = `${EnvironmentLockfileKey}-next-${typeof currentNextVersion}-${NextDependencySuffix}`;
 export type RecipeLockfileVersion = RetainedRecipeLockfileVersion | `${RetainedRecipeLockfileVersion}-${RecipeLockfileSuffix}` | FreshRecipeLockfileVersion;
 
 export function nextVersionForDependencyPolicy(policy?: RetainedDependencyPolicy): SupportedNextVersion {
-  return policy === currentNextDependencyPolicy || policy === currentParse5DependencyPolicy ? currentNextVersion : retainedNextVersion;
+  return policy === currentNextDependencyPolicy || policy === currentParse5DependencyPolicy || policy === currentMinimatchDependencyPolicy
+    ? currentNextVersion : retainedNextVersion;
 }
 
 export function openNextVersionForDependencyPolicy(policy?: RetainedDependencyPolicy): SupportedOpenNextVersion {
@@ -62,11 +64,12 @@ function archiveSuffix(policy?: RetainedDependencyPolicy): ArchivedDependencyPol
 }
 
 export function recipeLockfileVersion(key: EnvironmentLockfileKey, policy?: RetainedDependencyPolicy, standardsView: StandardsView = "legacy"): RecipeLockfileVersion {
-  if (policy === currentParse5DependencyPolicy) {
-    return `${key}-next-${currentNextVersion}-${parse5StandardsSuffixes[standardsView]}`;
+  const standardsSuffix = standardsView === "released" ? releasedStandardsSuffix : legacyStandardsSuffix;
+  if (policy === currentParse5DependencyPolicy || policy === currentMinimatchDependencyPolicy) {
+    return `${key}-next-${currentNextVersion}-${standardsSuffix}-${policy}`;
   }
   if (policy === currentNextDependencyPolicy) {
-    return `${key}-next-${currentNextVersion}-${standardsView === "released" ? releasedStandardsSuffix : legacyStandardsSuffix}`;
+    return `${key}-next-${currentNextVersion}-${standardsSuffix}`;
   }
   const base = `${key}-next-${retainedNextVersion}` as const;
   let suffix: RecipeLockfileSuffix | undefined = archiveSuffix(policy);
@@ -81,6 +84,7 @@ export function recipeLockfileVersion(key: EnvironmentLockfileKey, policy?: Reta
 }
 
 export function retainedDependencyPolicy(version: RecipeLockfileVersion): RetainedDependencyPolicy | undefined {
+  if (version.endsWith(`-${currentMinimatchDependencyPolicy}`)) return currentMinimatchDependencyPolicy;
   if (version.endsWith(`-${currentParse5DependencyPolicy}`)) return currentParse5DependencyPolicy;
   if (version.includes(`-next-${currentNextVersion}-`)) return currentNextDependencyPolicy;
   if (version.endsWith(`-${earliestDependencyPolicy}`)) return true;
@@ -92,7 +96,8 @@ export function retainedDependencyPolicy(version: RecipeLockfileVersion): Retain
 }
 
 export function standardsViewForRecipeLockfileVersion(version: RecipeLockfileVersion): StandardsView {
-  return [releasedStandardsSuffix, retainedReleasedStandardsSuffix, viteStandardsSuffixes.released, parse5StandardsSuffixes.released]
+  return [releasedStandardsSuffix, retainedReleasedStandardsSuffix, viteStandardsSuffixes.released,
+    `${releasedStandardsSuffix}-${currentParse5DependencyPolicy}`, `${releasedStandardsSuffix}-${currentMinimatchDependencyPolicy}`]
     .some(suffix => version.endsWith(`-${suffix}`)) ? "released" : "legacy";
 }
 
@@ -107,6 +112,8 @@ export const supportedRecipeLockfileVersions: readonly RecipeLockfileVersion[] =
     recipeLockfileVersion(key, currentNextDependencyPolicy, "released"),
     recipeLockfileVersion(key, currentParse5DependencyPolicy),
     recipeLockfileVersion(key, currentParse5DependencyPolicy, "released"),
+    recipeLockfileVersion(key, currentMinimatchDependencyPolicy),
+    recipeLockfileVersion(key, currentMinimatchDependencyPolicy, "released"),
   ]),
 );
 
@@ -118,7 +125,8 @@ export function createRecipeLockfileUrl(version: string): URL {
   const suffix = [
     releasedStandardsSuffix, legacyStandardsSuffix, retainedReleasedStandardsSuffix, currentLegacyStandardsSuffix,
     viteStandardsSuffixes.legacy, viteStandardsSuffixes.released,
-    parse5StandardsSuffixes.legacy, parse5StandardsSuffixes.released,
+    `${legacyStandardsSuffix}-${currentParse5DependencyPolicy}`, `${releasedStandardsSuffix}-${currentParse5DependencyPolicy}`,
+    `${legacyStandardsSuffix}-${currentMinimatchDependencyPolicy}`, `${releasedStandardsSuffix}-${currentMinimatchDependencyPolicy}`,
   ]
     .find(value => supported.endsWith(`-${value}`))
     ?? archiveSuffix(retainedDependencyPolicy(supported));
