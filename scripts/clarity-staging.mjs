@@ -408,6 +408,7 @@ function readTagDestinationRefusal(value) {
 
 export function readClarityTrafficCheckpoint(value) {
   const refusalKinds = ["applicationMethod", "applicationDiagnostic", "unsupportedRoute", "consentOrWindow", "budget", "providerTransport"];
+  const validCount = (count) => Number.isSafeInteger(count) && count >= 0 && count <= 16;
   const validDisposition = (status) => status === "not-attempted" || status === "unconfirmed" || status === 101 ||
     (Number.isInteger(status) && status >= 200 && status <= 599);
   const { tag, sdk, collection } = value?.lanes ?? {};
@@ -417,7 +418,7 @@ export function readClarityTrafficCheckpoint(value) {
 
   const refusals = Object.fromEntries(refusalKinds.map((kind) => {
     const count = value.refusals?.[kind];
-    if (!Number.isSafeInteger(count) || count < 0 || count > 16) throw stagingError("CHECKPOINT_INVALID");
+    if (!validCount(count)) throw stagingError("CHECKPOINT_INVALID");
     return [kind, count];
   }));
   const checkpoint = { mode: "live", lanes: { tag, sdk, collection }, refusals };
@@ -432,7 +433,7 @@ export function readClarityTrafficCheckpoint(value) {
     checkpoint.preProviderStep = value.preProviderStep;
   }
   if (value.initialDocument !== undefined) {
-    const { status, matchesSiteOrigin, declineControl } = value.initialDocument ?? {};
+    const { status, matchesSiteOrigin, declineControl, browser } = value.initialDocument ?? {};
     const step = checkpoint.preProviderStep;
     if (!["origin", "document-status", "consent-controls"].includes(step) || typeof matchesSiteOrigin !== "boolean" ||
         (status !== null && (!Number.isInteger(status) || status < 200 || status > 599)) ||
@@ -443,6 +444,17 @@ export function readClarityTrafficCheckpoint(value) {
       }
     } else if (declineControl !== "not-checked") throw stagingError("CHECKPOINT_INVALID");
     checkpoint.initialDocument = { status, matchesSiteOrigin, declineControl };
+    if (browser !== undefined) {
+      const { matchesLocalePath, hasMainLandmark, successfulScriptResponses, rejectedScriptResponses,
+        failedScriptRequests, uncaughtPageError } = browser ?? {};
+      if (step !== "consent-controls" || declineControl !== "absent" ||
+          ![matchesLocalePath, hasMainLandmark, uncaughtPageError].every(flag => typeof flag === "boolean") ||
+          ![successfulScriptResponses, rejectedScriptResponses, failedScriptRequests].every(validCount)) {
+        throw stagingError("CHECKPOINT_INVALID");
+      }
+      checkpoint.initialDocument.browser = { matchesLocalePath, hasMainLandmark, successfulScriptResponses,
+        rejectedScriptResponses, failedScriptRequests, uncaughtPageError };
+    }
   }
   if (value.persistedDenialReload !== undefined) {
     const { status, matchesSiteOrigin, preference } = value.persistedDenialReload ?? {};
