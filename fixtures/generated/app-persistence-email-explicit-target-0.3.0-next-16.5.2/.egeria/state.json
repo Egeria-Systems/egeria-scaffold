@@ -662,7 +662,7 @@
       "path": "apps/web/package.json"
     },
     {
-      "fingerprint": "sha256:9e2b64f1bbdfc1556fc2c676f83006d7a29db4a5620fc7c841b300a603027b38",
+      "fingerprint": "sha256:dc1d5ab50fe148ccb7d31e0063e6ea74cb4445ac99c030182f221d84aa7b13fb",
       "fingerprintTarget": {
         "kind": "file"
       },
@@ -1781,7 +1781,7 @@
       "path": "apps/web/package.json"
     },
     {
-      "fingerprint": "sha256:f01825fbb5aa782f14f9c24ee6934fc8dcc9b6c1aab96864d651cc001ba28be2",
+      "fingerprint": "sha256:93926d510c6778bd5973bd732f3a2c49222c4e6191b5b8e4fa210f1534f0ea54",
       "fingerprintTarget": {
         "kind": "file"
       },
@@ -1838,7 +1838,7 @@
       "path": "apps/web/src/presentation/content-page.tsx"
     },
     {
-      "fingerprint": "sha256:e3b21c9220eae991c4d61d51bf6b074cec1c4fbdbb08bf52b29c0ddbef706ddc",
+      "fingerprint": "sha256:2f697e9dbbe7495cecd04a807bb4d23954d38087cb36f014607c7dcaf925d940",
       "fingerprintTarget": {
         "kind": "file"
       },

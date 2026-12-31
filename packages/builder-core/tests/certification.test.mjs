@@ -74,6 +74,14 @@ const descriptorsByIdentifier = new Map(
   catalog.map((descriptor) => [descriptor.identifier, descriptor]),
 );
 
+const currentTaskPlans = {
+  "background-job-delivery": "docs/superpowers/plans/2026-11-20-background-job-checked-attempt-certification-handoff.md",
+  multilingual: "docs/superpowers/plans/2026-12-16-multilingual-certification.md",
+  "deployment-cloudflare": "docs/superpowers/plans/2026-12-18-deployment-cloudflare-adapter-successor-certification.md",
+  standards: "docs/superpowers/plans/2026-12-12-released-standards-certification.md",
+  "section-composition": "docs/superpowers/plans/2026-12-29-project-owned-ui-certification.md",
+};
+
 function createRecord(identifier) {
   return {
     subject: {
@@ -82,15 +90,7 @@ function createRecord(identifier) {
     },
     requiredEvidence: requiredEvidence[identifier],
     status: "pending",
-    taskPlan: identifier === "background-job-delivery"
-      ? "docs/superpowers/plans/2026-11-20-background-job-checked-attempt-certification-handoff.md"
-      : identifier === "multilingual"
-        ? "docs/superpowers/plans/2026-12-16-multilingual-certification.md"
-        : identifier === "deployment-cloudflare"
-          ? "docs/superpowers/plans/2026-12-18-deployment-cloudflare-adapter-successor-certification.md"
-          : identifier === "standards"
-            ? "docs/superpowers/plans/2026-12-12-released-standards-certification.md"
-            : "docs/superpowers/plans/2026-11-04-environment-generation-certification-handoff.md",
+    taskPlan: currentTaskPlans[identifier] ?? "docs/superpowers/plans/2026-11-04-environment-generation-certification-handoff.md",
     evidence: [],
   };
 }
@@ -220,6 +220,8 @@ test("current certification binds every generation subject to its renewal contra
   assert.deepEqual(Object.keys(committedRegistry.records), expectedIdentifiers);
   assert.equal(committedRegistry.records["deployment-cloudflare"].status, "certified");
   assert.equal(committedRegistry.records.multilingual.status, "certified");
+  assert.equal(committedRegistry.records["section-composition"].status, "pending");
+  assert.deepEqual(committedRegistry.records["section-composition"].evidence, []);
   assert.deepEqual(Object.keys(requiredEvidence), expectedIdentifiers);
   for (const [identifier, record] of Object.entries(committedRegistry.records)) {
     const expected = createRecord(identifier);
@@ -293,6 +295,7 @@ test("repository artifacts bind evidence to its plan, subject, revision, and rev
     [registry.records["background-job-delivery"].taskPlan]: "# current jobs recovery and composition certification renewal",
     [registry.records.multilingual.taskPlan]: "# current multilingual section-link certification renewal",
     [registry.records["deployment-cloudflare"].taskPlan]: "# current deployment public build certification renewal",
+    [registry.records["section-composition"].taskPlan]: "# project-owned section presentation certification renewal",
     [evidencePath]: createEvidenceDocument(),
   };
 

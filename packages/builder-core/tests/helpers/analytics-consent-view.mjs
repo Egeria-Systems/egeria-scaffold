@@ -8,7 +8,7 @@ import * as core from "../../dist/index.js";
 import { createFileSystemCapabilityAdditionWriter } from "../../dist/lifecycle/capability-addition-writer.js";
 import { createFileSystemCapabilityRemovalWriter } from "../../dist/lifecycle/capability-removal-writer.js";
 import { generatedFixtureContracts } from "../../../../scripts/verify-generated-skeletons.mjs";
-import { bookingBrowserSpecificationPath, contactBrowserSpecificationPath, localizedNavigationPaths, observabilityTransportPaths, readArchivedGeneratedFixture, routingSpecificationPath, withPriorBookingBrowserSpecification, withPriorContactBrowserSpecification, withPriorLocalizedNavigation, withPriorObservabilityTransport, withPriorRoutingSpecification } from "../../../../tests/helpers/installed-fixture-ancestor.mjs";
+import { bookingBrowserSpecificationPath, contactBrowserSpecificationPath, localizedNavigationPaths, observabilityTransportPaths, priorPresentationPaths, readArchivedGeneratedFixture, routingSpecificationPath, withPriorBookingBrowserSpecification, withPriorContactBrowserSpecification, withPriorFixturePresentation, withPriorLocalizedNavigation, withPriorObservabilityTransport, withPriorRoutingSpecification } from "../../../../tests/helpers/installed-fixture-ancestor.mjs";
 
 const repository = new URL("../../../../", import.meta.url);
 const templates = new URL("../../templates/analytics/application-environments/", import.meta.url);
@@ -113,7 +113,8 @@ async function priorConsentFixture(testContext, identifier) {
   const dirents = await readdir(root, { recursive: true, withFileTypes: true });
   const paths = dirents.filter(entry => entry.isFile()).map(entry => relative(root, join(entry.parentPath, entry.name)).split(sep).join("/")).sort();
   const files = new Map(await Promise.all(paths.map(async path => [path, await readFile(join(root, path))])));
-  const priorConsent = await withRetainedConsentView(files, "session");
+  const priorPresentation = await withPriorFixturePresentation(files, identifier);
+  const priorConsent = await withRetainedConsentView(priorPresentation, "session");
   const priorNavigation = await withPriorLocalizedNavigation(priorConsent);
   const priorTransport = await withPriorObservabilityTransport(priorNavigation);
   const archived = await readArchivedGeneratedFixture(identifier);
@@ -174,7 +175,7 @@ async function priorConsentFixture(testContext, identifier) {
   };
   assert.equal(digest(JSON.stringify(inventory)), fixtureDigests[identifier]);
   for (const path of [statePath, routingSpecificationPath, ...dependencyPaths, ...standardsPaths, ...healthPaths, ...localizedNavigationPaths,
-    ...observabilityTransportPaths, bookingBrowserSpecificationPath, ...consentWitnesses.map(w => w.path), ...contactPaths]) {
+    ...observabilityTransportPaths, bookingBrowserSpecificationPath, ...consentWitnesses.map(w => w.path), ...contactPaths, ...priorPresentationPaths]) {
     await writeFile(join(root, path), restored.get(path));
   }
   return { root, paths };
@@ -187,6 +188,7 @@ export async function assertPriorContactApproval(testContext, operation, git) {
     ? { approval: "sha256:438a496b3b443dd22d5272d52133bbc04bab2b275a9f193627661eebc4904c9e", body: "9ddc01bb428c2af36c70425d107a56c88f70b8cf950d5232c180a45c8388274b",
       changedPath: statePath, edit: "\n" }
     : { approval: "sha256:a4767336c424b16ec8d08ddea3740c945a87f964a3bfa8492cb23f9f3bc77325", body: "23fbae04daf05ca96f20cec74ec21f7419fafbed38d5b7a4be0a23bf9cefaa5e",
+      currentApproval: "sha256:6f51fb10bf91c4af3768b9a3c2bab45e8ad45df300f3e5b4094812c4abe1b0e4",
       changedPath: "docs/contact-form-web3forms.md", edit: "\nLocal operator note.\n" };
   const plan = add ? core.planCapabilityAddition : core.planCapabilityRemoval;
   const apply = add ? core.applyCapabilityAddition : core.applyCapabilityRemoval;
@@ -198,8 +200,8 @@ export async function assertPriorContactApproval(testContext, operation, git) {
   assert.equal(approved.ok, true, JSON.stringify(approved.issues));
   const { planFingerprint, ...body } = approved.value;
   assert.equal(digest(JSON.stringify(body)), initial.body);
-  if (add) assert.notEqual(planFingerprint, initial.approval);
-  else assert.equal(planFingerprint, initial.approval);
+  if (!add) assert.equal(planFingerprint, initial.currentApproval);
+  assert.notEqual(planFingerprint, initial.approval);
   const writer = add ? createFileSystemCapabilityAdditionWriter(fixture.root) : createFileSystemCapabilityRemovalWriter(fixture.root);
   const batches = [];
   let verifications = 0;
@@ -212,14 +214,12 @@ export async function assertPriorContactApproval(testContext, operation, git) {
       return { ok: true, value: { checks: add ? core.appGenerationVerificationChecks : core.ordinaryGenerationVerificationChecks } };
     } },
   };
-  if (add) {
-    const before = new Map(await Promise.all(fixture.paths.map(async path => [path, await readFile(join(fixture.root, path))])));
-    const refused = await apply({ ...execution, approvedPlanFingerprint: initial.approval });
-    assert.deepEqual(refused, { ok: false, code: "CAPABILITY_PLAN_APPROVAL_INVALID", phase: "precondition", recovery: "not-required" });
-    assert.deepEqual(batches, []);
-    assert.equal(verifications, 0);
-    for (const [path, bytes] of before) assert.deepEqual(await readFile(join(fixture.root, path)), bytes, path);
-  }
+  const before = new Map(await Promise.all(fixture.paths.map(async path => [path, await readFile(join(fixture.root, path))])));
+  const refusedPriorApproval = await apply({ ...execution, approvedPlanFingerprint: initial.approval });
+  assert.deepEqual(refusedPriorApproval, { ok: false, code: "CAPABILITY_PLAN_APPROVAL_INVALID", phase: "precondition", recovery: "not-required" });
+  assert.deepEqual(batches, []);
+  assert.equal(verifications, 0);
+  for (const [path, bytes] of before) assert.deepEqual(await readFile(join(fixture.root, path)), bytes, path);
   const changedPath = join(fixture.root, initial.changedPath);
   const previous = await readFile(changedPath, "utf8");
   await writeFile(changedPath, previous + initial.edit);

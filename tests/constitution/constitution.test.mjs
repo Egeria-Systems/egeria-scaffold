@@ -3464,10 +3464,11 @@ test("repository documentation has no broken local Markdown links", async () => 
   const repositoryPaths = await listRepositoryPaths({ root: repositoryRoot });
   const markdownFiles = listRepositoryMarkdownFiles(repositoryPaths);
   const brokenLinks = [];
+  const archivedGuideDirectory = "tests/generated-fixtures/fixtures/installed-ancestor-controls/";
   const persistenceGuide = "docs/application-persistence.md";
   const persistenceGuideTemplate = `packages/builder-core/templates/application-persistence/application-environments/target-validation/${persistenceGuide}`;
 
-  async function checkLinks(markdownFile, root, sourcePaths, repositoryMarkdownPath) {
+  async function checkLinks(markdownFile, root, sourcePaths, repositoryMarkdownPath, linkDirectory = dirname(markdownFile)) {
     const document = await readFile(markdownFile, "utf8");
     const links = document.matchAll(/\[[^\]]+\]\(([^)]+)\)/g);
     const isApplicationEnvironmentGuide =
@@ -3495,7 +3496,7 @@ test("repository documentation has no broken local Markdown links", async () => 
               repositoryRoot,
               "packages/builder-core/templates/common/docs/environments.md",
             )
-          : resolve(dirname(markdownFile), decodedPath);
+          : resolve(linkDirectory, decodedPath);
 
       if (!isInsideRepository(target, root)) {
         brokenLinks.push(
@@ -3531,9 +3532,14 @@ test("repository documentation has no broken local Markdown links", async () => 
     const repositoryMarkdownPath = relative(repositoryRoot, markdownFile)
       .split(sep)
       .join("/");
-    const fixture = generatedFixtureContracts.find(({ relativeRoot }) => repositoryMarkdownPath.startsWith(relativeRoot + "/"));
+    const archivedGuideFixture = generatedFixtureContracts.find(({ identifier }) =>
+      repositoryMarkdownPath === archivedGuideDirectory + identifier + "-web-guide.md");
+    const fixture = archivedGuideFixture ?? generatedFixtureContracts.find(({ relativeRoot }) =>
+      repositoryMarkdownPath.startsWith(relativeRoot + "/"));
     if (fixture) {
-      await checkLinks(markdownFile, resolve(repositoryRoot, fixture.relativeRoot), fixture.expectedFiles, repositoryMarkdownPath);
+      const fixtureRoot = resolve(repositoryRoot, fixture.relativeRoot);
+      const linkDirectory = archivedGuideFixture ? resolve(fixtureRoot, "apps/web") : dirname(markdownFile);
+      await checkLinks(markdownFile, fixtureRoot, fixture.expectedFiles, repositoryMarkdownPath, linkDirectory);
     } else {
       await checkLinks(markdownFile, repositoryRoot, repositoryPaths, repositoryMarkdownPath);
     }
@@ -4650,6 +4656,7 @@ test("executable capability certification ownership is current", async () => {
     ["background-job-delivery", "docs/superpowers/plans/2026-11-20-background-job-checked-attempt-certification-handoff.md"],
     ["deployment-cloudflare", "docs/superpowers/plans/2026-12-18-deployment-cloudflare-adapter-successor-certification.md"],
     ["multilingual", "docs/superpowers/plans/2026-12-16-multilingual-certification.md"],
+    ["section-composition", "docs/superpowers/plans/2026-12-29-project-owned-ui-certification.md"],
     ["standards", "docs/superpowers/plans/2026-12-12-released-standards-certification.md"],
   ]);
   for (const [identifier, record] of Object.entries(registry.records)) {

@@ -8,6 +8,15 @@ import { createRecipeLockfileUrl, installedRecipeLockfileVersion, resolveRendere
 import { generatedFixtureContracts } from "../../scripts/verify-generated-skeletons.mjs";
 
 const repositoryRoot = new URL("../../", import.meta.url);
+const archiveControls = new URL("tests/generated-fixtures/fixtures/installed-ancestor-controls/", repositoryRoot);
+const starterStylesheetPath = "apps/web/app/globals.css";
+const starterStylesheetFile = "starter-globals.css";
+const webGuidePath = "apps/web/AGENTS.md";
+const commonPresentationFixtures = {
+  [starterStylesheetPath]: starterStylesheetFile,
+  "apps/web/src/sections/section-registry.tsx": "starter-section-registry.tsx",
+};
+export const priorPresentationPaths = Object.freeze([...Object.keys(commonPresentationFixtures), webGuidePath]);
 const fingerprint = bytes => createHash("sha256").update(bytes).digest("hex");
 const codePointCompare = (left, right) => left < right ? -1 : left > right ? 1 : 0;
 
@@ -61,6 +70,14 @@ async function withEarlierSourceFiles(files, paths, templateDirectory, ownership
   return withEarlierFiles(files, replacements, ownership);
 }
 
+export async function withPriorFixturePresentation(files, identifier) {
+  const sources = [...Object.entries(commonPresentationFixtures), [webGuidePath, `${identifier}-web-guide.md`]];
+  const replacements = await Promise.all(sources.map(async ([path, source]) => [
+    path, await readFile(new URL(source, archiveControls)),
+  ]));
+  return withEarlierFiles(files, replacements, "application-owned");
+}
+
 export async function withPriorContactBrowserSpecification(files) {
   const path = contactBrowserSpecificationPath;
   const content = await readFile(new URL(
@@ -104,7 +121,8 @@ export async function withPriorSiteDependencyPolicy(files) {
   const manifestPath = "apps/web/package.json";
   const statePath = ".egeria/state.json";
   const legacyState = JSON.parse(Buffer.from(archived.get(statePath)).toString("utf8"));
-  const withFiles = withEarlierFiles(files, [
+  const priorPresentation = await withPriorFixturePresentation(files, fixture.identifier);
+  const withFiles = withEarlierFiles(priorPresentation, [
     ["pnpm-workspace.yaml", Buffer.from(workspace)],
     ["pnpm-lock.yaml", await readFile(createRecipeLockfileUrl(version))],
     ["apps/web/eslint.config.mjs", Buffer.from(archived.get("apps/web/eslint.config.mjs"))],
@@ -196,11 +214,12 @@ export async function readArchivedGeneratedFixture(identifier) {
   const fixture = generatedFixtureContracts.find(candidate => candidate.identifier === identifier);
   assert.ok(fixture, identifier);
   const root = new URL(fixture.relativeRoot + "/", repositoryRoot);
-  const [project, state, migrations, webManifest] = await Promise.all([
+  const [project, state, migrations, webManifest, stylesheet] = await Promise.all([
     readFile(new URL(".egeria/project.yaml", root)),
-    readFile(new URL("tests/generated-fixtures/fixtures/installed-ancestor-controls/" + identifier + "-state.json", repositoryRoot)),
+    readFile(new URL(identifier + "-state.json", archiveControls)),
     readFile(new URL(".egeria/migrations.jsonl", root)),
-    readFile(new URL("tests/generated-fixtures/fixtures/installed-ancestor-controls/" + identifier + "-package.json", repositoryRoot), "utf8"),
+    readFile(new URL(identifier + "-package.json", archiveControls), "utf8"),
+    readFile(new URL(starterStylesheetFile, archiveControls)),
   ]);
   const installed = await core.readVerifiedProjectSnapshot(core.createInMemoryRepositoryReader({
     ".egeria/project.yaml": project.toString("utf8"),
@@ -231,6 +250,8 @@ export async function readArchivedGeneratedFixture(identifier) {
     assert.equal(files.has(path), false, path);
     files.set(path, new Uint8Array(content));
   }
+  assert.ok(files.has(starterStylesheetPath), starterStylesheetPath);
+  files.set(starterStylesheetPath, new Uint8Array(stylesheet));
   const ordered = [...files].sort(([left], [right]) => codePointCompare(left, right));
   const snapshot = ordered.map(([path, bytes]) => ({ path, fingerprint: fingerprint(bytes) }));
   assert.equal(fingerprint(JSON.stringify(snapshot)), retainedFixtureDigests[identifier], identifier);

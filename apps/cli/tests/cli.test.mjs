@@ -4216,6 +4216,55 @@ async function applyCompiledCapabilityAddition(root, identifier, environment = {
   return { execution, plan };
 }
 
+async function applyCompiledMultilingualRemoval(root, environment = {}) {
+  const before = await gitRepositorySnapshot(root);
+  const removalPlanExecution =
+    await executeBuilt(planMultilingualRemoveArguments(root));
+  assert.equal(
+    removalPlanExecution.exitCode,
+    0,
+    removalPlanExecution.stderr,
+  );
+  assert.equal(removalPlanExecution.stderr, "");
+  const removalPlan = JSON.parse(removalPlanExecution.stdout).plan;
+  assert.deepEqual(removalPlan.capability, {
+    identifier: "multilingual",
+    version: "0.1.1",
+  });
+  assert.match(removalPlan.planFingerprint, /^sha256:[a-f0-9]{64}$/u);
+  assert.deepEqual(await gitRepositorySnapshot(root), before);
+
+  const removal = await executeBuilt(
+    applyMultilingualRemoveArguments(root, removalPlan.planFingerprint),
+    environment,
+  );
+  assert.equal(removal.exitCode, 0, removal.stderr);
+  assert.equal(removal.stderr, "");
+  const removalEnvelope = JSON.parse(removal.stdout);
+  assert.deepEqual(removalEnvelope, {
+    ok: true,
+    command: "apply-remove",
+    result: {
+      status: "verified-final-diff-approval-required",
+      baseRevision: Buffer.from(before.head).toString("utf8").trim(),
+      capability: { identifier: "multilingual", version: "0.1.1" },
+      migration: "remove-multilingual-0-1-1",
+      changedPaths: [
+        ...removalPlan.actions.flatMap((action) =>
+          action.kind === "preserve-file-and-eject"
+            ? []
+            : [action.path],
+        ),
+        ".egeria/migrations.jsonl",
+        ".egeria/state.json",
+      ].sort(),
+      preservedPaths: [],
+      verificationChecks: core.capabilityRemovalVerificationChecks,
+    },
+  });
+  return removal;
+}
+
 async function assertCapabilityLifecycleState(
   root,
   expectedMigrations,
@@ -4320,8 +4369,44 @@ for (const profile of ["site"]) {
   for (const allOptionals of [false, true]) {
     testForScope("app-transitions", `compiled app transition from ${profile} with ${allOptionals ? "all optionals" : "no optionals"} preserves content through production verification`, async () => {
       await withAppTransitionFixture(profile, allOptionals, async ({ linked, primary }) => {
-        // Keep the earlier installed routing specification in the ordinary monolingual transition.
+        const authoredPresentation = new Map();
+        const priorMigrations = [];
+        async function assertAuthoredPresentation() {
+          for (const [path, bytes] of authoredPresentation) {
+            assert.deepEqual(await readFile(join(linked, path)), bytes, path);
+          }
+        }
+
         if (!allOptionals) {
+          const edits = [
+            ["apps/web/app/globals.css", source => source + "\n:root { --design-color-action: #ffdf85; }\n"],
+            ["apps/web/src/sections/section-registry.tsx", source =>
+              source.replace("underline-offset-4 hover:text-link-hover", "underline-offset-2 hover:text-link-hover")],
+            ["apps/web/AGENTS.md", source => source + "\nUse the project palette for the public action.\n"],
+          ];
+          for (const [path, edit] of edits) {
+            const source = await readFile(join(linked, path), "utf8");
+            const authored = edit(source);
+            assert.notEqual(authored, source, path);
+            const bytes = Buffer.from(authored);
+            await writeFile(join(linked, path), bytes);
+            authoredPresentation.set(path, bytes);
+          }
+          await commitAll(linked, "author project presentation");
+
+          await applyCompiledCapabilityAddition(linked, "multilingual");
+          priorMigrations.push("add-multilingual-0-1-1");
+          await assertAuthoredPresentation();
+          await assertCapabilityLifecycleState(linked, priorMigrations, ["multilingual"]);
+          await commitAll(linked, "add multilingual capability");
+
+          await applyCompiledMultilingualRemoval(linked);
+          priorMigrations.push("remove-multilingual-0-1-1");
+          await assertAuthoredPresentation();
+          await assertCapabilityLifecycleState(linked, priorMigrations, []);
+          await commitAll(linked, "remove multilingual capability");
+
+          // Keep the earlier installed routing specification in the ordinary monolingual transition.
           await installRoutingSpecificationView(linked, true);
           await commitAll(linked, "retain installed routing specification");
         }
@@ -4377,6 +4462,7 @@ for (const profile of ["site"]) {
         for (const [path, bytes] of preserved) {
           assert.deepEqual(await readFile(join(linked, path)), bytes, path);
         }
+        await assertAuthoredPresentation();
         assert.deepEqual(await readFile(join(linked, "README.md")), sourceReadme);
         const project = assertSuccess(core.parseProjectYaml(await readFile(join(linked, ".egeria/project.yaml"), "utf8")));
         assert.deepEqual(project.capabilitySettings, sourceProject.capabilitySettings);
@@ -4384,7 +4470,8 @@ for (const profile of ["site"]) {
         const state = assertSuccess(core.parseStateJson(await readFile(join(linked, ".egeria/state.json"), "utf8")));
         assert.deepEqual(state.origin, { profile: "app", recipeVersion: "0.3.0" });
         assert.deepEqual(await assertRoutingSpecificationView(linked, !allOptionals), sourceRouting);
-        assert.deepEqual(state.appliedMigrations, [migration]);
+        const expectedMigrations = [...priorMigrations, migration];
+        assert.deepEqual(state.appliedMigrations, expectedMigrations);
         assert.deepEqual(state.lastSuccessfulVerification, {
           kind: "profile-transition", checks: core.appProfileTransitionPersistedVerificationChecks,
         });
@@ -4397,9 +4484,8 @@ for (const profile of ["site"]) {
         const migrationSource = await readFile(join(linked, ".egeria/migrations.jsonl"), "utf8");
         assert.equal(migrationSource.startsWith(sourceMigration), true);
         const migrations = assertSuccess(core.parseMigrationLog(migrationSource));
-        assert.equal(migrations.length, 1);
-        assert.equal(migrations[0].identifier, migration);
-        assert.deepEqual(migrations[0].verificationChecks, core.appProfileTransitionPersistedVerificationChecks);
+        assert.deepEqual(migrations.map(({ identifier }) => identifier), expectedMigrations);
+        assert.deepEqual(migrations.at(-1).verificationChecks, core.appProfileTransitionPersistedVerificationChecks);
         assert.equal((await core.inspectGitExpectedChanges({ root: linked, identity: initialGit.identity, expectedPaths: changedPaths })).ok, true);
         await assertExactInstalledAgreement(linked);
         assert.deepEqual(await gitRepositorySnapshot(primary), primaryBefore);
@@ -4648,57 +4734,13 @@ testForScope("booking-and-multilingual", "the compiled CLI preserves multilingua
           );
         }
 
-        const cleanComposed = await gitRepositorySnapshot(linked);
         const composedApplicationTree = (await listTree(linked)).filter(
           ({ path }) =>
             path !== ".git" &&
             path !== ".egeria/migrations.jsonl" &&
             path !== ".egeria/state.json",
         );
-        const removalPlanExecution =
-          await executeBuilt(planMultilingualRemoveArguments(linked));
-        assert.equal(
-          removalPlanExecution.exitCode,
-          0,
-          removalPlanExecution.stderr,
-        );
-        assert.equal(removalPlanExecution.stderr, "");
-        const removalPlan = JSON.parse(removalPlanExecution.stdout).plan;
-        assert.deepEqual(removalPlan.capability, {
-          identifier: "multilingual",
-          version: "0.1.1",
-        });
-        assert.match(removalPlan.planFingerprint, /^sha256:[a-f0-9]{64}$/u);
-        assert.deepEqual(await gitRepositorySnapshot(linked), cleanComposed);
-
-        const removal = await executeBuilt(
-          applyMultilingualRemoveArguments(linked, removalPlan.planFingerprint),
-          environment,
-        );
-        assert.equal(removal.exitCode, 0, removal.stderr);
-        assert.equal(removal.stderr, "");
-        const removalEnvelope = JSON.parse(removal.stdout);
-        assert.deepEqual(removalEnvelope, {
-          ok: true,
-          command: "apply-remove",
-          result: {
-            status: "verified-final-diff-approval-required",
-            baseRevision: Buffer.from(cleanComposed.head).toString("utf8").trim(),
-            capability: { identifier: "multilingual", version: "0.1.1" },
-            migration: "remove-multilingual-0-1-1",
-            changedPaths: [
-              ...removalPlan.actions.flatMap((action) =>
-                action.kind === "preserve-file-and-eject"
-                  ? []
-                  : [action.path],
-              ),
-              ".egeria/migrations.jsonl",
-              ".egeria/state.json",
-            ].sort(),
-            preservedPaths: [],
-            verificationChecks: core.capabilityRemovalVerificationChecks,
-          },
-        });
+        const removal = await applyCompiledMultilingualRemoval(linked, environment);
         lifecycleOutput.push(removal.stdout);
         expectedMigrations.push("remove-multilingual-0-1-1");
         await assertCapabilityLifecycleState(
