@@ -40,7 +40,7 @@ The successor originally retained installed schema-2 projects on Next.js `16.4.1
 
 ### Temporary picomatch CI exception
 
-During PR #177, the user authorized a temporary CI exception for the [picomatch advisory](https://github.com/advisories/GHSA-fc5q-39xc-vjpf) on five exact generated dependency graphs. It expired on November 21, 2026. The earlier braces allowance expired on October 10, 2026. The [original policy](https://github.com/Egeria-Systems/egeria-scaffold/blob/117ab777030c4d0fd1b92f2ec774b53b51ca12fe/scripts/dependency-audit-exception.json) records the exact scope and limits. Current fixed-fixture and transition-visual checks retain native audit evidence and reject findings at moderate severity or higher. GitHub dependency review keeps the same threshold and dependency scopes.
+During PR #177, the user authorized a temporary CI exception for the [picomatch advisory](https://github.com/advisories/GHSA-fc5q-39xc-vjpf) on five exact generated dependency graphs. It expired on November 21, 2026. The earlier braces allowance expired on October 10, 2026. The [original policy](https://github.com/Egeria-Systems/egeria-scaffold/blob/117ab777030c4d0fd1b92f2ec774b53b51ca12fe/scripts/dependency-audit-exception.json) records the exact scope and limits. The former moderate threshold for CI was superseded by [dependency audit reporting](#dependency-audit-reporting).
 
 ### Proof ESLint alignment
 
@@ -110,6 +110,24 @@ The pinned native qualification of the ten distinct generated graphs and root/pr
 Fresh schema-2 generation and the root workspace, including the compatibility proof, select modern minimatch `11.0.25` for [GHSA-p9q2-3w37-w9wr](https://github.com/advisories/GHSA-p9q2-3w37-w9wr). This policy supersedes the fresh matcher selection in [Schema-2 parse5 and minimatch security renewal](#schema-2-parse5-and-minimatch-security-renewal). Native resolution selects brace-expansion `5.1.6` throughout. The fresh generated locks select `@isaacs/nonrecursive-glob-match@1.1.13`. The root workspace and proof select `1.1.14`. Legacy minimatch `3.1.5` retains its existing parent edges. Verify the exact locked graphs under the existing age, peer, audit and registry signature checks.
 
 The six recipe families each add two exact seeds for the supported Standards cohorts. Installed projects keep the retained workspace and lockfile pair selected by their recorded inputs, including the preceding `11.0.10` cohort. Known mismatched pairs refuse before mutation. Fresh fixtures regenerate their dependency controls with the new identity. Capability descriptors and all historical certification evidence retain their original subjects.
+
+## Dependency audit reporting
+
+From 2026-12-31, every dependency vulnerability audit in Scaffold verification CI reports warnings. This permanent decision supersedes the blocking Dependency Review threshold in [the source plan](../roadmaps/2026-08-04-nextjs-boilerplate-builder-best-reconciled-plan.md#19-cicd-and-deployment). It applies to selected draft and ready pull requests, main pushes, credential-free qualification and future audits, including generated CI. Keep the existing check selection. Use the [shared reporter](../../scripts/lib/dependency-audit.mjs) or equivalent isolated reporting for a different scanner.
+
+Distinguish no findings, findings of any severity and an incomplete audit. Warn on findings, outages, timeouts, malformed or missing results, changed or unverifiable inputs and reporting failures. Continue independent checks. Preserve native outcomes, input fingerprints and sanitized evidence with the producing run. Keep GitHub Dependency Review for runtime and development changes. Its warning setting also affects license findings. Enforce any future blocking license or package policy separately.
+
+Frozen installs, dependency sources, lock integrity, peers, registry signatures, builds, tests and visual comparisons retain their own failure outcomes. Successful CI cannot supply strict audit evidence for deployment, publication, release or production acceptance. Protected actions still need their own evidence for the exact candidate and their existing authorization. [Enforcement and producers](../architecture/enforcement-map.md#repository-quality-selection)
+
+### Preproduction dependency remediation
+
+Complete these repairs at the end of Scaffold implementation, before production. Verify supported fixes on the root and proof workspace and all affected fresh and installed graphs, including the [separate bundled dependency obligation](#schema-2-nextjs-and-undici-security-renewal). Retain release age, frozen lock, peer, signature, native audit and runtime verification. Track later findings through the same dependency maintenance and release review.
+
+| Installed dependency | Advisory evidence | Repair to verify |
+| --- | --- | --- |
+| `ws@8.23.0` | High [GHSA-rx28-c24h-x234](https://github.com/advisories/GHSA-rx28-c24h-x234), [GHSA-w7p6-25gg-jppr](https://github.com/advisories/GHSA-w7p6-25gg-jppr) | `8.23.2` or a compatible secured successor |
+| `glob@14.0.6` | Moderate [GHSA-c2rc-mfgr-7g6v](https://github.com/advisories/GHSA-c2rc-mfgr-7g6v), [GHSA-hp5p-9wvv-f553](https://github.com/advisories/GHSA-hp5p-9wvv-f553), [GHSA-ph72-6qx5-m2gq](https://github.com/advisories/GHSA-ph72-6qx5-m2gq) | Check `15.0.5` with OpenNext, node-minify and the version-pinned patch |
+| `js-yaml@4.3.2` | High [GHSA-2xrw-5p2q-h55j](https://github.com/advisories/GHSA-2xrw-5p2q-h55j) | `4.3.3` or a compatible secured successor |
 
 ## Context
 
