@@ -125,8 +125,8 @@ Complete these repairs at the end of Scaffold implementation, before production.
 
 | Installed dependency | Advisory evidence | Repair to verify |
 | --- | --- | --- |
-| `ws@8.23.0` | High [GHSA-rx28-c24h-x234](https://github.com/advisories/GHSA-rx28-c24h-x234), [GHSA-w7p6-25gg-jppr](https://github.com/advisories/GHSA-w7p6-25gg-jppr) | `8.23.2` or a compatible secured successor |
-| `glob@14.0.6` | Moderate [GHSA-c2rc-mfgr-7g6v](https://github.com/advisories/GHSA-c2rc-mfgr-7g6v), [GHSA-hp5p-9wvv-f553](https://github.com/advisories/GHSA-hp5p-9wvv-f553), [GHSA-ph72-6qx5-m2gq](https://github.com/advisories/GHSA-ph72-6qx5-m2gq) | Check `15.0.5` with OpenNext, node-minify and the version-pinned patch |
+| `ws@8.23.0` | High [GHSA-rx28-c24h-x234](https://github.com/advisories/GHSA-rx28-c24h-x234), [GHSA-w7p6-25gg-jppr](https://github.com/advisories/GHSA-w7p6-25gg-jppr), [GHSA-25qv-j4h4-x525](https://github.com/advisories/GHSA-25qv-j4h4-x525), [GHSA-8862-65x6-997w](https://github.com/advisories/GHSA-8862-65x6-997w) | `8.23.4` or a compatible secured successor |
+| `glob@14.0.6` | Moderate [GHSA-c2rc-mfgr-7g6v](https://github.com/advisories/GHSA-c2rc-mfgr-7g6v), [GHSA-hp5p-9wvv-f553](https://github.com/advisories/GHSA-hp5p-9wvv-f553), [GHSA-ph72-6qx5-m2gq](https://github.com/advisories/GHSA-ph72-6qx5-m2gq). Low [GHSA-w4g8-mp59-hhc3](https://github.com/advisories/GHSA-w4g8-mp59-hhc3) | Check `15.0.14` or a compatible secured successor with OpenNext, node-minify and the version-pinned patch |
 | `js-yaml@4.3.2` | High [GHSA-2xrw-5p2q-h55j](https://github.com/advisories/GHSA-2xrw-5p2q-h55j) | `4.3.3` or a compatible secured successor |
 
 ## Context
