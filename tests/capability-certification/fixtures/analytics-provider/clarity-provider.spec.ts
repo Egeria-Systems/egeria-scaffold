@@ -9,7 +9,7 @@ import { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
-import type { BrowserContext, Locator, Page, Request, Route } from "@playwright/test";
+import type { BrowserContext, Locator, Page, Request, Response, Route } from "@playwright/test";
 import { parseAnalyticsConsentRecord } from "../../src/integrations/analytics/analytics-consent-state";
 import { analyticsConsentStorageKey as storageKey } from "../../src/integrations/analytics/analytics-runtime";
 import { expect, test, type OpenApplicationPage } from "./application-test";
@@ -50,7 +50,17 @@ type PreProviderStep = "browser-setup" | "navigation" | "origin" | "document-sta
 type Phase = "fresh" | "denied" | "granted" | "withdrawing" | "withdrawn";
 type Preference = "absent" | "denied" | "granted" | "invalid";
 type DeclineControl = "not-checked" | "absent" | "hidden" | "visible";
-type InitialDocument = { status: number | null; matchesSiteOrigin: boolean; declineControl: DeclineControl };
+type InitialBrowserObservation = {
+  matchesLocalePath: boolean;
+  hasMainLandmark: boolean;
+  successfulScriptResponses: number;
+  rejectedScriptResponses: number;
+  failedScriptRequests: number;
+  uncaughtPageError: boolean;
+};
+type InitialDocument = {
+  status: number | null; matchesSiteOrigin: boolean; declineControl: DeclineControl; browser?: InitialBrowserObservation;
+};
 type PersistedDenialReload = { status: number | null; matchesSiteOrigin: boolean; preference: Preference | null };
 type ProviderDisposition = "not-attempted" | "unconfirmed" | number;
 type ApplicationRefusal = "applicationMethod" | "applicationDiagnostic";
@@ -83,6 +93,59 @@ async function observeDeclineControl(control: Locator): Promise<DeclineControl> 
   if (count === 0) return "absent";
   if (count > 1) return "not-checked";
   return await control.isVisible() ? "visible" : "hidden";
+}
+
+function observeInitialBrowser(page: Page, origin: URL, expectedPath: string) {
+  const scriptResponses = { successfulScriptResponses: 0, rejectedScriptResponses: 0, failedScriptRequests: 0 };
+  const rejectedScripts = new WeakSet<Request>();
+  let uncaughtPageError = false;
+
+  function isApplicationScript(request: Request) {
+    const url = URL.parse(request.url());
+    return request.resourceType() === "script" && url?.origin === origin.origin && url.pathname.startsWith("/_next/static/");
+  }
+
+  function recordResponse(response: Response) {
+    const request = response.request();
+    if (!isApplicationScript(request)) return;
+    if (response.ok() && scriptMedia.test(response.headers()["content-type"] ?? "")) {
+      scriptResponses.successfulScriptResponses = Math.min(scriptResponses.successfulScriptResponses + 1, refusalLimit);
+    } else {
+      rejectedScripts.add(request);
+      scriptResponses.rejectedScriptResponses = Math.min(scriptResponses.rejectedScriptResponses + 1, refusalLimit);
+    }
+  }
+
+  function recordFailedRequest(request: Request) {
+    // Chromium can report a request failure after an HTTP or media refusal.
+    if (isApplicationScript(request) && !rejectedScripts.has(request)) {
+      scriptResponses.failedScriptRequests = Math.min(scriptResponses.failedScriptRequests + 1, refusalLimit);
+    }
+  }
+
+  function recordPageError() { uncaughtPageError = true; }
+
+  page.on("response", recordResponse);
+  page.on("requestfailed", recordFailedRequest);
+  page.on("pageerror", recordPageError);
+  return {
+    async snapshot(): Promise<InitialBrowserObservation | undefined> {
+      const documentEvidence = await page.evaluate(({ expectedOrigin, path }) => {
+        if (window.location.origin !== expectedOrigin) return undefined;
+        return {
+          matchesLocalePath: window.location.pathname === path,
+          hasMainLandmark: document.querySelector("main#main-content") !== null,
+        };
+      }, { expectedOrigin: origin.origin, path: expectedPath });
+      if (documentEvidence === undefined) return undefined;
+      return { ...documentEvidence, ...scriptResponses, uncaughtPageError };
+    },
+    stop() {
+      page.off("response", recordResponse);
+      page.off("requestfailed", recordFailedRequest);
+      page.off("pageerror", recordPageError);
+    },
+  };
 }
 
 function resolvePreference(source: string | null, now: number, site: string, project: string) {
@@ -799,29 +862,39 @@ async function verifyClarityJourney({ page, context, baseURL, openApplicationPag
     }
   });
 
-  startPreProviderStep("navigation");
-  const initialResponse = mode === "controlled"
-    ? await page.goto(new URL("/en-CA", origin).href)
-    : await openApplicationPage(page, "/en-CA");
-  startPreProviderStep("origin");
-  const matchesSiteOrigin = await page.evaluate(() => window.location.origin) === site;
-  if (mode === "live") {
-    initialDocument = { status: initialResponse?.status() ?? null, matchesSiteOrigin, declineControl: "not-checked" };
-    checkpoint();
-  }
-  expect(matchesSiteOrigin).toBe(true);
-  startPreProviderStep("document-status");
-  if (!initialResponse?.ok()) throw new Error("CLARITY_INITIAL_DOCUMENT_UNSUCCESSFUL");
-  startPreProviderStep("consent-controls");
-  const declineButton = action(page, "decline");
+  const initialPath = "/en-CA";
+  const browserObservation = mode === "live" ? observeInitialBrowser(page, origin, initialPath) : undefined;
   try {
-    await expect(declineButton).toBeVisible();
-  } catch (error) {
-    if (initialDocument !== undefined) {
-      initialDocument.declineControl = await observeDeclineControl(declineButton).catch(() => "not-checked" as const);
+    startPreProviderStep("navigation");
+    const initialResponse = mode === "controlled"
+      ? await page.goto(new URL(initialPath, origin).href)
+      : await openApplicationPage(page, initialPath);
+    startPreProviderStep("origin");
+    const matchesSiteOrigin = await page.evaluate(() => window.location.origin) === site;
+    if (mode === "live") {
+      initialDocument = { status: initialResponse?.status() ?? null, matchesSiteOrigin, declineControl: "not-checked" };
       checkpoint();
     }
-    throw error;
+    expect(matchesSiteOrigin).toBe(true);
+    startPreProviderStep("document-status");
+    if (!initialResponse?.ok()) throw new Error("CLARITY_INITIAL_DOCUMENT_UNSUCCESSFUL");
+    startPreProviderStep("consent-controls");
+    const declineButton = action(page, "decline");
+    try {
+      await expect(declineButton).toBeVisible();
+    } catch (error) {
+      if (initialDocument !== undefined) {
+        initialDocument.declineControl = await observeDeclineControl(declineButton).catch(() => "not-checked" as const);
+        if (initialDocument.declineControl === "absent") {
+          const browser = await browserObservation?.snapshot().catch(() => undefined);
+          if (browser) initialDocument.browser = browser;
+        }
+        checkpoint();
+      }
+      throw error;
+    }
+  } finally {
+    browserObservation?.stop();
   }
   initialDocument = undefined;
   async function verifyDenial(expected: "absent" | "denied", period: Exclude<Phase, "granted" | "withdrawing">) {
@@ -1031,9 +1104,32 @@ if (process.env.CLARITY_STAGING_MODE === "controlled") {
       preProviderStep: "document-status", failure: /CLARITY_INITIAL_DOCUMENT_UNSUCCESSFUL/u,
     },
     {
-      name: "a successful document without a decline control", status: 200,
+      name: "an unexpected successful document without a decline control", status: 200, path: "/other-page",
       body: "<p>Content</p>", declineControl: "absent",
       preProviderStep: "consent-controls", failure: /data-analytics-consent-action="decline"/u,
+      browser: {
+        matchesLocalePath: false, hasMainLandmark: false, successfulScriptResponses: 0,
+        rejectedScriptResponses: 0, failedScriptRequests: 0, uncaughtPageError: false,
+      },
+    },
+    {
+      name: "a successful localized document with failed client scripts", status: 200,
+      body: '<main id="main-content"></main>' + [
+        "/_next/static/success.js", "/_next/static/unavailable.js", "/_next/static/wrong-media.js",
+        "/_next/static/aborted.js", "/other.js",
+      ].map(path => `<script src="${path}"></script>`).join(""),
+      scriptResponses: {
+        "/_next/static/success.js": { status: 200, contentType: "application/javascript", body: 'throw new Error("synthetic exception");' },
+        "/_next/static/unavailable.js": { status: 404, contentType: "text/javascript", body: "" },
+        "/_next/static/wrong-media.js": { status: 200, contentType: "text/plain", body: "void 0;" },
+        "/_next/static/aborted.js": null,
+        "/other.js": { status: 200, contentType: "text/javascript", body: "void 0;" },
+      },
+      declineControl: "absent", preProviderStep: "consent-controls", failure: /data-analytics-consent-action="decline"/u,
+      browser: {
+        matchesLocalePath: true, hasMainLandmark: true, successfulScriptResponses: 1,
+        rejectedScriptResponses: 2, failedScriptRequests: 1, uncaughtPageError: true,
+      },
     },
     {
       name: "a successful document with a hidden decline control", status: 200,
@@ -1042,26 +1138,33 @@ if (process.env.CLARITY_STAGING_MODE === "controlled") {
     },
   ] as const;
 
-  for (const { name, status, body, declineControl, preProviderStep, failure } of initialDocumentFailures) {
+  for (const scenario of initialDocumentFailures) {
+    const { name, status, body, declineControl, preProviderStep, failure } = scenario;
     test(`records ${name} without a provider request`, async ({ page, context, baseURL }) => {
       const directory = await mkdtemp(join(tmpdir(), "clarity-initial-document-"));
       const output = join(directory, "browser-result.json");
       const inputs = requireInputs(baseURL);
-      const applicationURL = new URL("/en-CA", inputs.origin).href;
+      const applicationURL = new URL("path" in scenario ? scenario.path : "/en-CA", inputs.origin).href;
       try {
         await page.route(applicationURL, route => route.fulfill({
           status, contentType: "text/html", body: '<!doctype html><link rel="icon" href="data:,">' + body,
         }));
+        if ("scriptResponses" in scenario) {
+          for (const [path, response] of Object.entries(scenario.scriptResponses)) {
+            await page.route(new URL(path, inputs.origin).href, route => response ? route.fulfill(response) : route.abort("failed"));
+          }
+        }
         await expect(verifyClarityJourney({
           page, context, baseURL,
-          openApplicationPage: (browserPage, path) => browserPage.goto(new URL(path, inputs.origin).href),
+          openApplicationPage: browserPage => browserPage.goto(applicationURL),
         }, {}, { ...inputs, mode: "live", output })).rejects.toThrow(failure);
         expect(JSON.parse(await readFile(output + ".checkpoint", "utf8"))).toEqual({
           mode: "live",
           lanes: { tag: "not-attempted", sdk: "not-attempted", collection: "not-attempted" },
           refusals: { applicationMethod: 0, applicationDiagnostic: 0, unsupportedRoute: 0, consentOrWindow: 0, budget: 0, providerTransport: 0 },
           preProviderStep,
-          initialDocument: { status, matchesSiteOrigin: true, declineControl },
+          initialDocument: { status, matchesSiteOrigin: true, declineControl,
+            ...("browser" in scenario ? { browser: scenario.browser } : {}) },
         });
       } finally {
         await rm(directory, { recursive: true, force: true });

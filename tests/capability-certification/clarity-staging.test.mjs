@@ -884,6 +884,13 @@ test("the checkpoint command emits closed-schema failure evidence without exposi
     ...beforeTag, preProviderStep: "consent-controls",
     initialDocument: { status: 200, matchesSiteOrigin: true, declineControl: "absent" },
   };
+  const browser = {
+    matchesLocalePath: true, hasMainLandmark: true, successfulScriptResponses: 16,
+    rejectedScriptResponses: 2, failedScriptRequests: 1, uncaughtPageError: true,
+  };
+  const initialBrowserFailure = {
+    ...initialControls, initialDocument: { ...initialControls.initialDocument, browser },
+  };
   const initialStatus = {
     ...beforeTag, preProviderStep: "document-status",
     initialDocument: { status: 403, matchesSiteOrigin: true, declineControl: "not-checked" },
@@ -892,7 +899,7 @@ test("the checkpoint command emits closed-schema failure evidence without exposi
     checkpoint, tagUpgrade, { ...checkpoint, lanes: { tag: 200, sdk: 200, collection: 101 } },
     failedTagResponse, reportedTagFailure, beforeTag,
     ...preProviderSteps.map(preProviderStep => ({ ...beforeTag, preProviderStep })),
-    initialControls, initialStatus,
+    initialControls, initialStatus, initialBrowserFailure,
     { ...initialControls, initialDocument: { ...initialControls.initialDocument, declineControl: "hidden" } },
     { ...initialStatus, initialDocument: { ...initialStatus.initialDocument, status: null } },
     { ...initialStatus, preProviderStep: "origin",
@@ -918,6 +925,17 @@ test("the checkpoint command emits closed-schema failure evidence without exposi
     { ...initialControls, initialDocument: { ...initialControls.initialDocument, matchesSiteOrigin: false } },
     { ...initialControls, initialDocument: { ...initialControls.initialDocument, status: 403 } },
     { ...initialControls, initialDocument: { ...initialControls.initialDocument, declineControl: "private" } },
+    { ...initialBrowserFailure, initialDocument: { ...initialBrowserFailure.initialDocument, declineControl: "hidden" } },
+    { ...initialStatus, initialDocument: { ...initialStatus.initialDocument, browser } },
+    { ...initialBrowserFailure, lanes: { ...initialBrowserFailure.lanes, tag: "unconfirmed" } },
+    ...[
+      { headers: { cookie: "private" } }, { sourceUrl: "https://private.example.invalid/" },
+      { successfulScriptResponses: 17 }, { rejectedScriptResponses: -1 }, { failedScriptRequests: 1.5 },
+      { matchesLocalePath: "true" }, { uncaughtPageError: null },
+    ].map(changes => ({
+      ...initialBrowserFailure,
+      initialDocument: { ...initialBrowserFailure.initialDocument, browser: { ...browser, ...changes } },
+    })),
     { ...initialStatus, initialDocument: { ...initialStatus.initialDocument, status: 600 } },
     { ...initialStatus, initialDocument: { ...initialStatus.initialDocument, matchesSiteOrigin: false } },
     { ...initialStatus, initialDocument: { ...initialStatus.initialDocument, declineControl: "hidden" } },
