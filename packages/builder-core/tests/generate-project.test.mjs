@@ -22,12 +22,12 @@ import test from "node:test";
 import { parse as parseYaml } from "yaml";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const { currentLegacyDependencyPolicy, currentViteDependencyPolicy, currentNextDependencyPolicy, currentParse5DependencyPolicy, currentMinimatchDependencyPolicy } = await import(
+const { currentLegacyDependencyPolicy, currentViteDependencyPolicy, currentNextDependencyPolicy, currentParse5DependencyPolicy, currentMinimatchDependencyPolicy, currentGlobDependencyPolicy } = await import(
   pathToFileURL(resolve(packageRoot, "dist/generation/recipe-lockfile-versions.js")),
 );
 const portfolioRecipeLockfile = resolve(
   packageRoot,
-  "lockfiles/web-recipe-portfolio-0.12.0-next-16.5.2/pnpm-lock.standards-0.3.0-parse5-8.1.1-minimatch-11.0.25.yaml",
+  "lockfiles/web-recipe-portfolio-0.12.0-next-16.5.2/pnpm-lock.standards-0.3.0-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3.yaml",
 );
 const portfolioRecipeIdentity = Object.freeze({
   originProfile: "portfolio",
@@ -137,9 +137,9 @@ test("default generation preserves state-last verification and supports exact re
 
 test("application environment jobs state reconstructs its exact installed deployment context", async () => {
   for (const [profile, persistence, lockfileVersion] of [
-    ["portfolio", false, "portfolio-0.11.7-foundation-next-16.5.2-standards-0.3.0-parse5-8.1.1-minimatch-11.0.25"],
-    ["app", false, "app-0.3.0-next-16.5.2-standards-0.3.0-parse5-8.1.1-minimatch-11.0.25"],
-    ["app", true, "app-0.2.7-persistence-next-16.5.2-standards-0.3.0-parse5-8.1.1-minimatch-11.0.25"],
+    ["portfolio", false, "portfolio-0.11.7-foundation-next-16.5.2-standards-0.3.0-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3"],
+    ["app", false, "app-0.3.0-next-16.5.2-standards-0.3.0-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3"],
+    ["app", true, "app-0.2.7-persistence-next-16.5.2-standards-0.3.0-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3"],
   ]) {
     await withTestRoot(async owner => {
       const checks = persistence
@@ -382,8 +382,8 @@ test("new projects use current dependencies while preserving other installed ren
   const routing = "apps/web/src/routing/routing-content-schema.ts";
   const paths = ["pnpm-workspace.yaml", "pnpm-lock.yaml", "patches/glob-unbundled-entries.patch", routing];
   const current = new Map([
-    ["pnpm-workspace.yaml", "sha256:f41268e4afce898ce19d86cb5cdbf1179541f37da50748d749c2e42ef7356b20"],
-    ["pnpm-lock.yaml", "sha256:72f1eb7dccd0c6a72405797154a78b3af9d2e5d7f83f9204ea68da07fa120fc0"],
+    ["pnpm-workspace.yaml", "sha256:487c22b6dd7da341f2c5c78938e80af06200cd21c747c7863adb2da2729c7bc4"],
+    ["pnpm-lock.yaml", "sha256:a90efb466180d4832e2e4805372cb392355caa3f6183797a0fe77ca4436e13f1"],
     ...await Promise.all(["patches/glob-unbundled-entries.patch", routing].map(async path =>
       [path, core.fingerprintFileContent(await readFile(new URL(path, fixtureRoot)))],
     )),
@@ -402,7 +402,7 @@ test("new projects use current dependencies while preserving other installed ren
       }));
       for (const path of paths) {
         const expected = path === routing && context === historical ? retainedRouting :
-          path === "pnpm-lock.yaml" && context === historical ? "sha256:b0fbf590dda66959dfd11e0d28949a328b847c1a6dfbb40f1d59f8d19cf8133c" : current.get(path);
+          path === "pnpm-lock.yaml" && context === historical ? "sha256:cd9ce5396cdc5e8a8c11866da7f14f9721d0ea78943a3c175b21115c5a4264c2" : current.get(path);
         assert.equal(core.fingerprintFileContent(await readFile(join(destination, path))), expected, path);
         assert.equal(generated.state.managedSurfaces.find(surface => surface.path === path).fingerprint, expected, path);
       }
@@ -473,11 +473,11 @@ test("new projects use renewed dependencies for all supported deployment structu
         const installedLock = parseYaml(await readFile(join(destination, "pnpm-lock.yaml"), "utf8"));
         assert.deepEqual(Object.keys(installedLock.packages).filter(name => name.startsWith("minimatch@11.")), ["minimatch@11.0.25"]);
         assert.ok(installedLock.packages["minimatch@3.1.5"]);
-        assert.equal(snapshot.renderingContext.retainDependencyPolicy, currentMinimatchDependencyPolicy);
+        assert.equal(snapshot.renderingContext.retainDependencyPolicy, currentGlobDependencyPolicy);
         assert.equal(snapshot.renderingContext.catalogSnapshot.deploymentCloudflare, renewed);
         assert.equal(snapshot.renderingContext.catalogSnapshot.backgroundJobDelivery, context.catalogSnapshot.backgroundJobDelivery);
         const expectedLock = recipeLockfiles.installedRecipeLockfileVersion(result.state);
-        assert.ok(expectedLock?.endsWith(standards === "legacy" ? "-standards-0.1.0-parse5-8.1.1-minimatch-11.0.25" : "-standards-0.3.0-parse5-8.1.1-minimatch-11.0.25"));
+        assert.ok(expectedLock?.endsWith(standards === "legacy" ? "-standards-0.1.0-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3" : "-standards-0.3.0-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3"));
         assert.deepEqual(await readFile(join(destination, "pnpm-lock.yaml")), await readFile(recipeLockfiles.createRecipeLockfileUrl(expectedLock)));
       });
       assert.deepEqual(context, originalContext);
@@ -512,10 +512,12 @@ test("preparation checks the installed workspace and lock before writing a seed"
     "sha256:fcec036dc18f4434cbac3c67cab447c5ea77fbbd51abffe6f280436bb75b3cdd", "sha256:0e1dd754eedc8e8dc9a64bfbf706397e3d8192a6a648f1c071595d88b1f661f1");
   const retained = await controls(currentParse5DependencyPolicy, "pnpm-lock.standards-0.3.0-parse5-8.1.1-minimatch-11.0.10.yaml",
     "sha256:3fd482858ee28ca1565b827e2a4d1af14dfb29d15e2fd983829685fa9088d99c", "sha256:587695087c76888c8a7f8b0ab37acae54cc2672035cb293305301c580f591885");
-  const fresh = await controls(currentMinimatchDependencyPolicy, "pnpm-lock.standards-0.3.0-parse5-8.1.1-minimatch-11.0.25.yaml",
+  const preceding = await controls(currentMinimatchDependencyPolicy, "pnpm-lock.standards-0.3.0-parse5-8.1.1-minimatch-11.0.25.yaml",
     "sha256:f41268e4afce898ce19d86cb5cdbf1179541f37da50748d749c2e42ef7356b20", "sha256:72f1eb7dccd0c6a72405797154a78b3af9d2e5d7f83f9204ea68da07fa120fc0");
+  const fresh = await controls(currentGlobDependencyPolicy, "pnpm-lock.standards-0.3.0-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3.yaml",
+    "sha256:487c22b6dd7da341f2c5c78938e80af06200cd21c747c7863adb2da2729c7bc4", "sha256:a90efb466180d4832e2e4805372cb392355caa3f6183797a0fe77ca4436e13f1");
   const identity = { originProfile: "site", recipeVersion: "0.13.0" };
-  for (const [source, other] of [[archived, fresh], [fresh, archived], [prior, fresh], [fresh, prior], [retained, fresh], [fresh, retained]]) {
+  for (const [source, other] of [[archived, fresh], [fresh, archived], [prior, fresh], [fresh, prior], [retained, fresh], [fresh, retained], [preceding, fresh], [fresh, preceding]]) {
     const differsInNext = source === archived || other === archived;
     const state = JSON.parse(Buffer.from(source.get(statePath)).toString());
     const wrongNext = { ...state, managedSurfaces: state.managedSurfaces.map(surface => surface.identifier === "builder-web-package-next"
@@ -1237,8 +1239,10 @@ test("generation publishes matching or custom locks and refuses known crossed de
   const nextSiteLock = new URL("../lockfiles/web-recipe-site-0.13.0-next-16.5.2/", import.meta.url);
   const priorLegacyLock = await readFile(new URL("pnpm-lock.standards-0.1.0.yaml", nextSiteLock));
   const priorReleasedLock = await readFile(new URL("pnpm-lock.standards-0.3.0.yaml", nextSiteLock));
-  const currentLegacyLock = await readFile(new URL("pnpm-lock.standards-0.1.0-parse5-8.1.1-minimatch-11.0.25.yaml", nextSiteLock));
-  const releasedLock = await readFile(new URL("pnpm-lock.standards-0.3.0-parse5-8.1.1-minimatch-11.0.25.yaml", nextSiteLock));
+  const minimatchLegacyLock = await readFile(new URL("pnpm-lock.standards-0.1.0-parse5-8.1.1-minimatch-11.0.25.yaml", nextSiteLock));
+  const minimatchReleasedLock = await readFile(new URL("pnpm-lock.standards-0.3.0-parse5-8.1.1-minimatch-11.0.25.yaml", nextSiteLock));
+  const currentLegacyLock = await readFile(new URL("pnpm-lock.standards-0.1.0-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3.yaml", nextSiteLock));
+  const releasedLock = await readFile(new URL("pnpm-lock.standards-0.3.0-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3.yaml", nextSiteLock));
   for (const [lock, context, expectedPin] of [
     [legacyLock, undefined, undefined],
     [releasedLock, undefined, "0.3.0"],
@@ -1249,6 +1253,8 @@ test("generation publishes matching or custom locks and refuses known crossed de
     [retainedViteReleasedLock, undefined, undefined],
     [priorLegacyLock, renderingContext, undefined],
     [priorReleasedLock, undefined, undefined],
+    [minimatchLegacyLock, renderingContext, undefined],
+    [minimatchReleasedLock, undefined, undefined],
     [currentLegacyLock, undefined, undefined],
     [releasedLock, renderingContext, undefined],
     [currentLegacyLock, renderingContext, "0.1.0"],
@@ -2726,7 +2732,7 @@ test("current dependency locks reject Vitest declaration drift", () => {
     for (const [next, adapter] of [["16.4.5", "1.20.12"], ["16.5.2", "1.20.20"]]) {
       const manifest = { dependencies: { next, "@opennextjs/cloudflare": adapter, ...(originProfile === "app" ? { effect: "4.0.0-rc.112" } : {}) }, devDependencies: { "eslint-config-next": eslint, vitest: "5.0.3", "@egeria-systems/standards": "0.3.0" },
         scripts: { typecheck: originProfile === "app" ? "next typegen && tsc --noEmit && node scripts/check-application-boundaries.mjs" : "next typegen && tsc --noEmit" } };
-      assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(identity, manifest), `${lock}-next-${next}-standards-0.3.0${next === "16.5.2" ? "-parse5-8.1.1-minimatch-11.0.25" : ""}`);
+      assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(identity, manifest), `${lock}-next-${next}-standards-0.3.0${next === "16.5.2" ? "-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3" : ""}`);
       assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(identity, { ...manifest, dependencies: { ...manifest.dependencies, next: `^${next}` } }), undefined);
       for (const vitest of [undefined, "4.1.10", "4.1.11", "5.0.0", "5.0.1", "5.0.2", "^5.0.3"]) assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(identity, { ...manifest, devDependencies: { ...manifest.devDependencies, vitest } }), undefined);
       for (const section of ["dependencies", "devDependencies"]) {
@@ -2786,12 +2792,12 @@ test("security lock selection requires complete exact recipe manifests", async (
     assert.equal(manifest.devDependencies.vitest, "5.0.3");
     assert.equal(manifest.dependencies.effect, profile === "app" || options.transactionalEmailResend ? "4.0.0-rc.112" : undefined);
     const selected = recipeLockfiles.resolveRenderedRecipeLockfileVersion(rendered);
-    assert.equal(selected, expected + "-standards-0.3.0-parse5-8.1.1-minimatch-11.0.25");
+    assert.equal(selected, expected + "-standards-0.3.0-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3");
     for (const section of ["dependencies", "optionalDependencies", "peerDependencies"]) {
       const member = { ...manifest[section], "@egeria-systems/standards": "0.1.0" };
       assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(rendered.project, { ...manifest, [section]: member }), undefined);
     }
-    const expectedPath = resolve(packageRoot, "lockfiles/web-recipe-" + expected + "/pnpm-lock.standards-0.3.0-parse5-8.1.1-minimatch-11.0.25.yaml");
+    const expectedPath = resolve(packageRoot, "lockfiles/web-recipe-" + expected + "/pnpm-lock.standards-0.3.0-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3.yaml");
     assert.equal(fileURLToPath(recipeLockfiles.createRecipeLockfileUrl(selected)), expectedPath);
     const bytes = await readFile(expectedPath);
     const lock = parseYaml(bytes.toString("utf8"));
@@ -2805,8 +2811,8 @@ test("security lock selection requires complete exact recipe manifests", async (
       assert.ok(lock.packages["semver@" + fixed]);
       assert.equal(lock.packages["semver@" + previous], undefined);
     }
-    for (const patched of ["next@16.5.2", "fast-uri@3.1.9", "brace-expansion@1.1.21", "glob@14.0.6", "cross-spawn@7.1.1", "minimatch@11.0.25", "parse5@8.1.1", "entities@9.0.0", "minimatch@3.1.5", "@isaacs/nonrecursive-glob-match@1.1.13", "terser@5.51.3", "ws@8.23.0", "brace-expansion@5.1.6", "body-parser@2.4.0", "undici@6.29.2", "undici@7.30.4", "undici@8.14.1", "zod@4.6.7", "qs@6.16.1", "content-type@2.1.0"]) assert.ok(lock.packages[patched]);
-    for (const old of ["glob@14.0.3", "cross-spawn@7.0.6", "cross-spawn@7.1.0", "minimatch@11.0.4", "minimatch@11.0.5", "minimatch@11.0.8", "minimatch@11.0.10", "parse5@8.0.1", "entities@8.0.0", "@isaacs/nonrecursive-glob-match@1.0.3", "terser@5.36.0", "terser@5.49.2", "ws@8.21.0", "next@16.3.3", "next@16.4.5", "undici@6.29.1", "undici@7.30.1", "undici@8.12.2", "fast-uri@3.1.6", "fast-uri@3.1.7", "brace-expansion@1.1.18", "brace-expansion@2.1.4", "brace-expansion@5.0.9", "undici@7.29.0", "undici@8.10.0", "fast-uri@3.1.8", "body-parser@2.3.0", "undici@6.29.0", "undici@7.29.1", "undici@8.10.2", "zod@4.4.3", "zod@4.6.5", "zod@4.6.6", "qs@6.16.0", "content-type@2.0.0", "content-type@2.0.2"]) assert.equal(lock.packages[old], undefined);
+    for (const patched of ["next@16.5.2", "fast-uri@3.1.9", "brace-expansion@1.1.21", "glob@15.0.5", "js-yaml@4.3.3", "cross-spawn@7.1.1", "minimatch@11.0.25", "parse5@8.1.1", "entities@9.0.0", "minimatch@3.1.5", "@isaacs/nonrecursive-glob-match@1.1.13", "terser@5.51.3", "ws@8.23.4", "brace-expansion@5.1.6", "body-parser@2.4.0", "undici@6.29.2", "undici@7.30.4", "undici@8.14.1", "zod@4.6.7", "qs@6.16.1", "content-type@2.1.0"]) assert.ok(lock.packages[patched]);
+    for (const old of ["glob@14.0.6", "ws@8.23.0", "js-yaml@4.3.2", "glob@14.0.3", "cross-spawn@7.0.6", "cross-spawn@7.1.0", "minimatch@11.0.4", "minimatch@11.0.5", "minimatch@11.0.8", "minimatch@11.0.10", "parse5@8.0.1", "entities@8.0.0", "@isaacs/nonrecursive-glob-match@1.0.3", "terser@5.36.0", "terser@5.49.2", "ws@8.21.0", "next@16.3.3", "next@16.4.5", "undici@6.29.1", "undici@7.30.1", "undici@8.12.2", "fast-uri@3.1.6", "fast-uri@3.1.7", "brace-expansion@1.1.18", "brace-expansion@2.1.4", "brace-expansion@5.0.9", "undici@7.29.0", "undici@8.10.0", "fast-uri@3.1.8", "body-parser@2.3.0", "undici@6.29.0", "undici@7.29.1", "undici@8.10.2", "zod@4.4.3", "zod@4.6.5", "zod@4.6.6", "qs@6.16.0", "content-type@2.0.0", "content-type@2.0.2"]) assert.equal(lock.packages[old], undefined);
     for (const [section, key] of [["dependencies", "next"], ["devDependencies", "eslint-config-next"], ["devDependencies", "vitest"], ["dependencies", "effect"], ...(options.applicationPersistence ? [["dependencies", "drizzle-orm"], ["devDependencies", "drizzle-kit"], ["devDependencies", "@cloudflare/workers-types"]] : [])]) {
       assert.equal(recipeLockfiles.resolveRecipeLockfileVersion(rendered.project, { ...manifest, [section]: { ...manifest[section], [key]: "9.9.9" } }), undefined);
     }
@@ -2823,6 +2829,12 @@ test("security lock selection requires complete exact recipe manifests", async (
     const freshLegacyContext = withCurrentDependencyPolicy(archivedContext);
     const freshReleasedContext = withCurrentDependencyPolicy(createGenerationRenderingContext(options.applicationPersistence, options.transactionalEmailResend));
     const freshLegacy = assertSuccess(await core.renderSkeleton(archivedRequest, freshLegacyContext));
+    const minimatchLegacy = assertSuccess(await core.renderSkeleton(archivedRequest, {
+      ...freshLegacyContext, retainDependencyPolicy: currentMinimatchDependencyPolicy,
+    }));
+    const minimatchReleased = assertSuccess(await core.renderSkeleton(request, {
+      ...freshReleasedContext, retainDependencyPolicy: currentMinimatchDependencyPolicy,
+    }));
     const parse5Legacy = assertSuccess(await core.renderSkeleton(archivedRequest, {
       ...freshLegacyContext, retainDependencyPolicy: currentParse5DependencyPolicy,
     }));
@@ -2850,10 +2862,14 @@ test("security lock selection requires complete exact recipe manifests", async (
       ...createGenerationRenderingContext(options.applicationPersistence, options.transactionalEmailResend),
       retainDependencyPolicy: "semver-6.3.1-7.8.5",
     }));
-    const patchedGlob = "14.0.6(patch_hash=d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca)";
+    const patchHash = "d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca";
+    const patchedGlob = `14.0.6(patch_hash=${patchHash})`;
+    const renewedGlob = `15.0.5(patch_hash=${patchHash})`;
     for (const [view, suffix, glob, spawn] of [
-      [rendered, ".standards-0.3.0-parse5-8.1.1-minimatch-11.0.25", patchedGlob, "7.1.1"],
-      [freshLegacy, ".standards-0.1.0-parse5-8.1.1-minimatch-11.0.25", patchedGlob, "7.1.1"],
+      [rendered, ".standards-0.3.0-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3", renewedGlob, "7.1.1"],
+      [freshLegacy, ".standards-0.1.0-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3", renewedGlob, "7.1.1"],
+      [minimatchReleased, ".standards-0.3.0-parse5-8.1.1-minimatch-11.0.25", patchedGlob, "7.1.1"],
+      [minimatchLegacy, ".standards-0.1.0-parse5-8.1.1-minimatch-11.0.25", patchedGlob, "7.1.1"],
       [parse5Released, ".standards-0.3.0-parse5-8.1.1-minimatch-11.0.10", patchedGlob, "7.1.1"],
       [parse5Legacy, ".standards-0.1.0-parse5-8.1.1-minimatch-11.0.10", patchedGlob, "7.1.1"],
       [nextReleased, ".standards-0.3.0", patchedGlob, "7.1.1"],
@@ -2868,9 +2884,10 @@ test("security lock selection requires complete exact recipe manifests", async (
       [historical, ".glob-14.0.3-cross-spawn-7.0.6", "14.0.3", "7.0.6"],
     ]) {
       const fresh = view === rendered || view === freshLegacy;
+      const currentMatcher = fresh || view === minimatchReleased || view === minimatchLegacy;
       const retainedParse5 = view === parse5Released || view === parse5Legacy;
-      const renewedAdapter = fresh || retainedParse5 || view === nextReleased || view === nextLegacy;
-      const matcher = fresh ? "11.0.25" : retainedParse5 ? "11.0.10" : "11.0.8";
+      const renewedAdapter = currentMatcher || retainedParse5 || view === nextReleased || view === nextLegacy;
+      const matcher = currentMatcher ? "11.0.25" : retainedParse5 ? "11.0.10" : "11.0.8";
       const base = renewedAdapter ? expected : expected.replace("-next-16.5.2", "-next-16.4.5");
       const version = suffix === "" ? base : base + "-" + suffix.slice(1);
       const viewManifest = view.files.find(file => file.path === "apps/web/package.json").content;
@@ -2919,10 +2936,10 @@ test("security lock selection requires complete exact recipe manifests", async (
           assert.equal(packages["vite@8.2.4"], undefined);
         }
         if (view !== historical) {
-          assert.equal(patchedDependencies["glob@14.0.6"], "d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca");
+          assert.equal(patchedDependencies[fresh ? "glob@15.0.5" : "glob@14.0.6"], patchHash);
           assert.equal(snapshots["glob@" + glob].dependencies.minimatch, matcher);
         }
-        if (fresh || retainedParse5) {
+        if (currentMatcher || retainedParse5) {
           assert.equal(overrides[`minimatch@>=7.0.0 <${matcher}`], matcher);
           assert.equal(overrides["parse5@>=8.0.0 <8.1.1"], "8.1.1");
           assert.ok(packages["parse5@8.1.1"]);
@@ -2953,7 +2970,8 @@ test("security lock selection requires complete exact recipe manifests", async (
           ...(view !== historical ? [
             ["@typescript-eslint/typescript-estree@8.66.0", "minimatch", matcher],
             [renewedAdapter ? "@node-minify/terser@10.5.0" : "@node-minify/terser@9.0.1", "terser", "5.51.3"],
-            ["miniflare@5.20261006.0-alpha", "ws", "8.23.0"],
+            ["miniflare@5.20261006.0-alpha", "ws", fresh ? "8.23.4" : "8.23.0"],
+            ["@eslint/eslintrc@3.3.6", "js-yaml", fresh ? "4.3.3" : "4.3.2"],
           ] : []),
         ]) {
           const installed = Object.entries(snapshots).filter(([key]) => key === parent || key.startsWith(parent + "("));
@@ -3007,6 +3025,10 @@ test("installed released dependency controls select the matching Vite and semver
     ["Vite-fixed released", viteWorkspace, viteLock, "-vite-8.2.6", currentViteDependencyPolicy],
     ["Next-fixed released", nextWorkspace, nextLock, "", currentNextDependencyPolicy, "16.5.2"],
     ["Parse5-fixed released", renewedWorkspace, renewedLock, "-parse5-8.1.1-minimatch-11.0.10", currentParse5DependencyPolicy, "16.5.2"],
+    ["Minimatch-fixed released", "sha256:631f1a5ccf14369d8afc6ceb98f7d76b200dae85f3be12fbc41a641649a7efad",
+      "sha256:39c9c031f1d47243363f45557134d97fdf277e35c8a1979349d1e01d79c2f0eb", "-parse5-8.1.1-minimatch-11.0.25", currentMinimatchDependencyPolicy, "16.5.2"],
+    ["Glob-fixed released", "sha256:374bc230ef12309e54747efde2c6fb45b0290a251e6ad155f6b139703e4e0d55",
+      "sha256:edb8b063a7e79047af489a1c74bc3fbc2bb8af1f3e341f7da738e5c2ea1e918f", "-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3", currentGlobDependencyPolicy, "16.5.2"],
   ]) {
     await context.test(name + " reconstructs its own workspace and lock", async () => {
       const input = recorded(workspace, lock, next);
@@ -3114,6 +3136,10 @@ test("installed legacy dependency controls select their exact workspace and lock
       "sha256:88af557e1624734d78fc7bf7ae747909ba36100e651241e7b009a93164817446", "-standards-0.1.0-vite-8.2.6", currentViteDependencyPolicy],
     ["Next-fixed legacy", nextWorkspace, nextLock, "-standards-0.1.0", currentNextDependencyPolicy, "16.5.2"],
     ["Parse5-fixed legacy", renewedWorkspace, renewedLock, "-standards-0.1.0-parse5-8.1.1-minimatch-11.0.10", currentParse5DependencyPolicy, "16.5.2"],
+    ["Minimatch-fixed legacy", "sha256:631f1a5ccf14369d8afc6ceb98f7d76b200dae85f3be12fbc41a641649a7efad",
+      "sha256:178e5b5a3fea2503c4fb4731a40bee717320a2a2a05fe550b2c8521c367c9588", "-standards-0.1.0-parse5-8.1.1-minimatch-11.0.25", currentMinimatchDependencyPolicy, "16.5.2"],
+    ["Glob-fixed legacy", "sha256:374bc230ef12309e54747efde2c6fb45b0290a251e6ad155f6b139703e4e0d55",
+      "sha256:d3b8be7e2b4b823dc413bdf4ac5619ce90950a88500e30d933a12fd7c6e91cc3", "-standards-0.1.0-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3", currentGlobDependencyPolicy, "16.5.2"],
   ]) {
     await context.test(name + " reconstructs its exact installed choice", async () => {
       const input = installed(workspace, lock, next);

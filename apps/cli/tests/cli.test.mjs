@@ -4390,7 +4390,7 @@ for (const profile of ["site"]) {
         });
         if (!allOptionals) {
           const manifest = JSON.parse(await readFile(join(linked, "apps/web/package.json"), "utf8"));
-          const lockPath = resolve(repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${lifecycleCohorts[0].appLock}/pnpm-lock.standards-0.3.0-parse5-8.1.1-minimatch-11.0.25.yaml`);
+          const lockPath = resolve(repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${lifecycleCohorts[0].appLock}/pnpm-lock.standards-0.3.0-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3.yaml`);
           assert.equal(manifest.devDependencies.vitest, "5.0.3");
           assert.deepEqual(await readFile(join(linked, "pnpm-lock.yaml")), await readFile(lockPath));
         }
@@ -6118,7 +6118,7 @@ test("compiled doctor refuses competing Standards declarations alongside the own
 for (const [profile, lockFamily] of [["site", "app-0.3.0"], ["app", "app-0.2.7-persistence"]]) {
   for (const [version, descriptor, seed, archivedFixture] of [
     ["0.1.0", profile === "site" ? "0.9.0" : "0.10.0", "pnpm-lock.glob-14.0.3-cross-spawn-7.0.6.yaml", true],
-    ["0.3.0", profile === "site" ? "0.11.0" : "0.12.0", "pnpm-lock.standards-0.3.0-parse5-8.1.1-minimatch-11.0.25.yaml", false],
+    ["0.3.0", profile === "site" ? "0.11.0" : "0.12.0", "pnpm-lock.standards-0.3.0-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3.yaml", false],
   ]) {
     testForScope("app-transitions", `compiled ${profile} lifecycle preserves Standards family ${version} with production verification`, { timeout: 20 * 60_000 }, async () => {
       const manifestPath = "apps/web/package.json";
@@ -6178,8 +6178,8 @@ for (const [profile, lockFamily] of [["site", "app-0.3.0"], ["app", "app-0.2.7-p
             assert.deepEqual(await gitRepositorySnapshot(linked), persisted);
           }
         } else if (!archivedFixture) {
-          const expectedWorkspace = adding ? "sha256:04c55496b4093b66c7afdf8d2e9da3024c80e3f564d1df342f6f1fbc155ab4b1"
-            : "sha256:631f1a5ccf14369d8afc6ceb98f7d76b200dae85f3be12fbc41a641649a7efad";
+          const expectedWorkspace = adding ? "sha256:6a075316633b6bd8945a7333b6e6474664fa4ea02e501255d1f9b62d6de1e202"
+            : "sha256:374bc230ef12309e54747efde2c6fb45b0290a251e6ad155f6b139703e4e0d55";
           assert.equal(core.fingerprintFileContent(await readFile(join(linked, "pnpm-workspace.yaml"))), expectedWorkspace);
           assert.equal(state.managedSurfaces.find(surface => surface.path === "pnpm-workspace.yaml").fingerprint, expectedWorkspace);
         }
@@ -6432,7 +6432,7 @@ for (const cohort of lifecycleCohorts) for (const profile of ["portfolio", "site
         }
         const foundationLock = profile === "portfolio" ? cohort.portfolioFoundationLock : cohort.siteFoundationLock;
         assert.deepEqual(await readFile(join(linked, "pnpm-lock.yaml")), await readFile(resolve(
-          repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${foundationLock}/pnpm-lock.standards-0.3.0-parse5-8.1.1-minimatch-11.0.25.yaml`,
+          repositoryRoot, `packages/builder-core/lockfiles/web-recipe-${foundationLock}/pnpm-lock.standards-0.3.0-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3.yaml`,
         )));
         await commitAll(linked, `${operation} transactional email`);
         const diagnosis = await executeBuilt(["doctor", "--directory", linked]);

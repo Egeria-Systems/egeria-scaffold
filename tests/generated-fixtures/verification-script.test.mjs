@@ -1125,12 +1125,12 @@ test("fixture inspection rejects unapproved dependency and execution policy", as
     for (const [name, replacement] of [
       ["missing-glob-override", ""],
       ["stale-glob-override", '  "@opennextjs/cloudflare@1.20.20>glob": "14.0.3"\n'],
-      ["stale-minifier-override", '  "@node-minify/core@9.0.2>glob": "14.0.6"\n  "@opennextjs/cloudflare@1.20.20>glob": "14.0.6"\n'],
+      ["stale-minifier-override", '  "@node-minify/core@9.0.2>glob": "14.0.6"\n  "@opennextjs/cloudflare@1.20.20>glob": "15.0.5"\n'],
     ]) {
       const root = await copyFixture(owner, "portfolio", name);
       const policyPath = join(root, "pnpm-workspace.yaml");
       const policy = await readFile(policyPath, "utf8");
-      const changed = policy.replace('  "@opennextjs/cloudflare@1.20.20>glob": "14.0.6"\n', replacement);
+      const changed = policy.replace('  "@opennextjs/cloudflare@1.20.20>glob": "15.0.5"\n', replacement);
       assert.notEqual(changed, policy);
       await writeFile(policyPath, changed);
       await expectFixtureError(() => inspectGeneratedFixture(root, "portfolio"), "FIXTURE_WORKSPACE_POLICY_INVALID");

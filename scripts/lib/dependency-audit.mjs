@@ -780,6 +780,116 @@ const knownGraphs = [
       "optionalDependencies": 223,
       "totalDependencies": 946
     }
+  },
+  {
+    "id": "app-standards-0.1.0-next-16.5.2-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3",
+    "lockSha256": "d3b8be7e2b4b823dc413bdf4ac5619ce90950a88500e30d933a12fd7c6e91cc3",
+    "workspacePolicySha256": "374bc230ef12309e54747efde2c6fb45b0290a251e6ad155f6b139703e4e0d55",
+    "dependencyCounts": {
+      "dependencies": 342,
+      "devDependencies": 456,
+      "optionalDependencies": 231,
+      "totalDependencies": 946
+    }
+  },
+  {
+    "id": "app-standards-0.3.0-next-16.5.2-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3",
+    "lockSha256": "edb8b063a7e79047af489a1c74bc3fbc2bb8af1f3e341f7da738e5c2ea1e918f",
+    "workspacePolicySha256": "374bc230ef12309e54747efde2c6fb45b0290a251e6ad155f6b139703e4e0d55",
+    "dependencyCounts": {
+      "dependencies": 342,
+      "devDependencies": 467,
+      "optionalDependencies": 231,
+      "totalDependencies": 957
+    }
+  },
+  {
+    "id": "app-persistence-standards-0.1.0-next-16.5.2-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3",
+    "lockSha256": "90b592746197af5dccef54e35f06987fbe73d86bc59f1cca65e28eca4ac6c1c2",
+    "workspacePolicySha256": "6a075316633b6bd8945a7333b6e6474664fa4ea02e501255d1f9b62d6de1e202",
+    "dependencyCounts": {
+      "dependencies": 343,
+      "devDependencies": 488,
+      "optionalDependencies": 256,
+      "totalDependencies": 979
+    }
+  },
+  {
+    "id": "app-persistence-standards-0.3.0-next-16.5.2-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3",
+    "lockSha256": "978c4b0a6f8ba48c76f05e511c7c009bfdcd1146d15c52795e709c88962e4e50",
+    "workspacePolicySha256": "6a075316633b6bd8945a7333b6e6474664fa4ea02e501255d1f9b62d6de1e202",
+    "dependencyCounts": {
+      "dependencies": 343,
+      "devDependencies": 499,
+      "optionalDependencies": 256,
+      "totalDependencies": 990
+    }
+  },
+  {
+    "id": "portfolio-email-standards-0.1.0-next-16.5.2-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3",
+    "lockSha256": "92c212e29d6d8f522738d1a9fb13f819668e14f1112ec1ad5c269381067c1465",
+    "workspacePolicySha256": "dbbf60519358bfaf8a1ceb335101658c53cf758e70dbb71fe021a3cbb82a49f9",
+    "dependencyCounts": {
+      "dependencies": 342,
+      "devDependencies": 456,
+      "optionalDependencies": 231,
+      "totalDependencies": 946
+    }
+  },
+  {
+    "id": "portfolio-email-standards-0.3.0-next-16.5.2-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3",
+    "lockSha256": "de86bdf9351b2179ec2bd5e99556c2b35bc77151d04b3382be6b527e3a64f878",
+    "workspacePolicySha256": "dbbf60519358bfaf8a1ceb335101658c53cf758e70dbb71fe021a3cbb82a49f9",
+    "dependencyCounts": {
+      "dependencies": 342,
+      "devDependencies": 467,
+      "optionalDependencies": 231,
+      "totalDependencies": 957
+    }
+  },
+  {
+    "id": "portfolio-standards-0.1.0-next-16.5.2-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3",
+    "lockSha256": "dbb08379efd1b11241b318a4dcfd30e64f0db0bcf2100bd7560e200c74dcfc1e",
+    "workspacePolicySha256": "48b207ee4c3ed4e90c1433090f7a42cf9a5140e2264d02f358604a27ad990126",
+    "dependencyCounts": {
+      "dependencies": 338,
+      "devDependencies": 456,
+      "optionalDependencies": 223,
+      "totalDependencies": 934
+    }
+  },
+  {
+    "id": "portfolio-standards-0.3.0-next-16.5.2-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3",
+    "lockSha256": "4ff18250cf8dabe04ce2a3c9b79eb2aadea05bb78b0cbb454afeb95f6b99d71c",
+    "workspacePolicySha256": "48b207ee4c3ed4e90c1433090f7a42cf9a5140e2264d02f358604a27ad990126",
+    "dependencyCounts": {
+      "dependencies": 338,
+      "devDependencies": 467,
+      "optionalDependencies": 223,
+      "totalDependencies": 945
+    }
+  },
+  {
+    "id": "site-standards-0.1.0-next-16.5.2-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3",
+    "lockSha256": "cd9ce5396cdc5e8a8c11866da7f14f9721d0ea78943a3c175b21115c5a4264c2",
+    "workspacePolicySha256": "487c22b6dd7da341f2c5c78938e80af06200cd21c747c7863adb2da2729c7bc4",
+    "dependencyCounts": {
+      "dependencies": 338,
+      "devDependencies": 456,
+      "optionalDependencies": 223,
+      "totalDependencies": 934
+    }
+  },
+  {
+    "id": "site-standards-0.3.0-next-16.5.2-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3",
+    "lockSha256": "a90efb466180d4832e2e4805372cb392355caa3f6183797a0fe77ca4436e13f1",
+    "workspacePolicySha256": "487c22b6dd7da341f2c5c78938e80af06200cd21c747c7863adb2da2729c7bc4",
+    "dependencyCounts": {
+      "dependencies": 338,
+      "devDependencies": 467,
+      "optionalDependencies": 223,
+      "totalDependencies": 945
+    }
   }
 ];
 const severities = ["info", "low", "moderate", "high", "critical"];

@@ -14,7 +14,7 @@ const currentTransitionContexts = {
 };
 const nextReleasedDependencies = {
   context: withCurrentDependencyPolicy(currentTransitionContexts.current),
-  lockfile: "pnpm-lock.standards-0.3.0-parse5-8.1.1-minimatch-11.0.25.yaml",
+  lockfile: "pnpm-lock.standards-0.3.0-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3.yaml",
 };
 
 import { deflateSync } from "node:zlib";

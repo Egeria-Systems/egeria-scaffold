@@ -13,7 +13,7 @@ import {
 } from "../catalog/capability-catalog.js";
 import { createGenerationRenderingContext, isApplicationEnvironmentRenderingContext, withCurrentDependencyPolicy, withStandardsView } from "../catalog/verified-package-versions.js";
 import { globModuleEntriesPatch } from "./recipe-lockfiles.js";
-import { currentMinimatchDependencyPolicy, currentMinimatchVersion, currentNextVersion, currentParse5DependencyPolicy, currentViteDependencyPolicy, nextVersionForDependencyPolicy, openNextVersionForDependencyPolicy, type RetainedDependencyPolicy } from "./recipe-lockfile-versions.js";
+import { currentGlobDependencyPolicy, currentGlobVersion, currentJsYamlVersion, currentMinimatchDependencyPolicy, currentMinimatchVersion, currentWsVersion, currentNextVersion, currentParse5DependencyPolicy, currentViteDependencyPolicy, nextVersionForDependencyPolicy, openNextVersionForDependencyPolicy, type RetainedDependencyPolicy } from "./recipe-lockfile-versions.js";
 import { applicationBoundaryLauncher, backgroundJobDeliveryVersions, standardsTypecheck, standardsVersions, standardsViewForVersion, type ManagedSurfaceDescriptor, type StandardsView } from "../contracts/capability.js";
 import {
   type ProjectConfiguration,
@@ -325,6 +325,8 @@ function enrichApplicationManifest(
     }
     if (file.path === "pnpm-workspace.yaml") {
       let workspaceSource = decoder.decode(file.content);
+      const renewGlob = dependencyPolicy === currentGlobDependencyPolicy;
+      const globVersion = renewGlob ? currentGlobVersion : "14.0.6";
       if (foundation) {
         const workspace = parseDocument(workspaceSource);
         workspace.setIn(["allowBuilds", "msgpackr-extract"], false);
@@ -335,7 +337,7 @@ function enrichApplicationManifest(
         const plugin = `@next/eslint-plugin-next@${profile === "portfolio" ? "16.3.0" : "16.3.3"}`;
         workspaceSource = workspaceSource.replace("overrides:\n", `overrides:\n  "${plugin}>fast-glob": "-"\n`);
         workspaceSource += `\npatchedDependencies:\n  "${plugin}": "patches/next-eslint-plugin-next.patch"\n`;
-        if (includeGlobPatch) workspaceSource += `  "glob@14.0.6": "${globModuleEntriesPatch.path}"\n`;
+        if (includeGlobPatch) workspaceSource += `  "glob@${globVersion}": "${globModuleEntriesPatch.path}"\n`;
       }
       const currentNext = nextVersionForDependencyPolicy(dependencyPolicy) === currentNextVersion;
       const patchedVite = dependencyPolicy === currentViteDependencyPolicy || currentNext;
@@ -353,14 +355,19 @@ function enrichApplicationManifest(
           .replace('"miniflare>undici": 7.30.1', '"miniflare>undici": 7.30.4')
           .replace('"jsdom>undici": 8.12.2', '"jsdom>undici": 8.14.1')
           .replace('  "@node-minify/core@9.0.2>glob": "14.0.6"\n', "")
-          .replace('"@opennextjs/cloudflare@1.20.12>glob"', '"@opennextjs/cloudflare@1.20.20>glob"');
+          .replace('"@opennextjs/cloudflare@1.20.12>glob": "14.0.6"', `"@opennextjs/cloudflare@1.20.20>glob": "${globVersion}"`);
       }
-      if (dependencyPolicy === currentParse5DependencyPolicy || dependencyPolicy === currentMinimatchDependencyPolicy) {
-        const minimatchVersion = dependencyPolicy === currentMinimatchDependencyPolicy ? currentMinimatchVersion : "11.0.10";
+      if (dependencyPolicy === currentParse5DependencyPolicy || dependencyPolicy === currentMinimatchDependencyPolicy || renewGlob) {
+        const minimatchVersion = dependencyPolicy === currentParse5DependencyPolicy ? "11.0.10" : currentMinimatchVersion;
         workspaceSource = workspaceSource.replace(
           '"minimatch@>=7.0.0 <11.0.8": "11.0.8"',
           `"minimatch@>=7.0.0 <${minimatchVersion}": "${minimatchVersion}"\n  "parse5@>=8.0.0 <8.1.1": "8.1.1"`,
         );
+      }
+      if (renewGlob) {
+        workspaceSource = workspaceSource
+          .replace('"miniflare@5.20261006.0-alpha>ws": "8.23.0"', `"miniflare@5.20261006.0-alpha>ws": "${currentWsVersion}"`)
+          .replace('"js-yaml@>=4.0.0 <4.3.2": 4.3.2', `"js-yaml@>=4.0.0 <${currentJsYamlVersion}": ${currentJsYamlVersion}`);
       }
       return { path: file.path, content: encoder.encode(workspaceSource) };
     }

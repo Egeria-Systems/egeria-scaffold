@@ -993,15 +993,15 @@ overrides:
   "semver@>=6.0.0 <6.3.2": "6.3.2"
   "semver@>=7.0.0 <7.8.6": "7.8.6"
   "eslint@9.39.5>cross-spawn": "7.1.1"
-  "@opennextjs/cloudflare@1.20.20>glob": "14.0.6"
+  "@opennextjs/cloudflare@1.20.20>glob": "15.0.5"
   "minimatch@>=7.0.0 <11.0.25": "11.0.25"
   "parse5@>=8.0.0 <8.1.1": "8.1.1"
-  "miniflare@5.20261006.0-alpha>ws": "8.23.0"
+  "miniflare@5.20261006.0-alpha>ws": "8.23.4"
   "terser@>=5.0.0 <5.51.3": "5.51.3"
   "fast-uri@": 3.1.9
   "body-parser@": 2.4.0
   "undici@": 6.29.2
-  "js-yaml@>=4.0.0 <4.3.2": 4.3.2
+  "js-yaml@>=4.0.0 <4.3.3": 4.3.3
   "miniflare>undici": 7.30.4
   "jsdom>undici": 8.14.1
   "next@>=16.2.0 <16.5.2": 16.5.2
@@ -1022,7 +1022,7 @@ allowBuilds:
 
 patchedDependencies:
   "@next/eslint-plugin-next@${pluginVersion}": "patches/next-eslint-plugin-next.patch"
-  "glob@14.0.6": "patches/glob-unbundled-entries.patch"
+  "glob@15.0.5": "patches/glob-unbundled-entries.patch"
 `;
 
 const expectedLockfilePreamble = (pluginVersion) => `lockfileVersion: '9.0'
@@ -1039,15 +1039,15 @@ overrides:
   semver@>=6.0.0 <6.3.2: 6.3.2
   semver@>=7.0.0 <7.8.6: 7.8.6
   eslint@9.39.5>cross-spawn: 7.1.1
-  '@opennextjs/cloudflare@1.20.20>glob': 14.0.6
+  '@opennextjs/cloudflare@1.20.20>glob': 15.0.5
   minimatch@>=7.0.0 <11.0.25: 11.0.25
   parse5@>=8.0.0 <8.1.1: 8.1.1
-  miniflare@5.20261006.0-alpha>ws: 8.23.0
+  miniflare@5.20261006.0-alpha>ws: 8.23.4
   terser@>=5.0.0 <5.51.3: 5.51.3
   fast-uri@: 3.1.9
   body-parser@: 2.4.0
   undici@: 6.29.2
-  js-yaml@>=4.0.0 <4.3.2: 4.3.2
+  js-yaml@>=4.0.0 <4.3.3: 4.3.3
   miniflare>undici: 7.30.4
   jsdom>undici: 8.14.1
   next@>=16.2.0 <16.5.2: 16.5.2
@@ -1061,7 +1061,7 @@ overrides:
 
 patchedDependencies:
   '@next/eslint-plugin-next@${pluginVersion}': 0d97aaca566ae4a55bd76e0176c30db196d7707e852a9e76deb2eb3668dc55aa
-  glob@14.0.6: d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca
+  glob@15.0.5: d8cdccb9238222bf8cb2083d825d769be44e443b20c053fb38d44637ee6b9fca
 
 importers:
 `;
@@ -1552,14 +1552,14 @@ async function inspectFixture(root, contract, fixed = false) {
     fail("FIXTURE_EFFECT_BOUNDARY_INVALID");
   }
   const expectedLockFingerprint = persistence
-    ? "ab88dcc9559bd6a7f11d1578a921a76e55cf5f2763b06218b94a05614bf6e95f"
+    ? "978c4b0a6f8ba48c76f05e511c7c009bfdcd1146d15c52795e709c88962e4e50"
     : contract.profile === "portfolio"
       ? contract.expectedAppFoundationVersion === undefined
-        ? "6489536955e56947e1fbf36d66a1029bf731a54e7054ae36f9e3139819c3065a"
-        : "dcc61b2e3d915a5d70baf836174885eb0d3d75c11f31913fe6a80cd4bf93ba9b"
+        ? "4ff18250cf8dabe04ce2a3c9b79eb2aadea05bb78b0cbb454afeb95f6b99d71c"
+        : "de86bdf9351b2179ec2bd5e99556c2b35bc77151d04b3382be6b527e3a64f878"
       : contract.expectedAppFoundationVersion === undefined
-        ? "72f1eb7dccd0c6a72405797154a78b3af9d2e5d7f83f9204ea68da07fa120fc0"
-        : "39c9c031f1d47243363f45557134d97fdf277e35c8a1979349d1e01d79c2f0eb";
+        ? "a90efb466180d4832e2e4805372cb392355caa3f6183797a0fe77ca4436e13f1"
+        : "edb8b063a7e79047af489a1c74bc3fbc2bb8af1f3e341f7da738e5c2ea1e918f";
   if (fingerprint(lockfile) !== expectedLockFingerprint) {
     fail("FIXTURE_LOCKFILE_INVALID");
   }
@@ -1589,19 +1589,19 @@ function contractForIdentifier(identifier) {
 }
 
 const currentFixtureDigests = Object.freeze({
-  "portfolio": "1467b2261350712f68cbdda70a223c42d3ba16eff9373386dee29a9f54e04df4",
-  "portfolio-calendly": "90da666b57907f591a1f211d8612f211c642547b0eb4e748606013b54a085909",
-  "site": "0ba53c1a686d95ddc4f9336190935753224233d7cd532b27eae875fecee75e77",
-  "site-multilingual": "98cb3a70d0c1a15147aca1791d0757c8166f1a6bb15004d1620366e0bd25f006",
-  "site-public-integrations": "67ecad7810415e158e3cef4bc15c6c709248118c431a7f52a1565e5779843ab4",
-  "app": "0fa090e0f6bd558dd72556b7c245f4dff357f05073323914191a46acab62f639",
-  "app-all-optional-integrations": "f21107850ac4aa8034a51e974cea214fdd838182a3fa8cb8ae0c54d426a1311b",
-  "app-persistence": "39b6677272c1ddddc072287f3bf39e5f3a5c5daa1e0eb00ddb8381a244a06218",
-  "portfolio-email": "0978cac5ec7d5196659b0124247f011e8eee845c685d52e8894cba55fda7a74d",
-  "app-persistence-email": "e16332b0602c8a19428a59e8c3289fc80d885e54cfc5bb697a527ba3c946e3b6",
-  "site-contact-form": "33658548aa65b20e31641851dc4e3a5cbced246bc60065622f461d1abf212732",
-  "app-jobs": "4f38f92abe94f9ba74a9e1eff344d66b9d2d653169fa78e728895fb695a74544",
-  "app-persistence-jobs-email": "3915c3150fa36b0f42bfdaa3840b8c85f450fe5a2e14b78eae760b0f63cfa17b",
+  "portfolio": "0ddecb99e69c87eab83ec6adcc731fcc50e0d3850d307a3c96fd0c14df75762a",
+  "portfolio-calendly": "47f5fc1c42d72301be7bacb143e0e2d8e161de4cdb281c2dc15e09f0670ef5f7",
+  "site": "6c8039dff62bc18684ebb2d3e46ca16e93df26a1af8705fde0bddad313df90bf",
+  "site-multilingual": "4d1f8e17271e3c7e4a0b2a0bac21db871566d77f2a59ea9d2148cef544f08197",
+  "site-public-integrations": "beacf58999e8e8448aabe53110e11968c01b6e8f4fdf245790604668ea83871c",
+  "app": "67c430d9c2ab0d1d013aa968e1d1e6626cc0f41d7dc797d7c417e1747732c9ea",
+  "app-all-optional-integrations": "05f699084906ac4d470fb29751026e431ba771f2a06d7938a28b7496d3da535f",
+  "app-persistence": "af0b082bdd9ea9dbe5d45029f0cc27ffb593509dbae10cfde4234009302065fe",
+  "portfolio-email": "2a42755a68216c4fc5e2feed113e551093f7f40fbf00e9369d8714f62827218d",
+  "app-persistence-email": "7dc0fcaeca1be917acfedbdee4a60e69f7434154957b91555ba97181aeda6db8",
+  "site-contact-form": "bd49d668ec2df3269f29bbdd72bc87b34aa43a39c3b766bee30e3575bcf5100a",
+  "app-jobs": "d4b19c24222260a566ae621907f7fcc37ecff38a3da190717674511ef5c2ec17",
+  "app-persistence-jobs-email": "09f8ab270dc7ce50a525211acf2008f0b7eed60850a064ad1c3120c40f5372fa",
 });
 
 function providerBoundaryProjectContract(identifier) {
