@@ -371,7 +371,9 @@ test(`${preparation} visual ${mode} preserve captures and receipts without retai
   const preparedProject = preparation === "current" && mode === "compare"
     ? await h.module.prepareProject(repositoryRoot, subset, "0.3.0")
     : undefined;
-  const result = await h.module.executeAppTransitionVisualCase({ subset, mode, baselines: {}, repositoryRoot, artifactDirectory, recipeVersion: "0.3.0", preparedProject }, {
+  const reportAudit = preparation === "current";
+  const reported = mode === "candidates" ? { status: "incomplete", rawExitCode: null } : { status: "findings", rawExitCode: 1 };
+  const result = await h.module.executeAppTransitionVisualCase({ subset, mode, baselines: {}, repositoryRoot, artifactDirectory, recipeVersion: "0.3.0", preparedProject, reportAudit }, {
     ...(preparation === "synthetic" ? { prepareProject: async () => ({ request: {}, sourceProject: {}, targetProject: await visualTestTarget(subset), files: [
       { path: "apps/web/tests/visual/home-visual.spec.ts", content: Buffer.from(spec) },
       ...Object.entries(h.images).map(([viewport, content]) => ({ path: `apps/web/tests/visual/home-visual.spec.ts-snapshots/home-${viewport}-chromium-linux.png`, content })),
@@ -380,7 +382,7 @@ test(`${preparation} visual ${mode} preserve captures and receipts without retai
     inspectBuild: async () => ({ synthetic: true }),
     runAudit: async input => {
       commands.push({ ...input, arguments: ["audit", "--audit-level", "info", "--json"] });
-      return { status: "passed", rawExitCode: 0, thresholdExitCode: 0 };
+      return reportAudit ? reported : { status: "passed", rawExitCode: 0, thresholdExitCode: 0 };
     },
     runCommand: async (input) => {
       commands.push(input);
@@ -406,6 +408,8 @@ test(`${preparation} visual ${mode} preserve captures and receipts without retai
     },
   });
   if (preparation !== "synthetic") {
+    assert.deepEqual(result.checks.find(check => check.name === "dependency-audit").disposition, reported);
+    assert.ok(commands.some(input => input.arguments.includes("signatures")));
     assert.deepEqual(browserProjectYaml, Buffer.from(serializeProjectYaml(result.project.targetProject)));
     const parsed = parseProjectYaml(browserProjectYaml.toString("utf8"));
     assert.equal(parsed.ok, true);
@@ -456,6 +460,9 @@ test("visual prerequisites retain raw and threshold audit results and reject inc
   const h = await harness(t);
   const spec = await readFile(new URL("../../packages/builder-core/templates/common/apps/web/tests/visual/home-visual.spec.ts", import.meta.url));
   const cases = [
+    { disposition: { status: "findings", rawExitCode: 1 }, accepted: true, reportAudit: true },
+    { disposition: { status: "incomplete", rawExitCode: null }, accepted: true, reportAudit: true },
+    { disposition: { status: "findings", rawExitCode: 1 }, accepted: false },
     { disposition: { status: "passed", rawExitCode: 0, thresholdExitCode: 0 }, accepted: true },
     { disposition: { status: "passed", rawExitCode: 1, thresholdExitCode: 0 }, accepted: true },
     { disposition: { status: "accepted-with-security-exception", rawExitCode: 1, thresholdExitCode: 1 }, accepted: false },
@@ -468,11 +475,11 @@ test("visual prerequisites retain raw and threshold audit results and reject inc
     { disposition: { status: "accepted-with-security-exception", rawExitCode: 0, thresholdExitCode: 1 }, accepted: false },
     { disposition: { status: "refused", rawExitCode: 1, thresholdExitCode: 1 }, accepted: false, throws: true },
   ];
-  for (const [index, { disposition, accepted, throws }] of cases.entries()) {
+  for (const [index, { disposition, accepted, throws, reportAudit }] of cases.entries()) {
     const artifactDirectory = join(h.root, `audit-${index}`);
     await mkdir(artifactDirectory);
     const commands = [];
-    await assert.rejects(h.module.executeAppTransitionVisualCase({ subset: [], mode: "candidates", baselines: {}, repositoryRoot: h.root, artifactDirectory }, {
+    await assert.rejects(h.module.executeAppTransitionVisualCase({ subset: [], mode: "candidates", baselines: {}, repositoryRoot: h.root, artifactDirectory, reportAudit }, {
       prepareProject: async (_root, subset) => ({
         targetProject: await visualTestTarget(subset),
         files: [{ path: "apps/web/tests/visual/home-visual.spec.ts", content: spec }], influencingFingerprints: [],
@@ -491,6 +498,7 @@ test("visual prerequisites retain raw and threshold audit results and reject inc
     assert.equal(commands.some(args => args.includes("test:visual")), false);
     const failure = JSON.parse(await readFile(join(artifactDirectory, "failure/failure.json")));
     const audit = failure.checks.find(check => check.name === "dependency-audit");
+    if (reportAudit) assert.equal(failure.checks.at(-1).exitCode, 2);
     assert.equal(audit.exitCode, disposition.rawExitCode);
     assert.deepEqual(audit.disposition, disposition);
   }

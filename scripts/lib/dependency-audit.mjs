@@ -1,12 +1,12 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, readFile, realpath, writeFile } from "node:fs/promises";
+import { appendFile, lstat, mkdir, mkdtemp, open, realpath, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { isolatedProcessOptions, pathIdentityMatches, readPathIdentity } from "./isolated-process.mjs";
+import { createIsolatedProcessEnvironment, isolatedProcessOptions, pathIdentityMatches, readPathIdentity } from "./isolated-process.mjs";
 
 const execute = promisify(execFile);
 const artifactRoot = fileURLToPath(new URL("../../generated-visual-artifacts/dependency-audit/", import.meta.url));
@@ -821,7 +821,7 @@ function inspectReport(result, graph) {
   if (!same(counts, metadata.vulnerabilities)) refuse();
   if (result.exitCode !== (advisories.length ? 1 : 0)) refuse();
   if (graph && !same(Object.fromEntries(dependencyCounts.map(key => [key, metadata[key]])), graph.dependencyCounts)) refuse();
-  if (counts.moderate + counts.high + counts.critical > 0) refuse();
+  return Object.values(report.advisories);
 }
 
 export function isPassingDependencyAudit(disposition) {
@@ -861,7 +861,7 @@ export async function inspectDependencyAuditInputs(cwd) {
 async function runProcess(input) {
   try {
     const result = await execute(input.executable, input.arguments, {
-      ...isolatedProcessOptions, encoding: "buffer", cwd: input.cwd, env: input.environment, timeout: input.timeout,
+      ...isolatedProcessOptions, encoding: "buffer", cwd: input.cwd, env: input.environment, timeout: input.timeout, killSignal: "SIGKILL",
     });
     return { exitCode: 0, stdout: result.stdout, stderr: result.stderr, signal: null, killed: false, operationalError: false };
   } catch (error) {
@@ -870,45 +870,142 @@ async function runProcess(input) {
   }
 }
 
-// This helper is internal verification machinery. Certification entry points do not call it.
-export async function runDependencyAudit(input, injected = {}) {
-  const defaults = { now: Date.now, inspectInputs: inspectDependencyAuditInputs, runProcess };
-  if (Object.keys(injected).length && Object.keys(defaults).some(key => typeof injected[key] !== "function")) refuse("DEPENDENCY_AUDIT_ADAPTER_INVALID");
-  const adapters = Object.keys(injected).length ? injected : defaults;
-  const destination = resolve(input.artifactRoot ?? artifactRoot);
+async function createArtifacts(root) {
+  const destination = resolve(root ?? artifactRoot);
   await mkdir(destination, { recursive: true, mode: 0o700 });
   if ((await lstat(destination)).isSymbolicLink()) refuse();
   const directory = await mkdtemp(join(destination, "audit-"));
-  const artifactIdentifier = relative(destination, directory);
   const identity = await readPathIdentity(directory);
   const save = async (name, content) => {
     if (!(await pathIdentityMatches(identity))) refuse();
     await writeFile(join(directory, name), content, { flag: "wx", mode: 0o600 });
     if (!(await pathIdentityMatches(identity))) refuse();
   };
+  return { save, identifier: relative(destination, directory) };
+}
+
+function reportedFindings(advisories) {
+  return advisories.flatMap(advisory => advisory.findings.map(({ version }) => {
+    const name = advisory.module_name;
+    if (!/^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/iu.test(name) || name.length > 214 ||
+        !/^[a-z0-9.+-]{1,256}$/iu.test(version)) refuse();
+    return { name, version, severity: advisory.severity, id: advisory.github_advisory_id };
+  }));
+}
+
+function producingRun() {
+  const { GITHUB_RUN_ID: id, GITHUB_RUN_ATTEMPT: attempt, EGERIA_AUDIT_REVISION: revision = process.env.GITHUB_SHA } = process.env;
+  if (/^\d+$/u.test(id) && /^\d+$/u.test(attempt) && /^[0-9a-f]{40}$/u.test(revision)) {
+    return { run: id + "/" + attempt, revision };
+  }
+  return {};
+}
+
+async function collectAudit(input, injected, reporting) {
+  const defaults = { now: Date.now, inspectInputs: inspectDependencyAuditInputs, runProcess };
+  const adapters = Object.keys(injected).length ? injected : defaults;
+  if (Object.keys(defaults).some(key => typeof adapters[key] !== "function")) refuse("DEPENDENCY_AUDIT_ADAPTER_INVALID");
+  const artifacts = await createArtifacts(input.artifactRoot).catch(error => {
+    if (!reporting) throw error;
+  });
   const startedAt = adapters.now();
-  let result;
-  let graph;
+  const evidence = { rawExitCode: null, graph: null, artifactDirectory: artifacts?.identifier, ...(reporting && producingRun()) };
+  let stage = "input inspection";
   try {
     const before = await adapters.inspectInputs(input.cwd);
-    graph = before.graph;
-    result = await adapters.runProcess({ executable: input.executable, arguments: [...auditArguments], cwd: input.cwd, environment: input.environment, timeout: input.timeout });
+    if (typeof before.fingerprint !== "string" || !before.fingerprint) refuse();
+    evidence.graph = before.graph?.id ?? null;
+    evidence.fingerprint = before.fingerprint;
+    stage = "native audit";
+    const result = await adapters.runProcess({ executable: input.executable, arguments: [...auditArguments], cwd: input.cwd,
+      environment: input.environment, timeout: input.timeout });
     if (!result || !(result.stdout instanceof Uint8Array) || !(result.stderr instanceof Uint8Array)) refuse();
-    await save("stdout", result.stdout);
-    await save("stderr", result.stderr);
-    await save("process.json", JSON.stringify({ executable: input.executable, arguments: auditArguments, graph: graph?.id ?? null, startedAt,
-      completedAt: adapters.now(), exitCode: result.exitCode, signal: result.signal ?? null, killed: result.killed === true, operationalError: result.operationalError === true,
-      stdoutSha256: hash(result.stdout), stderrSha256: hash(result.stderr) }, null, 2));
-    inspectReport(result, graph);
-    const after = await adapters.inspectInputs(input.cwd);
-    if (after.fingerprint !== before.fingerprint) refuse();
-    const disposition = { status: "passed", rawExitCode: result.exitCode, thresholdExitCode: 0, graph: graph?.id ?? null };
-    await save("disposition.json", JSON.stringify(disposition, null, 2));
-    return { ...disposition, artifactDirectory: artifactIdentifier };
+    evidence.rawExitCode = result.exitCode;
+    evidence.signal = result.signal ?? null;
+    stage = "artifact writing";
+    // Registry errors and free-form advisory text may contain private or untrusted data.
+    // Keep original byte digests in CI and raw streams only in strict local evidence.
+    if (!reporting) {
+      await artifacts.save("stdout", result.stdout);
+      await artifacts.save("stderr", result.stderr);
+    }
+    let artifactFailure = artifacts ? undefined : "artifact creation";
+    await artifacts?.save("process.json", JSON.stringify({ executable: input.executable, arguments: auditArguments,
+      graph: evidence.graph, fingerprint: before.fingerprint, run: evidence.run, revision: evidence.revision,
+      startedAt, completedAt: adapters.now(), exitCode: result.exitCode,
+      signal: evidence.signal, killed: result.killed === true, operationalError: result.operationalError === true,
+      stdoutSha256: hash(result.stdout), stderrSha256: hash(result.stderr) }, null, 2)).catch(error => {
+      if (!reporting) throw error;
+      artifactFailure = "artifact writing";
+    });
+    stage = result.killed ? "process killed or timed out" : "native report validation";
+    const advisories = inspectReport(result, before.graph);
+    stage = "input recheck";
+    if ((await adapters.inspectInputs(input.cwd)).fingerprint !== before.fingerprint) refuse();
+    if (reporting) {
+      stage = "finding validation";
+      const findings = reportedFindings(advisories);
+      if (artifactFailure) return { ...evidence, findings, status: "incomplete", reason: artifactFailure, artifacts };
+      return { ...evidence, findings, status: findings.length ? "findings" : "no-findings", artifacts };
+    }
+    if (advisories.some(({ severity }) => !["info", "low"].includes(severity))) refuse();
+    const disposition = { status: "passed", rawExitCode: result.exitCode, thresholdExitCode: 0, graph: evidence.graph };
+    await artifacts.save("disposition.json", JSON.stringify(disposition, null, 2));
+    return { ...disposition, artifactDirectory: artifacts.identifier };
   } catch {
-    await save("failure.json", JSON.stringify({ status: "refused", rawExitCode: result?.exitCode ?? null, graph: graph?.id ?? null }, null, 2));
+    if (reporting) return { ...evidence, status: "incomplete", reason: stage, artifacts };
+    await artifacts.save("failure.json", JSON.stringify({ status: "refused", rawExitCode: evidence.rawExitCode, graph: evidence.graph }, null, 2));
     const error = new Error("DEPENDENCY_AUDIT_FAILED");
-    error.auditDisposition = { status: "refused", rawExitCode: result?.exitCode ?? null, artifactDirectory: artifactIdentifier };
+    error.auditDisposition = { status: "refused", rawExitCode: evidence.rawExitCode, artifactDirectory: artifacts.identifier };
     throw error;
   }
+}
+
+export function runDependencyAudit(input, injected = {}) {
+  return collectAudit(input, injected, false);
+}
+
+function auditMessage(report) {
+  const outcome = report.status === "incomplete" ? "audit incomplete (" + report.reason + ")" :
+    report.status === "findings" ? "audit findings" : "audit with no findings";
+  const details = (report.findings ?? []).slice(0, 20).map(({ name, version, severity, id }) =>
+    name + "@" + version + " " + severity + " " + id);
+  if (report.findings?.length > details.length) details.push("see artifact for remaining findings");
+  return ["Dependency " + outcome, "exit " + (report.rawExitCode ?? report.signal ?? "unavailable"),
+    report.run, report.revision, report.graph ?? "unrecognized graph", report.fingerprint, report.artifactDirectory, ...details].filter(Boolean).join(" | ");
+}
+
+// CI reporting never creates a threshold result or authorizes a protected action.
+export async function reportDependencyAudit(input, injected = {}) {
+  const timeout = input.timeout > 0 ? Math.min(input.timeout, 60_000) : 60_000;
+  const { artifacts, ...report } = await collectAudit({ ...input, timeout }, injected, true)
+    .catch(() => ({ status: "incomplete", reason: "audit setup", rawExitCode: null }));
+  const summary = input.summaryPath ?? process.env.GITHUB_STEP_SUMMARY;
+  if (process.env.GITHUB_ACTIONS === "true" && (!summary || !report.run)) {
+    report.status = "incomplete";
+    report.reason = "missing run or summary";
+  }
+  async function writeSummary() {
+    if (!summary) return;
+    try {
+      await appendFile(summary, "- " + auditMessage(report) + "\n");
+    } catch {
+      report.status = "incomplete";
+      report.reason = "summary writing";
+    }
+  }
+  await writeSummary();
+  try {
+    await artifacts?.save("disposition.json", JSON.stringify(report, null, 2));
+  } catch {
+    report.status = "incomplete";
+    report.reason = "artifact writing";
+    await writeSummary();
+  }
+  if (report.status !== "no-findings") console.warn("::warning::" + auditMessage(report));
+  return report;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await reportDependencyAudit({ executable: "pnpm", cwd: process.argv[2], environment: createIsolatedProcessEnvironment() });
 }

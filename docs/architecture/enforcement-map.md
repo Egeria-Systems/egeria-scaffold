@@ -79,6 +79,20 @@ unclassified changes keep their applicable suites. Comparison failures select
 the full scope. The workflow owns the exact path and trigger rules.
 [Repository quality workflow](../../.github/workflows/repository-quality.yml)
 
+[ADR-0015](../adr/0015-vitest-five-generation.md#dependency-audit-reporting)
+governs current and future dependency audit reporting. Repository quality uses
+the pinned Dependency Review action and the [native reporter](../../scripts/lib/dependency-audit.mjs)
+through [fixed and installed projects](../../scripts/verify-generated-skeletons.mjs)
+and [transition visuals](../../scripts/verify-app-transition-visuals.mjs).
+[Persistence](../../.github/workflows/application-persistence-certification.yml)
+uses the reporter in `qualify` and independently audits the protected deployment
+candidate in `verify-and-deploy`. Both Clarity routes take their generated audit
+outcome from [candidate preparation](../../.github/actions/prepare-clarity-certification/action.yml).
+The [proof writer](../../scripts/clarity-staging.mjs) requires that step to succeed.
+[Package release](../../.github/workflows/package-release.yml) retains its own audit.
+The [workflow contracts](../../tests/constitution/constitution.test.mjs) check the
+separation between CI reporting and protected evidence.
+
 Repository quality divides the four analytics lifecycle journeys between two
 workers. Certification keeps the complete analytics scope. Determinism keeps
 both fresh creations per fixture and assigns the provider-boundary exercise to

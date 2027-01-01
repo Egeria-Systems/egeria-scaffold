@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import test from "node:test";
 
-import { inspectDependencyAuditInputs, runDependencyAudit } from "../../scripts/lib/dependency-audit.mjs";
+import { inspectDependencyAuditInputs, isPassingDependencyAudit, reportDependencyAudit, runDependencyAudit } from "../../scripts/lib/dependency-audit.mjs";
 import { generatedFixtureContracts } from "../../scripts/verify-generated-skeletons.mjs";
 import { createApplicationEnvironmentRenderingContext, renderSkeleton } from "../../packages/builder-core/dist/index.js";
 import { createRecipeLockfileUrl, resolveRenderedRecipeLockfileVersion } from "../../packages/builder-core/dist/generation/recipe-lockfiles.js";
@@ -78,6 +78,111 @@ async function assertReceipt(input, disposition, result) {
   const receipt = JSON.parse(await readFile(join(directory, receiptName)));
   assert.equal(receipt.status, disposition.status);
   assert.equal(receipt.rawExitCode, result.exitCode);
+}
+
+test("CI reports every severity on an unrecognized graph without issuing strict evidence", async t => {
+  const warning = t.mock.method(console, "warn", () => {});
+  for (const severity of [undefined, "info", "low", "moderate", "high", "critical"]) {
+    const report = reportFor(severity, "GHSA-1234-abcd-5678", "@example/future");
+    const result = raw(severity ? 1 : 0, report);
+    const { input, adapters, calls } = await fixture(t, result);
+    const summaryPath = join(input.cwd, "summary");
+    const disposition = await reportDependencyAudit({ ...input, summaryPath }, adapters);
+    assert.equal(warning.mock.callCount(), severity ? 1 : 0);
+    if (severity) assert.match(warning.mock.calls[0].arguments[0], /^::warning::Dependency audit findings.*GHSA-1234-abcd-5678/u);
+    warning.mock.resetCalls();
+    assert.equal(disposition.status, severity ? "findings" : "no-findings");
+    assert.equal(isPassingDependencyAudit(disposition), false);
+    assert.equal(disposition.rawExitCode, result.exitCode);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].arguments, ["audit", "--audit-level", "info", "--json"]);
+    assert.ok(calls[0].timeout > 0 && calls[0].timeout <= input.timeout);
+    const directory = join(input.artifactRoot, disposition.artifactDirectory);
+    const receipt = JSON.parse(await readFile(join(directory, "process.json")));
+    assert.equal(receipt.stdoutSha256, digest(result.stdout));
+    assert.equal(receipt.exitCode, result.exitCode);
+    assert.equal(receipt.fingerprint, "unchanged");
+    const summary = await readFile(summaryPath, "utf8");
+    assert.ok(summary.includes(disposition.artifactDirectory));
+    assert.ok(summary.includes("unchanged"));
+    if (severity) {
+      for (const field of ["@example/future", "4.0.7", severity, "GHSA-1234-abcd-5678"]) assert.ok(summary.includes(field), field);
+    } else assert.match(summary, /no findings/i);
+  }
+});
+
+test("CI distinguishes incomplete reports from clean scans and keeps diagnostics bounded", async t => {
+  const warning = t.mock.method(console, "warn", () => {});
+  const privateText = "PRIVATE_DIAGNOSTIC\n::error::forged";
+  for (const result of [
+    raw(1, { error: privateText }, { stderr: Buffer.from(privateText) }),
+    raw(0, reportFor(), { stdout: Buffer.from("{") }),
+    raw(null, {}, { signal: "SIGKILL", killed: true, operationalError: true }),
+    raw(1, reportFor("critical", "GHSA-1234-abcd-5678", privateText)),
+    raw(2, reportFor()),
+  ]) {
+    const { input, adapters } = await fixture(t, result);
+    const summaryPath = join(input.cwd, "summary");
+    const disposition = await reportDependencyAudit({ ...input, summaryPath }, adapters);
+    assert.equal(disposition.status, "incomplete");
+    assert.equal(disposition.rawExitCode, result.exitCode);
+    const summary = await readFile(summaryPath, "utf8");
+    assert.match(summary, /audit incomplete/i);
+    assert.match(warning.mock.calls.at(-1).arguments[0], /^::warning::Dependency audit incomplete/u);
+    assert.doesNotMatch(summary + warning.mock.calls.at(-1).arguments[0], /PRIVATE_DIAGNOSTIC|::error::|no findings/u);
+    const contents = await readdir(join(input.artifactRoot, disposition.artifactDirectory));
+    assert.deepEqual(contents.sort(), ["disposition.json", "process.json"]);
+    const directory = join(input.artifactRoot, disposition.artifactDirectory);
+    const receipt = JSON.parse(await readFile(join(directory, "process.json")));
+    assert.equal(receipt.signal, result.signal);
+    assert.equal(receipt.stderrSha256, digest(result.stderr));
+    assert.equal(JSON.parse(await readFile(join(directory, "disposition.json"))).status, "incomplete");
+  }
+});
+
+test("CI warns about changed inputs and reporting failures without granting a pass", async t => {
+  const warning = t.mock.method(console, "warn", () => {});
+  const { input, adapters } = await fixture(t, raw(0, reportFor()));
+  const summaryPath = join(input.cwd, "summary");
+  let reads = 0;
+  const changed = await reportDependencyAudit({ ...input, summaryPath }, {
+    ...adapters, inspectInputs: async () => ({ fingerprint: String(++reads), graph: null }),
+  });
+  assert.equal(changed.status, "incomplete");
+  assert.equal(changed.rawExitCode, 0);
+  const missing = await reportDependencyAudit({ ...input, summaryPath, artifactRoot: summaryPath }, adapters);
+  assert.equal(missing.status, "incomplete");
+  const summaryFailure = await reportDependencyAudit({ ...input, summaryPath: input.cwd }, adapters);
+  assert.equal(summaryFailure.status, "incomplete");
+  assert.equal(summaryFailure.rawExitCode, 0);
+  const saved = join(input.artifactRoot, summaryFailure.artifactDirectory, "disposition.json");
+  assert.deepEqual(JSON.parse(await readFile(saved)), summaryFailure);
+  assert.equal(warning.mock.callCount(), 3);
+});
+
+for (const unavailable of ["process.json", "disposition.json"]) {
+  test(`CI retains verified findings in the summary when ${unavailable} cannot be written`, async t => {
+    const warning = t.mock.method(console, "warn", () => {});
+    const { input, adapters } = await fixture(t, raw(1, reportFor("critical")));
+    const summaryPath = join(input.cwd, "summary");
+    const result = await reportDependencyAudit({ ...input, summaryPath }, {
+      ...adapters,
+      async runProcess(command) {
+        const [directory] = await readdir(input.artifactRoot);
+        await writeFile(join(input.artifactRoot, directory, unavailable), "existing");
+        return adapters.runProcess(command);
+      },
+    });
+    assert.equal(result.status, "incomplete");
+    assert.equal(result.rawExitCode, 1);
+    assert.match(warning.mock.calls[0].arguments[0], /audit incomplete.*critical GHSA-fc5q-39xc-vjpf/u);
+    assert.match(await readFile(summaryPath, "utf8"), /audit incomplete.*critical GHSA-fc5q-39xc-vjpf/u);
+    const directory = join(input.artifactRoot, result.artifactDirectory);
+    assert.equal(await readFile(join(directory, unavailable), "utf8"), "existing");
+    if (unavailable === "process.json") {
+      assert.deepEqual(JSON.parse(await readFile(join(directory, "disposition.json"))), result);
+    }
+  });
 }
 
 test("a valid audit runs without an exception policy or registry metadata adapter", async t => {
