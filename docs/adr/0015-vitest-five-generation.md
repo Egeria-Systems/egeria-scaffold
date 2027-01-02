@@ -111,6 +111,20 @@ Fresh schema-2 generation and the root workspace, including the compatibility pr
 
 The six recipe families each add two exact seeds for the supported Standards cohorts. Installed projects keep the retained workspace and lockfile pair selected by their recorded inputs, including the preceding `11.0.10` cohort. Known mismatched pairs refuse before mutation. Fresh fixtures regenerate their dependency controls with the new identity. Capability descriptors and all historical certification evidence retain their original subjects.
 
+### Schema-2 Glob, ws and js-yaml security renewal
+
+This policy supersedes the fresh selection in [Schema-2 minimatch security renewal](#schema-2-minimatch-security-renewal). The root workspace, compatibility proof and fresh schema-2 recipes use these overrides.
+
+| Consumer | Selection | Advisory |
+|---|---|---|
+| OpenNext Cloudflare `1.20.20` | `glob@15.0.5` | [GHSA-ph72-6qx5-m2gq](https://github.com/advisories/GHSA-ph72-6qx5-m2gq) |
+| Miniflare `5.20261006.0-alpha` | `ws@8.23.4` | [GHSA-8862-65x6-997w](https://github.com/advisories/GHSA-8862-65x6-997w) and [GHSA-25qv-j4h4-x525](https://github.com/advisories/GHSA-25qv-j4h4-x525) |
+| js-yaml 4.x below `4.3.3` | `js-yaml@4.3.3` | [GHSA-2xrw-5p2q-h55j](https://github.com/advisories/GHSA-2xrw-5p2q-h55j) |
+
+Register the unchanged [unbundled entry patch](#generated-glob-and-cross-spawn-security-successor) for Glob `15.0.5` so both module formats use the separately resolved minimatch `11.0.25`. The root graph selects path-scurry `4.1.8`. Generated graphs retain time-based resolution and select `4.1.2`. Keep the 1,440-minute release age, peer checks, script permissions and registry signatures. The moderate audit threshold applies to local qualification for this renewal. [Dependency audit reporting](#dependency-audit-reporting) governs CI and protected actions. The [low-severity Glob advisory](https://github.com/advisories/GHSA-w4g8-mp59-hhc3) still affects this pin and remains open for [preproduction remediation](#preproduction-dependency-remediation). Do not rely on `childrenIgnored` to enforce access restrictions.
+
+Each of the six recipe families gains one seed per Standards cohort. Site with foundation and App share identical locks within a cohort. Retain all 84 previous seeds for installed projects. Preserve the installed workspace, lock and patch registration during reconstruction and eligible lifecycle changes. Reject crossed managed pairs before writing. A compatible custom lock remains readable, while a recipe change still requires exact source seed bytes. Installed projects need a separate migration to receive these fixes.
+
 ## Dependency audit reporting
 
 From 2026-12-31, every dependency vulnerability audit in Scaffold verification CI reports warnings. This permanent decision supersedes the blocking Dependency Review threshold in [the source plan](../roadmaps/2026-08-04-nextjs-boilerplate-builder-best-reconciled-plan.md#19-cicd-and-deployment). It applies to selected draft and ready pull requests, main pushes, credential-free qualification and future audits, including generated CI. Keep the existing check selection. Use the [shared reporter](../../scripts/lib/dependency-audit.mjs) or equivalent isolated reporting for a different scanner.

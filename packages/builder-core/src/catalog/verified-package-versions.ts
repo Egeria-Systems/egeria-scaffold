@@ -5,7 +5,7 @@ import type { ValidationResult } from "../contracts/result.js";
 import { installedStateSchema, type InstalledState } from "../contracts/state.js";
 import type { ApplicationEnvironmentRenderingContext } from "../generation/render-skeleton.js";
 import { declaredNextVersion, declaredOpenNextVersion, globModuleEntriesPatch, hasCompetingStandardsDeclaration, installedRecipeLockfileVersion, parsePackageManifest, recordedBuilderFileFingerprint } from "../generation/recipe-lockfiles.js";
-import { currentLegacyDependencyPolicy, currentMinimatchDependencyPolicy, currentNextDependencyPolicy, currentNextVersion, currentParse5DependencyPolicy, currentViteDependencyPolicy, nextVersionForDependencyPolicy, openNextVersionForDependencyPolicy, previousDependencyPolicy, retainedDependencyPolicy, retainedReleasedDependencyPolicy, type RetainedDependencyPolicy } from "../generation/recipe-lockfile-versions.js";
+import { currentGlobDependencyPolicy, currentLegacyDependencyPolicy, currentMinimatchDependencyPolicy, currentNextDependencyPolicy, currentNextVersion, currentParse5DependencyPolicy, currentViteDependencyPolicy, nextVersionForDependencyPolicy, openNextVersionForDependencyPolicy, previousDependencyPolicy, retainedDependencyPolicy, retainedReleasedDependencyPolicy, type RetainedDependencyPolicy } from "../generation/recipe-lockfile-versions.js";
 import { analyticsConsentTemplates, bookingBrowserSpecification, contactBrowserSpecification, freshAnalyticsConsentView, healthDeliveryTemplates, observabilityTransportTemplates, resendTransportTemplates, retainedAnalyticsConsentViews, retainedSectionTemplates, routingSpecificationPath, type AnalyticsConsentView, type RetainedAnalyticsConsentView } from "../generation/template-catalog.js";
 import { createApplicationEnvironmentProfileRecipes } from "../profiles/profile-recipes.js";
 import { createCachingRepositoryReader } from "../repository/cache-reader.js";
@@ -57,7 +57,7 @@ export function withCurrentDependencyPolicy(context: ApplicationEnvironmentRende
   return {
     ...context,
     catalogSnapshot: applicationEnvironmentSnapshotFor(persistence, jobs, deploymentView, standardsView, "current"),
-    retainDependencyPolicy: currentMinimatchDependencyPolicy,
+    retainDependencyPolicy: currentGlobDependencyPolicy,
   };
 }
 
@@ -544,7 +544,8 @@ export function isApplicationEnvironmentRenderingContext(value: unknown): value 
     const retainDependencyPolicy = installedPolicy === true || installedPolicy === previousDependencyPolicy ||
       installedPolicy === retainedReleasedDependencyPolicy || installedPolicy === currentLegacyDependencyPolicy ||
       installedPolicy === currentViteDependencyPolicy || installedPolicy === currentNextDependencyPolicy ||
-      installedPolicy === currentParse5DependencyPolicy || installedPolicy === currentMinimatchDependencyPolicy
+      installedPolicy === currentParse5DependencyPolicy || installedPolicy === currentMinimatchDependencyPolicy ||
+      installedPolicy === currentGlobDependencyPolicy
       ? installedPolicy : undefined;
     const retainHealthDelivery = typeof value === "object" && value !== null &&
       "retainHealthDelivery" in value && value.retainHealthDelivery === true;

@@ -19,6 +19,10 @@ export const currentNextDependencyPolicy = `next-${currentNextVersion}` as const
 export const currentParse5DependencyPolicy = "parse5-8.1.1-minimatch-11.0.10";
 export const currentMinimatchVersion = "11.0.25";
 export const currentMinimatchDependencyPolicy = `parse5-8.1.1-minimatch-${currentMinimatchVersion}` as const;
+export const currentGlobVersion = "15.0.5";
+export const currentWsVersion = "8.23.4";
+export const currentJsYamlVersion = "4.3.3";
+export const currentGlobDependencyPolicy = `glob-${currentGlobVersion}-ws-${currentWsVersion}-js-yaml-${currentJsYamlVersion}` as const;
 export type RetainedDependencyPolicy =
   | true
   | typeof previousDependencyPolicy
@@ -27,7 +31,8 @@ export type RetainedDependencyPolicy =
   | typeof currentViteDependencyPolicy
   | typeof currentNextDependencyPolicy
   | typeof currentParse5DependencyPolicy
-  | typeof currentMinimatchDependencyPolicy;
+  | typeof currentMinimatchDependencyPolicy
+  | typeof currentGlobDependencyPolicy;
 type ArchivedDependencyPolicy = typeof earliestDependencyPolicy | typeof previousDependencyPolicy;
 type RetainedRecipeLockfileVersion = `${EnvironmentLockfileKey}-next-${typeof retainedNextVersion}`;
 const releasedStandardsSuffix = `standards-${standardsVersions.released.packageVersion}` as const;
@@ -45,12 +50,14 @@ type RecipeLockfileSuffix =
   | typeof currentLegacyStandardsSuffix
   | typeof viteStandardsSuffixes[StandardsView];
 type CurrentStandardsSuffix = typeof legacyStandardsSuffix | typeof releasedStandardsSuffix;
-type NextDependencySuffix = CurrentStandardsSuffix | `${CurrentStandardsSuffix}-${typeof currentParse5DependencyPolicy | typeof currentMinimatchDependencyPolicy}`;
+type RenewedNextDependencyPolicy = typeof currentParse5DependencyPolicy | typeof currentMinimatchDependencyPolicy | typeof currentGlobDependencyPolicy;
+type NextDependencySuffix = CurrentStandardsSuffix | `${CurrentStandardsSuffix}-${RenewedNextDependencyPolicy}`;
 type FreshRecipeLockfileVersion = `${EnvironmentLockfileKey}-next-${typeof currentNextVersion}-${NextDependencySuffix}`;
 export type RecipeLockfileVersion = RetainedRecipeLockfileVersion | `${RetainedRecipeLockfileVersion}-${RecipeLockfileSuffix}` | FreshRecipeLockfileVersion;
 
 export function nextVersionForDependencyPolicy(policy?: RetainedDependencyPolicy): SupportedNextVersion {
-  return policy === currentNextDependencyPolicy || policy === currentParse5DependencyPolicy || policy === currentMinimatchDependencyPolicy
+  return policy === currentNextDependencyPolicy || policy === currentParse5DependencyPolicy ||
+    policy === currentMinimatchDependencyPolicy || policy === currentGlobDependencyPolicy
     ? currentNextVersion : retainedNextVersion;
 }
 
@@ -65,7 +72,7 @@ function archiveSuffix(policy?: RetainedDependencyPolicy): ArchivedDependencyPol
 
 export function recipeLockfileVersion(key: EnvironmentLockfileKey, policy?: RetainedDependencyPolicy, standardsView: StandardsView = "legacy"): RecipeLockfileVersion {
   const standardsSuffix = standardsView === "released" ? releasedStandardsSuffix : legacyStandardsSuffix;
-  if (policy === currentParse5DependencyPolicy || policy === currentMinimatchDependencyPolicy) {
+  if (policy === currentParse5DependencyPolicy || policy === currentMinimatchDependencyPolicy || policy === currentGlobDependencyPolicy) {
     return `${key}-next-${currentNextVersion}-${standardsSuffix}-${policy}`;
   }
   if (policy === currentNextDependencyPolicy) {
@@ -84,6 +91,7 @@ export function recipeLockfileVersion(key: EnvironmentLockfileKey, policy?: Reta
 }
 
 export function retainedDependencyPolicy(version: RecipeLockfileVersion): RetainedDependencyPolicy | undefined {
+  if (version.endsWith(`-${currentGlobDependencyPolicy}`)) return currentGlobDependencyPolicy;
   if (version.endsWith(`-${currentMinimatchDependencyPolicy}`)) return currentMinimatchDependencyPolicy;
   if (version.endsWith(`-${currentParse5DependencyPolicy}`)) return currentParse5DependencyPolicy;
   if (version.includes(`-next-${currentNextVersion}-`)) return currentNextDependencyPolicy;
@@ -97,7 +105,8 @@ export function retainedDependencyPolicy(version: RecipeLockfileVersion): Retain
 
 export function standardsViewForRecipeLockfileVersion(version: RecipeLockfileVersion): StandardsView {
   return [releasedStandardsSuffix, retainedReleasedStandardsSuffix, viteStandardsSuffixes.released,
-    `${releasedStandardsSuffix}-${currentParse5DependencyPolicy}`, `${releasedStandardsSuffix}-${currentMinimatchDependencyPolicy}`]
+    `${releasedStandardsSuffix}-${currentParse5DependencyPolicy}`, `${releasedStandardsSuffix}-${currentMinimatchDependencyPolicy}`,
+    `${releasedStandardsSuffix}-${currentGlobDependencyPolicy}`]
     .some(suffix => version.endsWith(`-${suffix}`)) ? "released" : "legacy";
 }
 
@@ -114,6 +123,8 @@ export const supportedRecipeLockfileVersions: readonly RecipeLockfileVersion[] =
     recipeLockfileVersion(key, currentParse5DependencyPolicy, "released"),
     recipeLockfileVersion(key, currentMinimatchDependencyPolicy),
     recipeLockfileVersion(key, currentMinimatchDependencyPolicy, "released"),
+    recipeLockfileVersion(key, currentGlobDependencyPolicy),
+    recipeLockfileVersion(key, currentGlobDependencyPolicy, "released"),
   ]),
 );
 
@@ -127,6 +138,7 @@ export function createRecipeLockfileUrl(version: string): URL {
     viteStandardsSuffixes.legacy, viteStandardsSuffixes.released,
     `${legacyStandardsSuffix}-${currentParse5DependencyPolicy}`, `${releasedStandardsSuffix}-${currentParse5DependencyPolicy}`,
     `${legacyStandardsSuffix}-${currentMinimatchDependencyPolicy}`, `${releasedStandardsSuffix}-${currentMinimatchDependencyPolicy}`,
+    `${legacyStandardsSuffix}-${currentGlobDependencyPolicy}`, `${releasedStandardsSuffix}-${currentGlobDependencyPolicy}`,
   ]
     .find(value => supported.endsWith(`-${value}`))
     ?? archiveSuffix(retainedDependencyPolicy(supported));

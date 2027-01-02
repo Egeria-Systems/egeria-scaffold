@@ -9,7 +9,7 @@ import { inspectDependencyAuditInputs, isPassingDependencyAudit, reportDependenc
 import { generatedFixtureContracts } from "../../scripts/verify-generated-skeletons.mjs";
 import { createApplicationEnvironmentRenderingContext, renderSkeleton } from "../../packages/builder-core/dist/index.js";
 import { createRecipeLockfileUrl, resolveRenderedRecipeLockfileVersion } from "../../packages/builder-core/dist/generation/recipe-lockfiles.js";
-import { currentLegacyDependencyPolicy, currentNextDependencyPolicy, currentParse5DependencyPolicy, currentViteDependencyPolicy, previousDependencyPolicy, retainedReleasedDependencyPolicy } from "../../packages/builder-core/dist/generation/recipe-lockfile-versions.js";
+import { currentLegacyDependencyPolicy, currentMinimatchDependencyPolicy, currentNextDependencyPolicy, currentParse5DependencyPolicy, currentViteDependencyPolicy, previousDependencyPolicy, retainedReleasedDependencyPolicy } from "../../packages/builder-core/dist/generation/recipe-lockfile-versions.js";
 import { packageVersionsFor, withCurrentDependencyPolicy, withStandardsView } from "../../packages/builder-core/dist/catalog/verified-package-versions.js";
 import { readArchivedGeneratedFixture, requestForFixture } from "../helpers/installed-fixture-ancestor.mjs";
 
@@ -272,6 +272,7 @@ test("current and retained generated graphs bind their counts and reject blockin
   const nextLegacySuffix = "-standards-0.1.0-next-16.5.2";
   const parse5Suffix = "-parse5-8.1.1-minimatch-11.0.10";
   const minimatchSuffix = "-parse5-8.1.1-minimatch-11.0.25";
+  const globSuffix = "-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3";
   const ids = new Set();
   for (const [family, dependencies, historicalDev, optionalDependencies, historicalTotal] of [
     ["portfolio", 321, 453, 180, 876], ["site", 321, 453, 180, 876], ["app", 325, 453, 188, 888],
@@ -319,6 +320,10 @@ test("current and retained generated graphs bind their counts and reject blockin
       ...withCurrentDependencyPolicy(legacyContext), retainDependencyPolicy: currentParse5DependencyPolicy,
     });
     assert.equal(parse5Legacy.ok, true, JSON.stringify(parse5Legacy.issues));
+    const minimatchLegacy = await renderSkeleton(legacyRequest, {
+      ...withCurrentDependencyPolicy(legacyContext), retainDependencyPolicy: currentMinimatchDependencyPolicy,
+    });
+    assert.equal(minimatchLegacy.ok, true, JSON.stringify(minimatchLegacy.issues));
     const freshLegacy = await renderSkeleton(legacyRequest, withCurrentDependencyPolicy(legacyContext));
     const freshReleased = await renderSkeleton(request);
     assert.equal(freshLegacy.ok, true, JSON.stringify(freshLegacy.issues));
@@ -328,10 +333,11 @@ test("current and retained generated graphs bind their counts and reject blockin
     assert.equal(nextLegacyVersion, legacyVersion.replace("-next-16.4.5", "-next-16.5.2") + "-standards-0.1.0");
     const nextReleasedVersion = legacyVersion.replace("-next-16.4.5", "-next-16.5.2") + "-standards-0.3.0";
     assert.equal(resolveRenderedRecipeLockfileVersion(parse5Legacy.value), nextLegacyVersion + parse5Suffix);
-    assert.equal(resolveRenderedRecipeLockfileVersion(freshLegacy.value), nextLegacyVersion + minimatchSuffix);
-    assert.equal(resolveRenderedRecipeLockfileVersion(freshReleased.value), nextReleasedVersion + minimatchSuffix);
+    assert.equal(resolveRenderedRecipeLockfileVersion(minimatchLegacy.value), nextLegacyVersion + minimatchSuffix);
+    assert.equal(resolveRenderedRecipeLockfileVersion(freshLegacy.value), nextLegacyVersion + globSuffix);
+    assert.equal(resolveRenderedRecipeLockfileVersion(freshReleased.value), nextReleasedVersion + globSuffix);
     const [previousLock, legacyLock, retainedReleasedLock, releasedLock, currentLegacyLock, viteReleasedLock, viteLegacyLock,
-      nextReleasedLock, nextLegacyLock, parse5ReleasedLock, parse5LegacyLock, freshReleasedLock, freshLegacyLock] = await Promise.all([
+      nextReleasedLock, nextLegacyLock, parse5ReleasedLock, parse5LegacyLock, minimatchReleasedLock, minimatchLegacyLock, freshReleasedLock, freshLegacyLock] = await Promise.all([
       readFile(createRecipeLockfileUrl(previousLockfile)),
       readFile(createRecipeLockfileUrl(legacyVersion)),
       readFile(createRecipeLockfileUrl(legacyVersion + releasedSuffix + "-" + retainedReleasedDependencyPolicy)),
@@ -345,11 +351,14 @@ test("current and retained generated graphs bind their counts and reject blockin
       readFile(createRecipeLockfileUrl(nextLegacyVersion + parse5Suffix)),
       readFile(createRecipeLockfileUrl(nextReleasedVersion + minimatchSuffix)),
       readFile(createRecipeLockfileUrl(nextLegacyVersion + minimatchSuffix)),
+      readFile(createRecipeLockfileUrl(nextReleasedVersion + globSuffix)),
+      readFile(createRecipeLockfileUrl(nextLegacyVersion + globSuffix)),
     ]);
     const semverWorkspace = currentLegacy.value.files.find(({ path }) => path === "pnpm-workspace.yaml").content;
     const viteWorkspace = viteLegacy.value.files.find(({ path }) => path === "pnpm-workspace.yaml").content;
     const nextWorkspace = nextLegacy.value.files.find(({ path }) => path === "pnpm-workspace.yaml").content;
     const parse5Workspace = parse5Legacy.value.files.find(({ path }) => path === "pnpm-workspace.yaml").content;
+    const minimatchWorkspace = minimatchLegacy.value.files.find(({ path }) => path === "pnpm-workspace.yaml").content;
     const newWorkspace = freshLegacy.value.files.find(({ path }) => path === "pnpm-workspace.yaml").content;
     assert.deepEqual(newWorkspace, freshReleased.value.files.find(({ path }) => path === "pnpm-workspace.yaml").content);
     assert.notDeepEqual(newWorkspace, nextWorkspace);
@@ -357,7 +366,9 @@ test("current and retained generated graphs bind their counts and reject blockin
     for (const [lock, workspace] of [[currentLegacyLock, retainedWorkspace], [viteLegacyLock, semverWorkspace],
       [releasedLock, nextWorkspace], [viteReleasedLock, nextWorkspace], [nextLegacyLock, viteWorkspace], [nextReleasedLock, viteWorkspace],
       [nextReleasedLock, newWorkspace], [nextLegacyLock, newWorkspace], [freshReleasedLock, nextWorkspace], [freshLegacyLock, nextWorkspace],
-      [parse5ReleasedLock, newWorkspace], [freshReleasedLock, parse5Workspace]]) {
+      [parse5ReleasedLock, minimatchWorkspace], [minimatchReleasedLock, parse5Workspace],
+      [minimatchReleasedLock, newWorkspace], [minimatchLegacyLock, newWorkspace],
+      [freshReleasedLock, minimatchWorkspace], [freshLegacyLock, minimatchWorkspace]]) {
       await writeFile(join(crossed.directory, "pnpm-lock.yaml"), lock);
       await writeFile(join(crossed.directory, "pnpm-workspace.yaml"), workspace);
       assert.equal((await inspectDependencyAuditInputs(crossed.directory)).graph, null);
@@ -375,8 +386,10 @@ test("current and retained generated graphs bind their counts and reject blockin
       [nextLegacySuffix, nextLegacyLock, nextWorkspace, 1, 5, true],
       [nextReleasedSuffix + parse5Suffix, parse5ReleasedLock, parse5Workspace, -10, 5, true],
       [nextLegacySuffix + parse5Suffix, parse5LegacyLock, parse5Workspace, 1, 5, true],
-      [nextReleasedSuffix + minimatchSuffix, freshReleasedLock, newWorkspace, -10, 5, true],
-      [nextLegacySuffix + minimatchSuffix, freshLegacyLock, newWorkspace, 1, 5, true],
+      [nextReleasedSuffix + minimatchSuffix, minimatchReleasedLock, minimatchWorkspace, -10, 5, true],
+      [nextLegacySuffix + minimatchSuffix, minimatchLegacyLock, minimatchWorkspace, 1, 5, true],
+      [nextReleasedSuffix + globSuffix, freshReleasedLock, newWorkspace, -10, 5, true],
+      [nextLegacySuffix + globSuffix, freshLegacyLock, newWorkspace, 1, 5, true],
     ]) {
       const id = family + suffix;
       const { directory, input, adapters } = await fixture(t);
@@ -385,11 +398,13 @@ test("current and retained generated graphs bind their counts and reject blockin
       const recognized = await inspectDependencyAuditInputs(directory);
       assert.equal(recognized.graph?.id, id, "the exact " + id + " lock and workspace identify a known graph");
       ids.add(id);
+      // Glob no longer pulls in minipass or lru-cache. jsdom still needs lru-cache in development.
+      const renewedGlob = suffix.endsWith(globSuffix);
       const counts = {
-        dependencies: dependencies + (nextGraph ? 19 : 0),
-        devDependencies: historicalDev - countDelta + additionalOptionalDevDependencies - (nextGraph ? 2 : 0),
+        dependencies: dependencies + (nextGraph ? 19 : 0) - (renewedGlob ? 2 : 0),
+        devDependencies: historicalDev - countDelta + additionalOptionalDevDependencies - (nextGraph ? 2 : 0) + (renewedGlob ? 1 : 0),
         optionalDependencies: optionalDependencies + (nextGraph ? 43 : additionalOptionalDevDependencies),
-        totalDependencies: historicalTotal - countDelta + (nextGraph ? 60 : additionalOptionalDevDependencies),
+        totalDependencies: historicalTotal - countDelta + (nextGraph ? 60 : additionalOptionalDevDependencies) - (renewedGlob ? 1 : 0),
       };
       assert.deepEqual(recognized.graph.dependencyCounts, counts);
       for (const [severity, delta] of [[undefined, 0], [undefined, 1], ["moderate", 0], ["high", 0], ["critical", 0]]) {
@@ -407,7 +422,7 @@ test("current and retained generated graphs bind their counts and reject blockin
       }
     }
   }
-  assert.equal(ids.size, 70);
+  assert.equal(ids.size, 80);
 });
 
 test("real generated inputs identify a known graph and bind both audit files", async t => {
@@ -417,7 +432,7 @@ test("real generated inputs identify a known graph and bind both audit files", a
   const names = ["pnpm-lock.yaml", "pnpm-workspace.yaml"];
   for (const name of names) await writeFile(join(directory, name), await readFile(new URL(name, committed)));
   const recognized = await inspectDependencyAuditInputs(directory);
-  assert.equal(recognized.graph?.id, "portfolio-standards-0.3.0-next-16.5.2-parse5-8.1.1-minimatch-11.0.25");
+  assert.equal(recognized.graph?.id, "portfolio-standards-0.3.0-next-16.5.2-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3");
   for (const name of names) {
     const path = join(directory, name);
     const original = await readFile(path);

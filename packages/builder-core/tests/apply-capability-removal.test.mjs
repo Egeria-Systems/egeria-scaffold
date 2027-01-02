@@ -2409,7 +2409,7 @@ async function environmentContactEntries(profile = "portfolio", options = {}) {
       verifier: {
         async prepareLockfile(root) {
           const version = profile === "portfolio" ? "portfolio-0.12.0" : profile === "site" ? "site-0.13.0" : "app-0.3.0";
-          await writeFile(join(root, "pnpm-lock.yaml"), await readFile(resolve(packageRoot, `lockfiles/web-recipe-${version}-next-16.5.2/${options.retainDeployment ? "pnpm-lock.standards-0.1.0-parse5-8.1.1-minimatch-11.0.25.yaml" : "pnpm-lock.standards-0.3.0-parse5-8.1.1-minimatch-11.0.25.yaml"}`)));
+          await writeFile(join(root, "pnpm-lock.yaml"), await readFile(resolve(packageRoot, `lockfiles/web-recipe-${version}-next-16.5.2/${options.retainDeployment ? "pnpm-lock.standards-0.1.0-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3.yaml" : "pnpm-lock.standards-0.3.0-glob-15.0.5-ws-8.23.4-js-yaml-4.3.3.yaml"}`)));
           return { ok: true, value: undefined };
         },
         async verifyInIsolatedCopy() { return { ok: true, value: { checks } }; },
@@ -3067,7 +3067,7 @@ test("removing a neighbor preserves installed consent and re-add chooses the suc
   });
   assert.equal(retainedPlan.ok, true, JSON.stringify(retainedPlan.issues));
   assert.equal(retainedPlan.value.planFingerprint,
-    "sha256:36de1e997cb83dba4e7df170e906cc4f4e1619bab2ea36a485670302c55027f8");
+    "sha256:d5e263fd9a973c928934bd59f4606599191eba71be6a4222b8e959c0a63e3d46");
   const currentConsent = await readConsentView("cookieJarAssertions");
   for (const profile of ["site", "app"]) {
     const checks = profile === "app" ? core.appGenerationVerificationChecks : core.ordinaryGenerationVerificationChecks;
