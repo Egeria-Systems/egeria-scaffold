@@ -301,6 +301,43 @@ test("the fixed fixture callback cannot make its copy executable", async () => {
   }), "FIXTURE_SOURCE_CHANGED");
 });
 
+test("CI separates reported audits from fixed and installed checks and still enforces signatures", async t => {
+  const parent = await mkdtemp(join(tmpdir(), "fixture-audit-report-"));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const calls = [];
+  const adapters = {
+    createOwner: () => createKnownOwner(parent),
+    runAudit: async () => ({ status: "findings", rawExitCode: 1, artifactDirectory: "audit-123456" }),
+    runCommand: async input => {
+      calls.push(input.arguments.join(" "));
+      return successfulCommand(input);
+    },
+  };
+  const options = { includeVisual: false, reportAudit: true };
+  const result = await verifySkeletons(adapters, options);
+  assert.ok(result.auditDispositions.every(audit => audit.status === "findings" && audit.rawExitCode === 1));
+  assert.equal(result.checks.includes("dependency-audit"), false);
+  assert.equal(calls.filter(command => command === "audit signatures").length, generatedFixtureContracts.length);
+  const { outputObservation } = await import("../../scripts/verify-builder-kernel.mjs");
+  const projected = JSON.parse(outputObservation(JSON.stringify(result), true, false, false).text);
+  assert.deepEqual(projected.auditDispositions, []);
+
+  await withCurrentGeneratedFixture("portfolio", async root => {
+    const installed = await verifyGeneratedProjectForTesting(root, "portfolio", {
+      ...adapters, runAudit: async () => ({ status: "incomplete", rawExitCode: null }),
+    }, undefined, options);
+    assert.equal(installed.auditDispositions[0].status, "incomplete");
+    assert.equal(installed.checks.includes("dependency-audit"), false);
+    assert.equal(calls.some(command => command.includes("--audit-level moderate")), false);
+    await expectFixtureError(() => verifyGeneratedProjectForTesting(root, "portfolio", {
+      ...adapters, runCommand: async input => {
+        if (input.arguments.includes("signatures")) throw new Error("signature failure");
+        return successfulCommand(input);
+      },
+    }, undefined, options), "REGISTRY_SIGNATURE_CHECK_FAILED");
+  });
+});
+
 test("fixed and single-project verification reject a blocking dependency audit", async t => {
   const parent = await mkdtemp(join(tmpdir(), "egeria-audit-boundary-"));
   t.after(() => rm(parent, { recursive: true, force: true }));

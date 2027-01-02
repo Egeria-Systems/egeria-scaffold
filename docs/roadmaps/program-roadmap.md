@@ -491,6 +491,8 @@ The [owning delivery cards and certification rows](2026-09-16-remaining-program-
 
 After representative synthetic client-journey evidence, reassess package boundaries, measure inference and migration failures, simplify weak abstractions, verify supported upgrades and run data/provider recovery drills. Active order is P10-1 → evidence-selected P10-2 repairs/renewals → P10-3 → P10-5 → final acceptance of the amended active scope. P10-4 and its contingent package/support decisions are [deferred](#contact-and-portability-work-deferred); no portability evidence or second supported production platform is claimed.
 
+At the end of Scaffold implementation, before production, close the [dependency remediation backlog and bundled audit obligation](../adr/0015-vitest-five-generation.md#preproduction-dependency-remediation) with strict evidence for the affected graphs. [CI reporting](../adr/0015-vitest-five-generation.md#dependency-audit-reporting) continues after that closeout.
+
 At the end of the final fleet-hardening task, run permanent documentation hardening: inventory architecture, ADR, governance, and agent-instruction sequencing labels; replace implementation-routing references where provenance is no longer necessary; and narrow the scanner exemptions while preserving historical records and content whose subject is genuinely sequencing.
 
 **Stop gate:** Present all retained active obligations, fleet evidence, applicable certification closure, residual risks and the two explicit deferrals for final user acceptance of the amended scope. Retained support or evidence-led extraction decisions still require approval; deferred contact and P10-4 evidence do not block that scoped acceptance and are not claimed complete.
