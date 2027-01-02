@@ -16,6 +16,10 @@ on:
         description: Canonical JSON descriptor of the verified closed Clarity run and its two archives
         required: true
         type: string
+      predecessor_workflow:
+        description: Use web3forms-certification.yml as the scoped producer instead of Clarity
+        required: false
+        type: string
       reconciliation_evidence:
         description: Exact descriptor of the independently verified closed replacement from the interrupted attempt
         required: false
@@ -44,7 +48,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [contracts, analytics]
+        group: [contracts, analytics-public-profiles, analytics-app-and-install-order]
     env:
       EXPECTED_REVISION: ${{ inputs.expected_revision }}
       SCOPE_SHA256: ${{ inputs.scope_sha256 }}
@@ -85,12 +89,18 @@ jobs:
           EGERIA_CLI_TEST_SCOPE: ${{ matrix.group }}
         run: pnpm --filter @egeria-systems/cli run test
 
+      - name: Check generated certification fixture
+        id: fixture-check
+        if: matrix.group == 'contracts'
+        run: node scripts/qualify-certification-fixture.mjs clarity
+
       - name: Record compiled Clarity qualification proof
         env:
           CLARITY_COMPILED_GROUP: ${{ matrix.group }}
           CLARITY_BUILDER_INSTALL: ${{ steps.builder-install.outcome }}
           CLARITY_BUILDER_BUILD: ${{ steps.builder-build.outcome }}
           CLARITY_COMPILED_TEST: ${{ steps.compiled-test.outcome }}
+          CLARITY_FIXTURE_CHECK: ${{ steps.fixture-check.outcome }}
         run: node scripts/clarity-staging.mjs compiled-proof
 
       - name: Upload compiled Clarity qualification proof
@@ -123,6 +133,7 @@ jobs:
       EXPECTED_REVISION: ${{ inputs.expected_revision }}
       SCOPE_SHA256: ${{ inputs.scope_sha256 }}
       PREDECESSOR_EVIDENCE: ${{ inputs.predecessor_evidence }}
+      PREDECESSOR_WORKFLOW: ${{ inputs.predecessor_workflow }}
       RECONCILIATION_EVIDENCE: ${{ inputs.reconciliation_evidence }}
       ALLOW_SAME_REVISION: ${{ inputs.allow_same_revision }}
     steps:

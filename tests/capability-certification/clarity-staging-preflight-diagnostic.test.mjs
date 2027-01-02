@@ -70,7 +70,7 @@ const account = "https://api.cloudflare.com/client/v4/accounts/" + env.STAGING_A
 const script = account + "/scripts/integration-test-deploy";
 const targets = [account + "/subdomain", script, script + "/deployments", script + "/subdomain", script + "/secrets"];
 
-function evidenceFixture({ closed = closure, ancestor = true } = {}) {
+function evidenceFixture({ closed = closure, ancestor = true, steps = protectedSteps } = {}) {
   return {
     async readRun(id) {
       if (id === String(currentId)) return currentRun;
@@ -94,7 +94,7 @@ function evidenceFixture({ closed = closure, ancestor = true } = {}) {
       assert.equal(attempt, 1);
       return { total_count: 1, jobs: [{ id: 153591583381, name: "verify-and-deploy",
         run_id: priorRun.id, run_attempt: 1, head_sha: priorRun.head_sha,
-        status: "completed", conclusion: "failure", steps: protectedSteps,
+        status: "completed", conclusion: "failure", steps,
       }] };
     },
     async readArtifact(run, name, member, revisionNamed, id, digest) {
@@ -190,6 +190,14 @@ test("observes the five exact boundaries and the exact closed rollout", async ()
   const { calls, report, sourceBodyDiscarded } = await execute();
   assertOneReadPerBoundary(calls);
   assert.equal(sourceBodyDiscarded, true);
+  assert.deepEqual(report, closedReport);
+});
+
+test("diagnostic admits a closed Clarity predecessor with failed readiness and no browser traffic", async () => {
+  const steps = protectedSteps.map(step => ({ ...step, conclusion: step.name === "Verify protected readiness" ? "failure"
+    : ["Test protected Clarity journey", "Report protected traffic checkpoint"].includes(step.name) ? "skipped" : step.conclusion }));
+  const { calls, report } = await execute({ evidence: evidenceFixture({ steps }) });
+  assertOneReadPerBoundary(calls);
   assert.deepEqual(report, closedReport);
 });
 

@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import nodeTest from "node:test";
+import { compiledGroupNames } from "../../../scripts/lib/certification-qualification.mjs";
 import { generatedFixtureContracts } from "../../../scripts/verify-generated-skeletons.mjs";
 import { bookingBrowserSpecificationPath, contactBrowserSpecificationPath, readArchivedGeneratedFixture, withPriorContactBrowserSpecification } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
 import { createGenerationRenderingContext, withCurrentDependencyPolicy } from "../../../packages/builder-core/dist/catalog/verified-package-versions.js";
@@ -31,8 +32,9 @@ function testForScope(scope, name, ...testArguments) {
   return nodeTest(name, ...testArguments);
 }
 
-function testForAnalyticsScope(qualityScope, name, ...testArguments) {
-  return testForScope(selectedCliTestScope === "analytics" ? "analytics" : qualityScope, name, ...testArguments);
+function testForPartition(parent, group, name, ...testArguments) {
+  if (!compiledGroupNames([parent])?.includes(group)) throw new Error("Unknown compiled test group: " + group);
+  return testForScope(selectedCliTestScope === parent ? parent : group, name, ...testArguments);
 }
 
 const test = testForScope.bind(undefined, "contracts");
@@ -126,6 +128,13 @@ test("CLI test scopes partition the original certification test names", async ()
     "the compiled CLI preserves analytics and multilingual across both install orders and analytics re-addition",
   ]);
   assert.deepEqual([...publicAnalytics, ...appAnalytics].toSorted(), scopeNames[scopes.indexOf("analytics")].toSorted());
+  const [composition, environmentProfiles] = await Promise.all([
+    namesFor("contact-composition-and-preservation"), namesFor("contact-environment-profiles"),
+  ]);
+  assert.ok(composition.length > 0 && environmentProfiles.length > 0);
+  assert.ok(composition.includes("compiled contact lifecycle preserves prior browser specifications through neighboring changes"));
+  assert.ok(environmentProfiles.every(name => name.startsWith("compiled environment contact lifecycle on ")));
+  assert.deepEqual([...composition, ...environmentProfiles].toSorted(), scopeNames[scopes.indexOf("contact")].toSorted());
   await assert.rejects(namesFor("unknown"), /CLI test scope selected no tests/u);
 });
 
@@ -4953,7 +4962,7 @@ testForScope("booking-and-multilingual", "compiled unrelated additions preserve 
   });
 });
 
-testForAnalyticsScope("analytics-app-and-install-order", "the compiled CLI preserves analytics and multilingual across both install orders and analytics re-addition", async () => {
+testForPartition("analytics", "analytics-app-and-install-order", "the compiled CLI preserves analytics and multilingual across both install orders and analytics re-addition", async () => {
   const profiles = ["portfolio", "site", "app"];
   const cases = profiles.flatMap((profile) => [
     { profile, installationOrder: ["analytics", "multilingual"] },
@@ -6519,7 +6528,7 @@ test("Web3Forms options strictly select contact and keep settings out of errors"
 });
 
 for (const cohort of lifecycleCohorts) for (const profile of ["portfolio", "app"].filter(profile => Object.hasOwn(cohort, profile))) {
-  testForScope("contact", `compiled ${cohort.label} Web3Forms lifecycle on ${profile} preserves composition and re-adds safely`, { timeout: 1_200_000 }, async () => {
+  testForPartition("contact", "contact-composition-and-preservation", `compiled ${cohort.label} Web3Forms lifecycle on ${profile} preserves composition and re-adds safely`, { timeout: 1_200_000 }, async () => {
     await withGitFixture(profile === "app" ? "app-persistence-email" : profile, async ({ linked, primary }) => {
       const initialProject = assertSuccess(core.parseProjectYaml(await readFile(join(linked, ".egeria/project.yaml"), "utf8")));
       const initialState = assertSuccess(core.parseStateJson(await readFile(join(linked, ".egeria/state.json"), "utf8")));
@@ -6814,7 +6823,7 @@ async function executeEnvironmentBuilt(arguments_) {
 }
 
 for (const [profile, multilingual] of [["portfolio", false], ["site", true], ["app", false]]) {
-  testForScope("contact", `compiled environment contact lifecycle on ${profile} preserves exact neighbors and re-adds`, { timeout: 1_800_000 }, async () => {
+  testForPartition("contact", "contact-environment-profiles", `compiled environment contact lifecycle on ${profile} preserves exact neighbors and re-adds`, { timeout: 1_800_000 }, async () => {
     const renderingContext = core.createApplicationEnvironmentRenderingContext();
     await withGitFixture(profile, async ({ linked, primary }) => {
       const primaryBefore = withoutSharedRefs(await gitRepositorySnapshot(primary));
@@ -6856,7 +6865,7 @@ for (const [profile, multilingual] of [["portfolio", false], ["site", true], ["a
   });
 }
 
-testForScope("contact", "compiled contact lifecycle preserves prior browser specifications through neighboring changes", { timeout: 1_800_000 }, async context => {
+testForPartition("contact", "contact-composition-and-preservation", "compiled contact lifecycle preserves prior browser specifications through neighboring changes", { timeout: 1_800_000 }, async context => {
   const statePath = ".egeria/state.json";
   const migrationPath = ".egeria/migrations.jsonl";
   const specification = contactBrowserSpecificationPath;
@@ -7136,7 +7145,7 @@ const environmentAnalyticsSelection = {
 
 for (const [profile, mode, multilingual] of [["portfolio", "link", false], ["site", "popup", true], ["app", "inline", false]]) {
   const qualityScope = profile === "app" ? "analytics-app-and-install-order" : "analytics-public-profiles";
-  testForAnalyticsScope(qualityScope, `compiled environment analytics and neighbor lifecycle on ${profile} preserves exact neighbors and re-adds`, { timeout: 3_600_000 }, async () => {
+  testForPartition("analytics", qualityScope, `compiled environment analytics and neighbor lifecycle on ${profile} preserves exact neighbors and re-adds`, { timeout: 3_600_000 }, async () => {
     const renderingContext = core.createApplicationEnvironmentRenderingContext();
     await withGitFixture(profile, async ({ linked, primary }) => {
       const primaryBefore = withoutSharedRefs(await gitRepositorySnapshot(primary));

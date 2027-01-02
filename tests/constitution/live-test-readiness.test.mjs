@@ -187,7 +187,7 @@ async function fixture(t, workflow = diagnostic, runCase = "inspect", environmen
     content["actions/runs?event=workflow_dispatch&status=" + status + "&per_page=100"] = { total_count: 0, workflow_runs: [] };
   }
   if (isClarity(workflow)) {
-    for (const name of [clarityExercise, diagnostic]) {
+    for (const name of [clarityExercise, diagnostic, ...(workflow === clarityExercise ? ["web3forms-certification.yml"] : [])]) {
       content[revisionHistoryPath(name)] = { total_count: 0, workflow_runs: [] };
     }
     content["actions/workflows/" + clarityExercise] =
@@ -228,7 +228,7 @@ async function fixture(t, workflow = diagnostic, runCase = "inspect", environmen
     assert.doesNotMatch(execution.stdout, /integration-test-deploy\.demo\.workers\.dev|raw-private-error|private owner record|initiator/u);
     return { result, calls };
   }
-  return { request, stage, content, metadata, secrets, variables, envPath, workflowSha256, invoke };
+  return { request, staging, stage, content, metadata, secrets, variables, envPath, workflowSha256, invoke };
 }
 
 test("a routine diagnostic reuses the protected lane and queues without an approval request", async t => {
@@ -271,11 +271,38 @@ test("an opt-in tag diagnostic binds its separate intent and synthetic project e
   assert.notEqual(ready.approvalKey, ordinary.approvalKey);
 });
 
+function d1PendingJobs(current) {
+  const jobs = [
+    { ...currentJob("qualify", 1400, "completed", "success"),
+      steps: [{ name: "Verify the native scheduled witness and closed HTTP paths", status: "completed", conclusion: "success" }] },
+    currentJob("verify-and-deploy", 1401, "queued"),
+  ];
+  current.content["actions/runs/" + currentRunId + "/jobs?filter=latest&per_page=100"] = { total_count: jobs.length, jobs };
+}
+
+function currentJob(name, id, status, conclusion = null) {
+  return { name, id, status, conclusion, run_id: currentRunId, run_attempt: 1, head_sha: revision };
+}
+
+async function compiledJobsFor(file) {
+  const { createRequire } = await import("node:module");
+  const { parse } = createRequire(join(root, "packages/builder-core/package.json"))("yaml");
+  const workflow = parse(await readFile(join(root, ".github/workflows", file), "utf8"));
+  const matrix = workflow.jobs["verify-compiled-cli"];
+  return matrix.strategy.matrix.group.map((group, index) => ({
+    ...currentJob("Compiled CLI (" + group + ")", 1440 + index, "completed", "success"),
+    steps: matrix.steps.map(({ name, if: only }, i) => ({ name, number: i + 1, status: "completed",
+      conclusion: only && group !== "contracts" ? "skipped" : "success" })),
+  }));
+}
+
 function setPending(current, key, { status = "waiting", job = true, runAttempt = 1, matchingEnvironment = true } = {}) {
   const { request, content, metadata, stage } = current;
   request.dispatch = { runId: currentRunId, approvalKey: key };
   const active = run(currentRunId, request.workflow, { run_attempt: runAttempt, status, conclusion: null,
-    ...(isClarity(request.workflow) ? { display_title: "Clarity staging " + request.inputs.scope_sha256 } : {}) });
+    ...(isClarity(request.workflow) ? { display_title: "Clarity staging " + request.inputs.scope_sha256 } :
+      request.workflow === "web3forms-certification.yml" && request.inputs.scope_sha256
+        ? { display_title: "Web3Forms staging " + request.inputs.scope_sha256 } : {}) });
   content["actions/runs/" + currentRunId] = active;
   content["actions/runs?event=workflow_dispatch&status=" + status + "&per_page=100"] = {
     total_count: 1, workflow_runs: [active],
@@ -285,7 +312,7 @@ function setPending(current, key, { status = "waiting", job = true, runAttempt =
   content["actions/runs/" + currentRunId + "/pending_deployments"] =
     status === "waiting" ? [{ environment: { id: matchingEnvironment ? metadata.id : 500, name: metadata.name },
       reviewers: metadata.protection_rules[0].reviewers }] : [];
-  const jobs = job ? [{ name: "inspect-preflight", status: "queued", conclusion: null, run_attempt: 1 }] : [];
+  const jobs = job ? [currentJob("inspect-preflight", 1401, "queued")] : [];
   content["actions/runs/" + currentRunId + "/jobs?filter=latest&per_page=100"] = { total_count: jobs.length, jobs };
   stage.lease.state = "held";
   stage.lease.runId = currentRunId;
@@ -805,18 +832,41 @@ async function standingQueueFixture(t) {
   return current;
 }
 
+
+function isProtectedDispatch(workflow) {
+  const triggers = typeof workflow.on === "string" ? [workflow.on]
+    : Array.isArray(workflow.on) ? workflow.on : Object.keys(workflow.on ?? {});
+  return triggers.includes("workflow_dispatch") && Object.values(workflow.jobs ?? {}).some(job => job.environment);
+}
+
+test("protected workflow inventory includes dispatch even without inputs", () => {
+  for (const on of ["workflow_dispatch", ["workflow_dispatch"], { workflow_dispatch: null }, { workflow_dispatch: {} }]) {
+    assert.equal(isProtectedDispatch({ on, jobs: { review: { environment: integration } } }), true);
+  }
+  assert.equal(isProtectedDispatch({ on: { push: null }, jobs: { review: { environment: integration } } }), false);
+});
+
 test("the real workflow inventory and all supported dispatch cases reach their owning gate", async t => {
   const { createRequire } = await import("node:module");
   const require = createRequire(join(root, "packages/builder-core/package.json"));
   const { readdir } = await import("node:fs/promises");
   const names = await readdir(join(root, ".github/workflows"));
+  const { liveTestRoutes } = await import("../../scripts/lib/live-test-routes.mjs");
   const live = [];
-  for (const name of names) {
+  for (const name of names.filter(name => /\.ya?ml$/u.test(name) && name !== "package-release.yml")) {
     const workflow = require("yaml").parse(await readFile(join(root, ".github/workflows", name), "utf8"));
-    if (workflow.on?.workflow_dispatch && Object.values(workflow.jobs).some(job => job.environment) &&
-        name !== "package-release.yml") live.push(name);
+    if (isProtectedDispatch(workflow)) {
+      assert.ok(workflow.on?.workflow_dispatch?.inputs, "Unsupported dispatch definition in " + name);
+      live.push(name);
+    }
   }
-  assert.deepEqual([...new Set([...admissions.map(([name]) => name), standingWorkflow])].sort(), live.sort());
+  assert.deepEqual([...liveTestRoutes.keys()].sort(), live.sort());
+  const scenarios = [...admissions, [standingWorkflow, "exercise"]];
+  for (const [file, route] of liveTestRoutes) {
+    assert.ok(route.qualification, "Missing qualification decision in " + file);
+    assert.deepEqual([...new Set(scenarios.filter(([name]) => name === file).map(([, mode]) => mode))].sort(),
+      [...route.cases].sort(), "Missing or unregistered admission case in " + file);
+  }
   for (const row of admissions) {
     const [file, mode, lane] = row;
     await t.test(file + " " + mode + " " + Object.keys(row[3]).join(","), async child => {
@@ -1116,22 +1166,93 @@ test("a dispatch intent without a confirmed run cannot authorize a second call",
   assert.ok((await current.invoke()).result.blockers.includes("dispatch_intent_unresolved"));
 });
 
+
+test("a future compiled qualification can combine tested partitions without sharing a case", () => {
+  return import("../../scripts/lib/certification-qualification.mjs").then(({ compiledQualificationJobs, verifiedQualification }) => {
+    const selected = compiledQualificationJobs({ scopes: ["contracts", "analytics", "contact"] });
+    assert.deepEqual(selected.map(item => item.name), [
+      "Compiled CLI (contracts)", "Compiled CLI (analytics-public-profiles)", "Compiled CLI (analytics-app-and-install-order)",
+      "Compiled CLI (contact-composition-and-preservation)", "Compiled CLI (contact-environment-profiles)",
+    ]);
+    for (const scopes of [[], ["analytics", "analytics"], ["analytics", "analytics-public-profiles"]]) {
+      assert.equal(compiledQualificationJobs({ scopes }), undefined);
+    }
+    const jobs = selected.map(({ name, steps }, index) => ({
+      ...currentJob(name, 1440 + index, "completed", "success"),
+      steps: steps.map(step => ({ name: step, status: "completed", conclusion: "success" })),
+    }));
+    const bound = { id: currentRunId, head_sha: revision };
+    assert.equal(verifiedQualification(jobs, bound, selected), true);
+    assert.equal(verifiedQualification(jobs.slice(0, -1), bound, selected), false);
+  });
+});
+
+test("the manual certification cannot reduce qualification by deleting a dependency or group", async t => {
+  const current = await admittedCase(t, admissions.find(row => row[0] === clarityExercise));
+  const { createRequire } = await import("node:module");
+  const { parse } = createRequire(join(root, "packages/builder-core/package.json"))("yaml");
+  const { describeRequest } = await import("../../scripts/lib/live-test-readiness.mjs");
+  const definition = parse(await readFile(join(root, ".github/workflows", clarityExercise), "utf8"));
+  const describe = candidate => describeRequest(current.request, current.staging, {
+    definition: candidate, workflowSha256: current.workflowSha256,
+  }, revision, Date.now());
+  assert.equal(describe(definition).context.job, "verify-and-deploy");
+  for (const mutate of [
+    value => { delete value.jobs["verify-and-deploy"].needs; },
+    value => { value.jobs["verify-compiled-cli"].strategy.matrix.group.pop(); },
+    value => { value.jobs["verify-compiled-cli"].steps.find(step => step.name === "Test compiled CLI scope")["continue-on-error"] = true; },
+    value => { value.jobs["verify-and-deploy"].if = "always()"; },
+    value => { value.jobs["verify-compiled-cli"].env.CREDENTIAL = "${{ secrets['CREDENTIAL'] }}"; },
+  ]) {
+    const changed = structuredClone(definition);
+    mutate(changed);
+    assert.deepEqual(describe(changed).blockers, ["workflow_contract_changed"]);
+  }
+});
+
+test("readiness only accepts closure after failed readiness when browser traffic was skipped", async t => {
+  const current = await admittedCase(t, admissions.find(row => row[0] === clarityExercise));
+  const { jobs: [job] } = current.content["actions/runs/" + previousRunId + "/attempts/1/jobs?per_page=100"];
+  const step = name => job.steps.find(item => item.name === name);
+  step("Verify protected readiness").conclusion = "failure";
+  step("Test protected Clarity journey").conclusion = "skipped";
+  step("Report protected traffic checkpoint").conclusion = "skipped";
+  assert.equal((await current.invoke()).result.status, "ready_to_queue");
+  step("Test protected Clarity journey").conclusion = "failure";
+  assert.deepEqual((await current.invoke()).result.blockers, ["prerequisite_unverified"]);
+  step("Test protected Clarity journey").conclusion = "skipped";
+  step("Verify closed anonymous access").conclusion = "skipped";
+  assert.deepEqual((await current.invoke()).result.blockers, ["prerequisite_unverified"]);
+});
+
 test("matrix qualification resolves every actual job label before native review", async t => {
   const current = await admittedCase(t, admissions.find(row => row[0] === "clarity-certification.yml"));
   const ready = (await current.invoke()).result;
   setPending(current, ready.approvalKey);
-  const jobs = [
-    { name: "Compiled CLI (contracts)", run_attempt: 1, status: "completed", conclusion: "success" },
-    { name: "Compiled CLI (analytics)", run_attempt: 1, status: "completed", conclusion: "success" },
-    { name: "verify-and-deploy", run_attempt: 1, status: "waiting", conclusion: null },
-  ];
+  const jobs = await compiledJobsFor(clarityExercise);
+  jobs.push(currentJob("verify-and-deploy", 1500, "waiting"));
   const path = "actions/runs/" + currentRunId + "/jobs?filter=latest&per_page=100";
   current.content[path] = { total_count: jobs.length, jobs };
   const result = (await current.invoke()).result;
   assert.equal(result.status, "awaiting_environment_review", JSON.stringify(result));
   assert.match(result.reviewKey, /^[a-f0-9]{64}$/u);
-  jobs[1].conclusion = "failure";
-  assert.deepEqual((await current.invoke()).result.blockers, ["qualification_failed"]);
+  for (const invalid of ["duplicate job", "duplicate id", "foreign head", "foreign run", "second attempt", "duplicate step"]) {
+    const changed = structuredClone(jobs);
+    if (invalid === "duplicate job") changed.push({ ...changed[1], id: 9999 });
+    if (invalid === "duplicate id") changed[1].id = changed[0].id;
+    if (invalid === "foreign head") changed[1].head_sha = priorRevision;
+    if (invalid === "foreign run") changed[1].run_id = currentRunId + 1;
+    if (invalid === "second attempt") changed[1].run_attempt = 2;
+    if (invalid === "duplicate step") changed[1].steps.push({ ...changed[1].steps.find(step => step.name === "Test compiled CLI scope") });
+    current.content[path] = { total_count: changed.length, jobs: changed };
+    assert.deepEqual((await current.invoke()).result.blockers, ["pending_review_unverified"], invalid);
+  }
+  for (const job of jobs.filter(job => job.name.startsWith("Compiled CLI"))) {
+    job.conclusion = "failure";
+    current.content[path] = { total_count: jobs.length, jobs };
+    assert.deepEqual((await current.invoke()).result.blockers, ["qualification_failed"], job.name);
+    job.conclusion = "success";
+  }
 });
 
 test("D1 bootstrap and readback share an environment but require the selected job", async t => {
@@ -1299,6 +1420,132 @@ test("combined exercise inherits only its exact held baseline and selected revie
   assert.ok((await current.invoke()).result.blockers.includes("staging_configuration_mismatch"));
 });
 
+test("legacy Web3Forms accepts explicit false with its own input grant", async t => {
+  const current = await admittedCase(t, admissions.find(row => row[0] === "web3forms-certification.yml"));
+  const omitted = (await current.invoke()).result;
+  assert.equal(omitted.status, "ready_to_queue");
+
+  const grant = current.stage.dispatchGrants[0];
+  current.request.inputs.allow_same_revision = false;
+  grant.inputDigests.allow_same_revision = hash("false");
+  const explicit = (await current.invoke()).result;
+  assert.equal(explicit.status, "ready_to_queue");
+  assert.notEqual(explicit.inputsSha256, omitted.inputsSha256);
+  assert.notEqual(explicit.approvalKey, omitted.approvalKey);
+
+  delete grant.inputDigests.allow_same_revision;
+  assert.ok((await current.invoke()).result.blockers.includes("preparatory_dispatch_unverified"));
+
+  current.request.inputs.allow_same_revision = true;
+  grant.inputDigests.allow_same_revision = hash("true");
+  assert.ok((await current.invoke()).result.blockers.includes("case_inputs_invalid"));
+
+  current.request.inputs = { allow_same_revision: false, predecessor_workflow: "web3forms-certification.yml" };
+  grant.inputDigests = { allow_same_revision: hash("false"), predecessor_workflow: hash("web3forms-certification.yml") };
+  assert.ok((await current.invoke()).result.blockers.includes("case_inputs_invalid"));
+});
+
+function web3ScopedInputs(options = {}) {
+  const from = options.source ?? clarityExercise;
+  const id = options.id ?? previousRunId;
+  const head = options.head ?? protectedClarityPredecessorRevision;
+  const archives = options.archives ?? clarityFixed[2];
+  return clarityInputs(clarityExercise, [id, from, archives, { head_sha: head }], {
+    ...(from !== clarityExercise ? { predecessor_workflow: from } : {}),
+    ...options.extra,
+  });
+}
+
+test("scoped Web3Forms readiness accepts an independently bound Clarity predecessor", async t => {
+  const web3 = "web3forms-certification.yml";
+  const inputs = web3ScopedInputs();
+  const archived = [...clarityFixed.slice(0, 3), { ...clarityFixed[3],
+    display_title: "Clarity staging " + "e".repeat(64) }];
+  const current = await admittedCase(t, [web3, "exercise", integration, inputs, [
+    [closureEvidence, [archived], ["scope_sha256", "predecessor_evidence", "allow_same_revision"]], ["web3forms-form"],
+  ]]);
+  const key = "/runs?event=workflow_dispatch&head_sha=" + revision + "&per_page=100";
+  for (const file of [clarityExercise, diagnostic, web3]) {
+    current.content["actions/workflows/" + file + key] ??= { total_count: 0, workflow_runs: [] };
+    current.content["actions/workflows/" + file] ??= {
+      id: workflowId, path: ".github/workflows/" + file, state: "active",
+    };
+  }
+  current.stage.dispatchGrants[0].revision = revision;
+  const { jobs: [job] } = current.content["actions/runs/" + previousRunId + "/attempts/1/jobs?per_page=100"];
+  job.steps.unshift({ name: "Upload controlled Clarity preparation proof", number: 19, status: "completed", conclusion: "success" });
+  assert.equal((await current.invoke()).result.status, "ready_to_queue");
+});
+
+test("a scoped Web3Forms closure supports later Web3Forms and the return to Clarity", async t => {
+  const web3 = "web3forms-certification.yml";
+  for (const [consumer, id, head] of [[web3, 82111, priorRevision], [clarityExercise, 82112, revision]]) {
+    const archives = [
+      { id: id + 10, name: "web3forms-staging-parked-worker-identity", metadata: { digest: "sha256:" + "1".repeat(64) } },
+      { id: id + 20, name: "web3forms-staging-closure", metadata: { digest: "sha256:" + "2".repeat(64) } },
+    ];
+    const bound = web3ScopedInputs({ source: web3, id, head, archives, extra: { allow_same_revision: head === revision } });
+    const archived = [id, web3, archives, { head_sha: head, created_at: clarityCreatedAt, updated_at: clarityClosedAt,
+      display_title: "Web3Forms staging " + "e".repeat(64), conclusion: "failure" }];
+    const current = await admittedCase(t, [consumer, "exercise", integration, bound, [
+      ["web3forms-closure", [archived], ["scope_sha256", "predecessor_workflow", "predecessor_evidence", "allow_same_revision"]],
+      [consumer === web3 ? "web3forms-form" : "clarity-settings"],
+    ]]);
+    current.stage.dispatchGrants[0].revision = revision;
+    for (const name of [clarityExercise, diagnostic, web3]) {
+      current.content[revisionHistoryPath(name)] ??= { total_count: 0, workflow_runs: [] };
+      current.content["actions/workflows/" + name] ??= { id: workflowId, path: ".github/workflows/" + name, state: "active" };
+    }
+    current.content["actions/runs/" + id + "/approvals"] = [{ state: "approved", user: { id: reviewer },
+      environments: [{ id: 401, name: integration }] }];
+    const prior = current.content["actions/runs/" + id];
+    if (head === revision) current.content[revisionHistoryPath(web3)] = { total_count: 1, workflow_runs: [prior] };
+    const job = { id: clarityJobId, name: "verify-and-deploy", run_id: id, head_sha: head, run_attempt: 1,
+      status: "completed", conclusion: "failure", steps: [
+        ["Prepare staging artifact", "success"], ["Test generated staging site in Workerd", "success"],
+        ["Deploy closed Worker", "success"], ["Upload parked Worker identity", "success"],
+        ["Open protected Worker route", "failure"], ["Verify protected readiness", "skipped"], ["Test protected staging site", "skipped"],
+        ["Record protected browser outcomes", "skipped"], ["Close protected Worker route", "success"],
+        ["Verify closed anonymous access", "success"], ["Upload staging closure evidence", "success"], ["Upload protected staging receipt", "skipped"],
+      ].map(([name, conclusion], index) => ({ name, conclusion, status: "completed", number: index + 1 })),
+    };
+    current.content["actions/runs/" + id + "/attempts/1/jobs?per_page=100"] = { total_count: 1, jobs: [job] };
+    const { result: ready } = await current.invoke();
+    assert.equal(ready.status, "ready_to_queue", JSON.stringify(ready));
+    const inventory = current.content["actions/runs/" + id + "/artifacts?per_page=100"];
+    const [parked, closure] = inventory.artifacts;
+    const assertPredecessorRefused = async () =>
+      assert.ok((await current.invoke()).result.blockers.includes("prerequisite_unverified"));
+    inventory.artifacts = [parked];
+    inventory.total_count = 1;
+    await assertPredecessorRefused();
+    inventory.artifacts = [parked, closure];
+    inventory.total_count = 2;
+    const expiry = closure.expires_at;
+    closure.expires_at = startsAt;
+    await assertPredecessorRefused();
+    closure.expires_at = expiry;
+    if (head === revision) {
+      current.content[revisionHistoryPath(web3)] = { total_count: 0, workflow_runs: [] };
+      await assertPredecessorRefused();
+      current.content[revisionHistoryPath(web3)] = { total_count: 1, workflow_runs: [prior] };
+    }
+    setPending(current, ready.approvalKey);
+    const jobs = [...await compiledJobsFor(consumer), currentJob("verify-and-deploy", 1500, "waiting")];
+    current.content["actions/runs/" + currentRunId + "/jobs?filter=latest&per_page=100"] = { total_count: jobs.length, jobs };
+    const { result: pending } = await current.invoke();
+    assert.equal(pending.status, "awaiting_environment_review", JSON.stringify(pending));
+    assert.equal(pending.approvalKey, ready.approvalKey);
+    assert.notEqual(pending.reviewKey, pending.approvalKey);
+    assert.notEqual(ready.inputsSha256, ready.approvalKey);
+    if (consumer === web3) {
+      current.content[revisionHistoryPath(clarityExercise)] = { total_count: 1,
+        workflow_runs: [run(id + 200, clarityExercise, { display_title: "Clarity staging " + scope })] };
+      assert.ok((await current.invoke()).result.blockers.includes("dispatch_history_unverified"));
+    }
+  }
+});
+
 test("a predecessor proof includes the digest available for its hosted artifact", async t => {
   const current = await admittedCase(t, admissions.find(row => row[0] === "web3forms-certification.yml"));
   const [predecessor] = current.stage.evidence["calendly-closure"].runs;
@@ -1364,11 +1611,8 @@ test("manual Clarity reconciliation requires continuous custody, exact evidence 
   proof.inputDigests.reconciliation_evidence = hash(bound.reconciliation_evidence);
 
   setPending(current, ready.approvalKey);
-  current.content["actions/runs/" + currentRunId + "/jobs?filter=latest&per_page=100"] = { total_count: 3, jobs: [
-    { name: "verify-and-deploy", status: "queued", conclusion: null, run_attempt: 1 },
-    ...["contracts", "analytics"].map(group => ({ name: "Compiled CLI (" + group + ")", status: "completed",
-      conclusion: "success", run_attempt: 1 })),
-  ] };
+  const jobs = [...await compiledJobsFor(clarityExercise), currentJob("verify-and-deploy", 1500, "queued")];
+  current.content["actions/runs/" + currentRunId + "/jobs?filter=latest&per_page=100"] = { total_count: jobs.length, jobs };
   const pending = await current.invoke();
   assert.equal(pending.result.status, "awaiting_environment_review", JSON.stringify(pending.result));
 
@@ -1565,12 +1809,7 @@ test("D1 qualifies early and becomes reviewable inside the protected schedule wi
     const { result: ready } = await current.invoke();
     assert.equal(ready.status, "ready_to_queue", JSON.stringify(ready));
     setPending(current, ready.approvalKey);
-    current.content["actions/runs/" + currentRunId + "/jobs?filter=latest&per_page=100"] = {
-      total_count: 2, jobs: [
-        { name: "qualify", status: "completed", conclusion: "success", run_attempt: 1 },
-        { name: "verify-and-deploy", status: "queued", conclusion: null, run_attempt: 1 },
-      ],
-    };
+    d1PendingJobs(current);
     const { result } = await current.invoke();
     assert.equal(result.status, expectedStatus, JSON.stringify(result));
     assert.equal(Boolean(result.reviewKey), expectedStatus === "awaiting_environment_review");
@@ -1644,8 +1883,8 @@ test("a failed matrix qualification reports the bound run even while another job
   const { result: ready } = await current.invoke();
   setPending(current, ready.approvalKey, { status: "in_progress", job: false });
   const jobs = [
-    { name: "Compiled CLI (contracts)", status: "completed", conclusion: "failure", run_attempt: 1 },
-    { name: "Compiled CLI (analytics)", status: "in_progress", conclusion: null, run_attempt: 1 },
+    currentJob("Compiled CLI (contracts)", 1400, "completed", "failure"),
+    currentJob("Compiled CLI (analytics-public-profiles)", 1401, "in_progress"),
   ];
   const inventory = { total_count: jobs.length, jobs };
   current.content["actions/runs/" + currentRunId + "/jobs?filter=latest&per_page=100"] = inventory;
@@ -1654,7 +1893,7 @@ test("a failed matrix qualification reports the bound run even while another job
   assert.equal(result.runUrl, "https://github.com/" + repository + "/actions/runs/" + currentRunId);
   assert.equal(result.reviewUrl, undefined);
   jobs[0].conclusion = "success";
-  jobs.push({ name: "verify-and-deploy", status: "completed", conclusion: "skipped", run_attempt: 1 });
+  jobs.push(currentJob("verify-and-deploy", 1402, "completed", "skipped"));
   inventory.total_count = jobs.length;
   const { result: skipped } = await current.invoke();
   assert.deepEqual(skipped.blockers, ["protected_job_skipped"]);
@@ -1666,12 +1905,7 @@ test("pending D1 review rechecks the single dispatch for its revision", async t 
   const { result: ready } = await current.invoke();
   setPending(current, ready.approvalKey);
   const runPath = "actions/runs/" + currentRunId;
-  current.content[runPath + "/jobs?filter=latest&per_page=100"] = {
-    total_count: 2, jobs: [
-      { name: "qualify", status: "completed", conclusion: "success", run_attempt: 1 },
-      { name: "verify-and-deploy", status: "queued", conclusion: null, run_attempt: 1 },
-    ],
-  };
+  d1PendingJobs(current);
   const historyPath = revisionHistoryPath(d1Exercise);
   current.content[historyPath] = {
     _after: runPath,
@@ -1691,12 +1925,7 @@ test("a bound D1 run stays verifiable when its window for new approval has passe
   assert.equal(ready.status, "ready_to_queue");
   const scheduledAt = Date.parse(current.request.inputs.scheduled_time_utc);
   setPending(current, ready.approvalKey);
-  current.content["actions/runs/" + currentRunId + "/jobs?filter=latest&per_page=100"] = {
-    total_count: 2, jobs: [
-      { name: "qualify", status: "completed", conclusion: "success", run_attempt: 1 },
-      { name: "verify-and-deploy", status: "queued", conclusion: null, run_attempt: 1 },
-    ],
-  };
+  d1PendingJobs(current);
   assert.equal((await current.invoke({ now: scheduledAt - 25 * 60_000 })).result.status, "awaiting_environment_review");
   const late = await current.invoke({ now: scheduledAt - 24 * 60_000 });
   assert.deepEqual(late.result.blockers, ["approval_window_unavailable"]);
@@ -1829,6 +2058,9 @@ test("Clarity requires a distinct revision-bound grant and history for same-revi
   assert.equal(missing.status, "blocked", JSON.stringify(missing));
   assert.ok(missing.blockers.includes("prerequisite_unverified"));
   setHistory([{ ...prior }]);
+  assert.deepEqual((await current.invoke()).result.blockers, ["prerequisite_unverified"]);
+  const job = current.content["actions/runs/" + prior.id + "/attempts/1/jobs?per_page=100"].jobs[0];
+  job.steps.unshift({ name: "Upload controlled Clarity preparation proof", number: 21, status: "completed", conclusion: "success" });
   const { result: ready } = await current.invoke();
   assert.equal(ready.status, "ready_to_queue", JSON.stringify(ready));
   setPending(current, ready.approvalKey);

@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
-import { clarityCertificationWorkflow, clarityWorkflows, hasClaritySameRevisionPredecessor } from "../clarity-staging.mjs";
-import { allowedStagingSlots, approvalWindow, liveTestCase, liveTestRoutes, requiredHostedSlots, stagingConfigurationMatches } from "./live-test-routes.mjs";
+import { currentRunJob, verifiedQualification, workflowQualification } from "./certification-qualification.mjs";
+import { hasSameRevisionPredecessor, manualHistoryTitles } from "./manual-staging-evidence.mjs";
+import { allowedStagingSlots, approvalWindow, liveTestCase, liveTestRoutes, requiredHostedSlots, scopedManualRoute,
+  stagingConfigurationMatches } from "./live-test-routes.mjs";
 
 import {
   isDigest, requireQueueSlot, standingEnvironment, standingWorkflow,
@@ -117,30 +119,6 @@ function slotReferences(definition, job) {
   return { secrets: [...references.secrets].sort(), variables: [...references.vars].sort() };
 }
 
-function qualificationJobs(jobs, job) {
-  const dependencies = [job.needs ?? []].flat();
-  const names = [];
-  for (const id of dependencies) {
-    const prerequisite = jobs[id];
-    if (!prerequisite || prerequisite.environment) return undefined;
-    const name = prerequisite.name ?? id;
-    if (typeof name !== "string") return undefined;
-    const matrix = prerequisite.strategy?.matrix;
-    if (!matrix && !name.includes("$" + "{{")) {
-      names.push(name);
-      continue;
-    }
-    const group = /\$\{\{\s*matrix\.group\s*\}\}/u;
-    if (!matrix || Object.keys(matrix).length !== 1 || !Array.isArray(matrix.group) ||
-        matrix.group.length === 0 || matrix.group.length > 16 ||
-        new Set(matrix.group).size !== matrix.group.length ||
-        !matrix.group.every(value => typeof value === "string" && /^[a-z0-9-]+$/u.test(value)) ||
-        !group.test(name) || name.replace(group, "").includes("$" + "{{")) return undefined;
-    names.push(...matrix.group.map(value => name.replace(group, value)));
-  }
-  return new Set(names).size === names.length ? names : undefined;
-}
-
 export function describeRequest(request, staging, { definition, workflowSha256 }, revision, now) {
   const workflow = liveTestRoutes.get(request?.workflow);
   if (!workflow) return blocked(["unsupported_workflow"]);
@@ -192,13 +170,13 @@ export function describeRequest(request, staging, { definition, workflowSha256 }
   const selection = inputs && liveTestCase(request.workflow, request.case, inputs, { now, endsAt, revision, scopeSha256: request.scope.sha256 });
   const job = workflow.jobs.length === 1 ? workflow.jobs[0] : request.case;
   if (!workflow.jobs.includes(job)) return blocked(["workflow_contract_changed"], context);
-  const needs = qualificationJobs(definition.jobs, definition.jobs[job]);
+  const qualification = workflowQualification(definition, job, workflow.qualification);
   const jobName = definition.jobs[job].name ?? job;
-  if (!needs || typeof jobName !== "string" || jobName.includes("$" + "{{")) {
+  if (!qualification || typeof jobName !== "string" || jobName.includes("$" + "{{")) {
     return blocked(["workflow_contract_changed"], context);
   }
   return {
-    context: { ...context, case: request.case, job }, startsAt, endsAt, now, jobName, needs,
+    context: { ...context, case: request.case, job }, startsAt, endsAt, now, jobName, qualification,
     inputs: selection ? inputs : undefined, requirements: selection?.requirements ?? [],
     inputBlocker: inputs ? (selection ? undefined : "case_inputs_invalid") : "inputs_invalid", missingInputs,
     alternativeJobs: workflow.jobs.filter(name => name !== job).map(name => definition.jobs[name].name ?? name),
@@ -305,7 +283,7 @@ function credentialStatus(description, hosted, blockers) {
 
 function pathWorkflow(path) {
   if (typeof path !== "string") return undefined;
-  return /^\.github\/workflows\/([a-z0-9-]+\.yml)(?:@(?:refs\/heads\/)?main)?$/u.exec(path)?.[1];
+  return /^\.github\/workflows\/([a-z0-9-]+\.ya?ml)(?:@(?:refs\/heads\/)?main)?$/u.exec(path)?.[1];
 }
 
 function matchingRun(run, id, workflow, revision) {
@@ -434,10 +412,10 @@ function verifyPredecessor(expected, refs, description, host, reviewerLogin, his
       (expected.title && (run.display_title !== expected.title ||
         run.actor?.login?.toLowerCase() !== stage.dispatcherLogin?.toLowerCase()))) return false;
   if (expected.validateHistoricalRun) {
-    if (expected.workflow === clarityCertificationWorkflow && refs.revision === context.revision &&
-        !hasClaritySameRevisionPredecessor(historicalContext?.certificationRows, run, {
+    if (expected.manualPredecessor && refs.revision === context.revision &&
+        !hasSameRevisionPredecessor(historicalContext?.rowsByWorkflow.get(expected.workflow), run, {
           runId: refs.id, revision: context.revision, scopeSha256: description.request.scope.sha256,
-        })) return false;
+        }, expected.workflow)) return false;
     try {
       expected.validateHistoricalRun(item, { ...historicalContext, revision: context.revision, reviewerId: stage.protection?.reviewerId });
     } catch {
@@ -496,7 +474,7 @@ function checkEvidence(description, predecessors, blockers, reviewerLogin, histo
 }
 
 function checkExistingDispatch(description, hosted, approvalKey, window) {
-  const { request, startsAt, endsAt, stage, context, jobName, needs, alternativeJobs } = description;
+  const { request, startsAt, endsAt, stage, context, jobName, qualification, alternativeJobs } = description;
   const id = request.dispatch.runId;
   const run = hosted.dispatch;
   if (request.dispatch.approvalKey !== approvalKey || !matchingRun(run, id, context.workflow, context.revision) ||
@@ -504,19 +482,19 @@ function checkExistingDispatch(description, hosted, approvalKey, window) {
       (context.environment === "deployment-certification-staging" &&
         (run.actor?.login?.toLowerCase() !== stage.dispatcherLogin?.toLowerCase() ||
           !hosted.histories.some(({ rule }) => rule.title && run.display_title === rule.title))) ||
-      (clarityWorkflows.includes(context.workflow) && !hosted.histories.some(({ rule }) =>
+      (scopedManualRoute(context.workflow, description.inputs) && !hosted.histories.some(({ rule }) =>
         rule.workflow === context.workflow && rule.title && run.display_title === rule.title)) ||
       !(stamp(run.created_at) >= startsAt && stamp(run.created_at) < endsAt)) return "dispatch_binding_unverified";
   const jobs = completeInventory(hosted.jobs, "jobs");
   const selected = jobs?.filter(job => job?.name === jobName) ?? [];
-  if (jobs?.some(job => needs.includes(job?.name) && job.run_attempt === 1 && job.status === "completed" &&
+  if (jobs?.some(job => qualification.some(({ name }) => name === job?.name) && currentRunJob(job, run) && job.status === "completed" &&
       typeof job.conclusion === "string" && job.conclusion !== "success")) return "qualification_failed";
-  if (selected.some(job => job.run_attempt === 1 && job.status === "completed" && job.conclusion === "skipped")) {
+  if (selected.some(job => currentRunJob(job, run) && job.status === "completed" && job.conclusion === "skipped")) {
     return "protected_job_skipped";
   }
   if (run.status === "completed") return "dispatch_completed";
   if (!jobs) return "pending_review_unverified";
-  if (selected.some(job => job.run_attempt === 1 && ["in_progress", "completed"].includes(job.status))) {
+  if (selected.some(job => currentRunJob(job, run) && ["in_progress", "completed"].includes(job.status))) {
     return "dispatch_already_started";
   }
   if (window === "too_late") return "approval_window_unavailable";
@@ -525,13 +503,11 @@ function checkExistingDispatch(description, hosted, approvalKey, window) {
   }
   const pending = hosted.pending?.[0];
   const pendingReviewers = reviewIds(pending?.reviewers);
-  const holding = job => job?.run_attempt === 1 && ["waiting", "queued", "pending"].includes(job.status);
+  const holding = job => currentRunJob(job, run) && ["waiting", "queued", "pending"].includes(job.status);
   if (run.status !== "waiting" || hosted.pending?.length !== 1 ||
       pending?.environment?.id !== hosted.environment.id || pending?.environment?.name !== context.environment ||
       !pendingReviewers || !sameList(pendingReviewers, [...stage.protection.reviewerIds].sort((left, right) => left - right)) ||
-      needs.some(name => !jobs.some(job => job?.name === name && job.run_attempt === 1 &&
-        job.status === "completed" && job.conclusion === "success")) ||
-      selected.length !== 1 || !holding(selected[0]) ||
+      selected.length !== 1 || !holding(selected[0]) || !verifiedQualification(jobs, run, qualification) ||
       jobs.some(job => alternativeJobs.includes(job?.name) && holding(job))) return "pending_review_unverified";
   if (window !== "open") return "preparing";
   const receipt = stage.lease.dispatch.receipt;
@@ -543,10 +519,10 @@ function checkExistingDispatch(description, hosted, approvalKey, window) {
   return "awaiting_environment_review";
 }
 
-function validHistory({ rule, inventory }, context) {
+function validHistory({ rule, inventory }, context, scopedManual) {
   const rows = completeInventory(inventory, "workflow_runs");
   if (!rows || rows.some(run => !positiveId(run?.id) || (rule.title && typeof run.display_title !== "string")) ||
-      (clarityWorkflows.includes(context.workflow) && new Set(rows.map(run => run.id)).size !== rows.length)) return false;
+      (scopedManual && new Set(rows.map(run => run.id)).size !== rows.length)) return false;
   const matching = rule.title ? rows.filter(run => run.display_title === rule.title) : rows;
   return matching.length === rule.expected.length && rule.expected.every(({ id, revision }) => matching.some(run =>
     matchingRun(run, id, rule.workflow, revision ?? context.revision)));
@@ -574,9 +550,10 @@ export function evaluateReadiness(description, hosted) {
   if (hosted.environment && !admitsProtection(stage, hosted.environment, hosted.branches, context.environment)) {
     blockers.push("protection_mismatch");
   }
-  const clarity = clarityWorkflows.includes(context.workflow);
-  if (hosted.histories.some(history => !validHistory(history, context)) || (clarity && inputs &&
-      clarityWorkflows.some(workflow => hosted.histories.filter(({ rule }) => rule.workflow === workflow && rule.title).length !== 1))) {
+  const scopedManual = scopedManualRoute(context.workflow, inputs);
+  if (hosted.histories.some(history => !validHistory(history, context, scopedManual)) || (scopedManual && inputs &&
+      manualHistoryTitles(context.workflow, inputs.scope_sha256).some(expected => hosted.histories.filter(({ rule }) =>
+        rule.workflow === expected.workflow && rule.title === expected.title).length !== 1))) {
     blockers.push("dispatch_history_unverified");
   }
   if (!permittedLease(description)) blockers.push("lease_unverified");
@@ -591,14 +568,15 @@ export function evaluateReadiness(description, hosted) {
     grant.workflow === context.workflow && grant.case === context.case && grant.scopeSha256 === request.scope.sha256 &&
     grant.workflowSha256 === context.workflowSha256 && stamp(grant.startsAt) <= description.startsAt &&
     record(grant.inputDigests) && (!inputDigests || scopeFingerprint(inputDigests) === scopeFingerprint(grant.inputDigests)) &&
-    grant.dispatcherId === stage.dispatcherId && (grant.revision === context.revision || (!clarity && grant.revision === undefined)));
-  const historicalContext = clarity ? {
+    grant.dispatcherId === stage.dispatcherId && (grant.revision === context.revision || (!scopedManual && grant.revision === undefined)));
+  const historicalContext = scopedManual ? {
     before: Math.min(matches.length === 1 ? stamp(matches[0].startsAt) : description.startsAt,
       request.dispatch ? stamp(hosted.dispatch?.created_at) : description.startsAt),
     currentRunId: request.dispatch?.runId,
     environmentId: hosted.environment?.id,
-    certificationRows: completeInventory(hosted.histories.find(({ rule }) =>
-      rule.workflow === clarityCertificationWorkflow)?.inventory, "workflow_runs"),
+    scopeSha256: request.scope.sha256,
+    rowsByWorkflow: new Map(hosted.histories.map(({ rule, inventory }) =>
+      [rule.workflow, completeInventory(inventory, "workflow_runs")])),
   } : undefined;
   const prerequisite = checkEvidence(description, hosted.predecessors, blockers, reviewerLogin, historicalContext);
   const details = {

@@ -129,6 +129,11 @@ async function requireProject(projectRoot, expectedCapabilities) {
   }
 }
 
+export function web3formsCreateArguments(projectRoot, multilingual) {
+  return ["create", "--profile", profile, "--name", projectName, "--display-name", displayName,
+    "--directory", projectRoot, "--contact-form-web3forms", ...(multilingual ? ["--multilingual"] : [])];
+}
+
 export async function prepareWeb3FormsCertification(input, adapters = { runCommand }) {
   if (!validInput(input)) throw createError("CERTIFICATION_ARGUMENT_INVALID");
   if (typeof adapters?.runCommand !== "function") throw createError("CERTIFICATION_ADAPTER_INVALID");
@@ -156,11 +161,7 @@ export async function prepareWeb3FormsCertification(input, adapters = { runComma
   }
   const projectRoot = join(input.outputRoot, "project");
   const expectedCapabilities = input.multilingual ? [...defaultCapabilities, "multilingual"] : defaultCapabilities;
-  const created = await runCli(adapters, [
-    "create", "--profile", profile, "--name", projectName, "--display-name", displayName,
-    "--directory", projectRoot, "--contact-form-web3forms",
-    ...(input.multilingual ? ["--multilingual"] : []),
-  ], "CERTIFICATION_CREATE_INVALID");
+  const created = await runCli(adapters, web3formsCreateArguments(projectRoot, input.multilingual), "CERTIFICATION_CREATE_INVALID");
   if (created.profile !== profile || !isDeepStrictEqual(created.capabilities, expectedCapabilities)) {
     throw createError("CERTIFICATION_CREATE_INVALID");
   }

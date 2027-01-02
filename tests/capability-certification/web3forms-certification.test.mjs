@@ -104,6 +104,45 @@ test("preparation can verify a site with contact and multilingual routing togeth
   assert.equal(JSON.stringify(result).includes(accessKey), false);
 });
 
+test("credential-free qualification renders the real multilingual Web3Forms site and uses its managed lock", async context => {
+  const { renderQualificationFixture } = await import("../../scripts/qualify-certification-fixture.mjs");
+  const { parseProjectYaml } = await import("../../packages/builder-core/dist/index.js");
+  const { outputRoot } = await temporaryInput(context);
+  await renderQualificationFixture("web3forms", outputRoot);
+  const project = parseProjectYaml(await readFile(join(outputRoot, ".egeria/project.yaml"), "utf8"));
+  assert.equal(project.ok, true);
+  assert.equal(project.value.originProfile, "site");
+  assert.ok(project.value.selectedCapabilities.includes("contact-form-web3forms"));
+  assert.ok(project.value.selectedCapabilities.includes("multilingual"));
+  for (const file of ["web3forms-contact.spec.ts", "multilingual-routing.spec.ts"]) {
+    await access(join(outputRoot, "apps/web/tests/e2e", file));
+  }
+  const lock = await readFile(join(outputRoot, "pnpm-lock.yaml"), "utf8");
+  assert.match(lock, /^importers:/mu);
+  assert.match(lock, /next@16\.5\.2/u);
+  await assert.rejects(renderQualificationFixture("web3forms", outputRoot), { code: "EEXIST" });
+  await assert.rejects(renderQualificationFixture("other", join(outputRoot, "child")), /CERTIFICATION_FIXTURE_INPUT_INVALID/u);
+});
+
+test("a generated fixture typecheck failure reaches the qualification step exit status", async context => {
+  const root = await temporaryInput(context);
+  const bin = join(root.outputRoot, "bin");
+  await mkdir(bin, { recursive: true });
+  await writeFile(join(bin, "pnpm"), `#!/bin/sh
+case "$*" in
+  'install --frozen-lockfile'|'--dir apps/web run cf-typegen') exit 0;;
+  'run typecheck') printf '%s\\n' 'synthetic typecheck failure' >&2; exit 2;;
+  *) exit 99;;
+esac
+`, { mode: 0o700 });
+  await assert.rejects(execute(process.execPath, ["scripts/qualify-certification-fixture.mjs", "web3forms"], {
+    cwd: repositoryRoot,
+    env: { PATH: bin + ":" + process.env.PATH },
+    timeout: 15_000,
+  }), error => error.code === 1 && error.stderr.includes("synthetic typecheck failure") &&
+    error.stderr.includes("Certification fixture qualification failed."));
+});
+
 test("invalid preparation inputs cannot create a candidate", async context => {
   for (const changed of [
     { accessKey: undefined }, { accessKey: "not-a-form" },

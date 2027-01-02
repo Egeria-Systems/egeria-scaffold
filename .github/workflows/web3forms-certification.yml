@@ -1,4 +1,5 @@
 name: Web3Forms certification
+run-name: ${{ inputs.scope_sha256 && format('Web3Forms staging {0}', inputs.scope_sha256) || 'Web3Forms certification' }}
 
 on:
   workflow_dispatch:
@@ -7,6 +8,22 @@ on:
         description: Exact reviewed revision approved for the controlled staging exercise
         required: true
         type: string
+      scope_sha256:
+        description: SHA-256 of the approved private Web3Forms scope for a scoped handoff
+        required: false
+        type: string
+      predecessor_evidence:
+        description: Canonical descriptor of the verified closed run and its parked and closure archives
+        required: false
+        type: string
+      predecessor_workflow:
+        description: Use web3forms-certification.yml as the scoped producer instead of Clarity
+        required: false
+        type: string
+      allow_same_revision:
+        description: Permit an earlier closed run on this revision when explicitly approved
+        required: false
+        type: boolean
 
 permissions:
   contents: read
@@ -27,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [contracts, contact]
+        group: [contracts, contact-composition-and-preservation, contact-environment-profiles]
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -60,6 +77,10 @@ jobs:
           EGERIA_CLI_TEST_SCOPE: ${{ matrix.group }}
         run: pnpm --filter @egeria-systems/cli run test
 
+      - name: Check generated certification fixture
+        if: matrix.group == 'contracts'
+        run: node scripts/qualify-certification-fixture.mjs web3forms
+
   verify-and-deploy:
     needs: [verify-compiled-cli]
     if: github.repository == 'Egeria-Systems/egeria-scaffold' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
@@ -80,6 +101,10 @@ jobs:
       NEXT_PUBLIC_SITE_URL: ${{ vars.DEPLOY_URL }}
       BUILD_SOURCE_REVISION: ${{ github.sha }}
       EXPECTED_REVISION: ${{ inputs.expected_revision }}
+      SCOPE_SHA256: ${{ inputs.scope_sha256 }}
+      PREDECESSOR_EVIDENCE: ${{ inputs.predecessor_evidence }}
+      PREDECESSOR_WORKFLOW: ${{ inputs.predecessor_workflow }}
+      ALLOW_SAME_REVISION: ${{ inputs.allow_same_revision }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -219,20 +244,26 @@ jobs:
       - name: Deploy closed Worker
         env:
           DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          GITHUB_TOKEN: ${{ github.token }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_DEPLOY_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
         run: |
           umask 077
           node scripts/web3forms-staging.mjs verify-closed
           (
-            unset CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_DEPLOY_API_TOKEN
+            unset CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_DEPLOY_API_TOKEN GITHUB_TOKEN
             pnpm --dir "$CERTIFICATION_ROOT/apps/web" run check:prepared-artifact verify staging "$EXPECTED_REVISION" --builder-generated="$GENERATED_REVISION"
             remote_main="$(git ls-remote --exit-code origin refs/heads/main)"
             test "$remote_main" = "$EXPECTED_REVISION"$'\t'refs/heads/main
           )
           DEPLOY_LOG="$EVIDENCE_DIRECTORY/deploy.log"
-          trap 'rm -f "$DEPLOY_LOG"' EXIT
-          if ! CLOUDFLARE_API_TOKEN="$CLOUDFLARE_DEPLOY_API_TOKEN" WRANGLER_SEND_METRICS=false NO_COLOR=1 FORCE_COLOR=0 \
+          WRANGLER_DEPLOY_LOG="$EVIDENCE_DIRECTORY/wrangler-deploy.log"
+          WRANGLER_DEPLOY_OUTPUT="$EVIDENCE_DIRECTORY/wrangler-deploy.jsonl"
+          trap 'rm -f "$DEPLOY_LOG" "$WRANGLER_DEPLOY_LOG" "$WRANGLER_DEPLOY_OUTPUT"' EXIT
+          unset GITHUB_TOKEN
+          if ! WRANGLER_LOG_PATH="$WRANGLER_DEPLOY_LOG" \
+            WRANGLER_OUTPUT_FILE_PATH="$WRANGLER_DEPLOY_OUTPUT" \
+            CLOUDFLARE_API_TOKEN="$CLOUDFLARE_DEPLOY_API_TOKEN" WRANGLER_SEND_METRICS=false NO_COLOR=1 FORCE_COLOR=0 \
             pnpm --dir "$CERTIFICATION_ROOT/apps/web" exec opennextjs-cloudflare deploy --env staging --name integration-test-deploy \
               -- --x-provision=false --x-auto-create=false > "$DEPLOY_LOG" 2>&1; then
             printf '%s\n' 'Closed Worker deployment failed. Verify the live Worker identity and URL controls before proceeding.' >&2
@@ -252,6 +283,7 @@ jobs:
         id: open
         env:
           DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          GITHUB_TOKEN: ${{ github.token }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_DEPLOY_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
         run: node scripts/web3forms-staging.mjs open

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -92,10 +92,11 @@ function cloudflare() {
     }
     if (resource === "subdomain") return success(state.route);
     if (resource === "secrets") return success(state.secrets);
-    if (resource === "deployments") return success([{
-      id: state.worker.deploymentId, created_on: "2026-12-07T21:53:42Z",
-      versions: [{ version_id: state.worker.versionId, percentage: 100 }],
-    }]);
+    if (resource === "deployments") {
+      const active = state.nextDeployments?.shift() ?? state.worker;
+      return success([{ id: active.deploymentId, created_on: "2026-12-07T21:53:42Z",
+        versions: [{ version_id: active.versionId, percentage: 100 }] }]);
+    }
     assert.equal(resource, name);
     return success({});
   };
@@ -124,6 +125,241 @@ test("admits only the exact successful Calendly run and its unique closed record
   assert.equal(cf.requests[0].redirect, "error");
   assert.equal(cf.requests[0].headers.has("CF-Access-Client-Id"), false);
 });
+
+function scopedPredecessor(workflow, id, { head = priorRevision, opened = "success", readiness = "success", closing = "success" } = {}) {
+  const isClarity = workflow === "clarity-certification.yml";
+  const source = isClarity ? "clarity" : "web3forms";
+  const scopeSha256 = "c".repeat(64);
+  const run = { ...priorRun, id, head_sha: head, workflow_id: isClarity ? 51 : 52,
+    path: ".github/workflows/" + workflow, display_title: (isClarity ? "Clarity staging " : "Web3Forms staging ") + scopeSha256,
+    created_at: "2026-12-24T00:00:00Z", updated_at: "2026-12-24T00:02:00Z",
+    conclusion: opened !== "success" || readiness !== "success" || closing !== "success" ? "failure" : "success",
+  };
+  const browser = readiness === "success" ? "success" : "skipped";
+  const roles = [
+    ...(isClarity ? [["Upload controlled Clarity preparation proof", "success"]] :
+      [["Prepare staging artifact", "success"], ["Test generated staging site in Workerd", "success"]]),
+    ["Deploy closed Worker", "success"], ["Upload parked Worker identity", "success"],
+    ["Open protected Worker route", opened], ["Verify protected readiness", readiness],
+    [isClarity ? "Test protected Clarity journey" : "Test protected staging site", browser],
+    ["Record protected browser outcomes", browser], ["Close protected Worker route", closing],
+    ["Verify closed anonymous access", "success"], ["Upload staging closure evidence", "success"],
+    ["Upload protected staging receipt", browser],
+    ...(isClarity ? [["Report protected traffic checkpoint", readiness === "success" ? "success" : "skipped"]] : []),
+  ];
+  const descriptor = { runId: id, headSha: head, jobId: id + 1000,
+    parkedArtifact: { id: id + 2000, sha256: "1".repeat(64) }, closureArtifact: { id: id + 3000, sha256: "2".repeat(64) } };
+  const parked = identity(head, previousWorker);
+  const closure = { ...parked, workersDevEnabled: false, previewUrlsEnabled: false, workerSecretCount: 0, anonymousStatus: 403,
+    ...(opened === "failure" ? { openingDisposition: { runId: id, revision: head, scopeSha256, outcome: "refused-before-opening" } } : {}) };
+  const jobs = { total_count: 1, jobs: [{ id: descriptor.jobId, run_id: id, name: "verify-and-deploy", head_sha: head, run_attempt: 1,
+    status: "completed", conclusion: run.conclusion, steps: roles.map(([name, conclusion], index) => ({
+      name, conclusion, status: "completed", number: index + 1,
+    })) }] };
+  const approvals = [{ state: "approved", user: { id: 61 }, environments: [{ id: 71, name }] }];
+  const definition = { state: "active", path: run.path, id: run.workflow_id };
+  const archives = [
+    [source + "-staging-parked-worker-identity", "worker-identity.json", false, descriptor.parkedArtifact.id, descriptor.parkedArtifact.sha256],
+    [source + "-staging-closure", "closure-receipt.json", false, descriptor.closureArtifact.id, descriptor.closureArtifact.sha256],
+  ];
+  const evidence = {
+    readRun(id) { assert.equal(id, String(run.id)); return run; },
+    readWorkflow(selected) { assert.equal(selected, workflow); return definition; },
+    readAttemptJobs(id, attempt) { assert.equal(id, run.id); assert.equal(attempt, 1); return jobs; },
+    readApprovals(id) { assert.equal(id, run.id); return approvals; },
+    requireAncestor(selected) { return selected === head; },
+    readArtifact(observed, ...requested) {
+      assert.equal(observed, run);
+      if (requested[0] === archives[0][0]) { assert.deepEqual(requested, archives[0]); return parked; }
+      assert.deepEqual(requested, archives[1]);
+      return closure;
+    },
+  };
+  const dispatch = { descriptor, predecessorWorkflow: workflow, predecessorEvidence: JSON.stringify(descriptor), revision,
+    before: Date.parse("2026-12-24T00:03:00Z"), currentRunId: id + 1, scopeSha256: "d".repeat(64), reviewerId: 61, environmentId: 71 };
+  return { dispatch, evidence, run, jobs, approvals, parked, closure };
+}
+
+test("a scoped Web3Forms run uses a verified Clarity or later compatible Web3Forms pair", async () => {
+  for (const [workflow, id, scenario] of [
+    ["clarity-certification.yml", 49000, { readiness: "failure" }],
+    ["web3forms-certification.yml", 50000, {}],
+    ["web3forms-certification.yml", 51000, { opened: "failure", readiness: "skipped" }],
+  ]) {
+    const { dispatch, evidence, parked } = scopedPredecessor(workflow, id, scenario);
+    const cf = cloudflare();
+    assert.deepEqual(await cf.worker.admit(evidence, dispatch), parked);
+    assert.deepEqual(cf.writes, []);
+    assert.equal(cf.requests.length, 1);
+  }
+});
+
+test("the scoped pair refuses wrong sources, mixed identities, missing archives and unverified closure", async () => {
+  for (const invalidate of [
+    value => { value.dispatch.predecessorWorkflow = "clarity-certification.yml"; },
+    value => { value.run.display_title = "Web3Forms certification"; },
+    value => { value.run.display_title = "Web3Forms staging " + value.dispatch.scopeSha256; },
+    value => { value.approvals[0].user.id++; },
+    value => { value.jobs.jobs[0].steps.find(step => step.name === "Close protected Worker route").conclusion = "skipped"; },
+    value => { value.closure.worker = deployedWorker; },
+    value => { value.closure.openingDisposition.runId++; },
+    value => { value.evidence.readArtifact = () => { throw new Error("Expired archive"); }; },
+  ]) {
+    const source = scopedPredecessor("web3forms-certification.yml", 51099, { opened: "failure", readiness: "skipped" });
+    invalidate(source);
+    const cf = cloudflare();
+    await assert.rejects(cf.worker.admit(source.evidence, source.dispatch), predecessorError);
+    assert.deepEqual(cf.writes, []);
+    assert.deepEqual(cf.requests, []);
+  }
+  const source = scopedPredecessor("web3forms-certification.yml", 51201);
+  const cf = cloudflare();
+  cf.state.worker = deployedWorker;
+  await assert.rejects(cf.worker.admit(source.evidence, source.dispatch));
+  assert.deepEqual(cf.writes, []);
+  assert.deepEqual(cf.requests, []);
+});
+
+test("the structured deployment only retries an exact stale pair and confirms the new readback", async () => {
+  for (const stale of [
+    [previousWorker, deployedWorker],
+    [previousWorker, previousWorker, previousWorker],
+    [{ ...deployedWorker, deploymentId: previousWorker.deploymentId }, deployedWorker],
+    [deployedWorker, { ...deployedWorker, deploymentId: "55555555-5555-4555-8555-555555555555" }],
+  ]) {
+    const cf = cloudflare();
+    cf.state.worker = deployedWorker;
+    cf.state.nextDeployments = [...stale];
+    const output = deployOutput(deployedWorker.versionId);
+    if (stale[0] === previousWorker && stale[1] === deployedWorker) {
+      assert.deepEqual(await cf.worker.record(predecessor, output), deployment);
+    } else {
+      await assert.rejects(cf.worker.record(predecessor, output));
+    }
+    assert.deepEqual(cf.writes, []);
+  }
+  const cf = cloudflare();
+  for (const corrupt of [
+    "", "Current Version ID: " + deployedWorker.versionId,
+    deployOutput(deployedWorker.versionId, { wrangler_environment: "production" }),
+    deployOutput(deployedWorker.versionId).repeat(2),
+  ]) {
+    await assert.rejects(cf.worker.record(predecessor, corrupt), { code: "WEB3FORMS_STAGING_DEPLOYMENT_VERSION_OUTPUT_INVALID" });
+  }
+});
+
+async function exerciseOpeningClosure(t, { scoped, attempted = false }) {
+  const root = await mkdtemp(join(tmpdir(), "web3forms-opening-refusal-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const directory = join(root, "web3forms-staging");
+  await mkdir(directory);
+  const trace = join(root, "trace.jsonl");
+  const preload = join(root, "fetch.mjs");
+  const source = scopedPredecessor("clarity-certification.yml", 60001);
+  const scopeSha256 = "d".repeat(64);
+  const current = { ...source.run, id: 60002, path: ".github/workflows/web3forms-certification.yml", workflow_id: 52,
+    head_sha: revision, status: "in_progress", display_title: scoped ? "Web3Forms staging " + scopeSha256 : "Web3Forms certification" };
+  const query = "/runs?event=workflow_dispatch&head_sha=" + revision + "&per_page=100";
+  const github = "https://api.github.com/repos/" + repository;
+  const endpoint = "https://api.cloudflare.com/client/v4/accounts/" + "b".repeat(32) + "/workers";
+  const worker = endpoint + "/scripts/" + name;
+  const job = (name, id, status, steps) => ({
+    id, name, status, head_sha: revision, run_id: current.id, run_attempt: 1,
+    conclusion: status === "completed" ? "success" : null,
+    steps: steps.map(name => ({ name, status: "completed", conclusion: "success" })),
+  });
+  const jobs = ["contracts", "contact-composition-and-preservation", "contact-environment-profiles"].map((group, index) =>
+    job("Compiled CLI (" + group + ")", 1001 + index, "completed", [
+      "Verify approved revision", "Install builder dependencies", "Build builder", "Test compiled CLI scope",
+      ...(group === "contracts" ? ["Check generated certification fixture"] : []),
+    ]));
+  const responses = {
+    [github + "/actions/runs/" + current.id]: current,
+    [github + "/actions/workflows/web3forms-certification.yml"]: { id: 52, path: current.path, state: "active" },
+    [github + "/actions/runs/" + current.id + "/approvals"]: source.approvals,
+    [github + "/actions/workflows/web3forms-certification.yml" + query]: { total_count: 1, workflow_runs: [current] },
+    [github + "/actions/workflows/clarity-certification.yml" + query]: { total_count: 0, workflow_runs: [] },
+    [github + "/actions/workflows/clarity-staging-preflight-diagnostic.yml" + query]: { total_count: 0, workflow_runs: [] },
+    [github + "/git/ref/heads/main"]: { ref: "refs/heads/main", object: { type: "commit", sha: "e".repeat(40) } },
+    [github + "/actions/runs/" + current.id + "/attempts/1/jobs?per_page=100"]: {
+      total_count: 4, jobs: [...jobs, job("verify-and-deploy", 1004, "in_progress", [])],
+    },
+    [endpoint + "/subdomain"]: { success: true, result: { subdomain: "qa-team" } },
+    [worker]: { success: true, result: {} },
+    [worker + "/deployments"]: { success: true, result: [{ id: deployment.worker.deploymentId,
+      created_on: "2026-12-24T00:04:00Z", versions: [{ version_id: deployment.worker.versionId, percentage: 100 }] }] },
+    [worker + "/subdomain"]: { success: true, result: { enabled: false, previews_enabled: false } },
+    [worker + "/secrets"]: { success: true, result: [] },
+  };
+  await writeFile(preload, [
+    'import { appendFileSync } from "node:fs";',
+    'const { trace, responses, origin, route, attempted } = JSON.parse(process.env.WEB3FORMS_TEST_TRANSPORT);',
+    'globalThis.fetch = async (target, { method = "GET", body } = {}) => {',
+    '  const url = String(target);',
+    '  appendFileSync(trace, JSON.stringify({ method, url }) + "\\n");',
+    '  if (attempted && method === "POST" && url === route && JSON.parse(body).enabled === false && JSON.parse(body).previews_enabled === false) {',
+    '    return Response.json({ success: true, result: {} });',
+    '  }',
+    '  if (method !== "GET") throw new Error("unexpected route mutation");',
+    '  if (url === origin + "/en-CA") return new Response(null, { status: 403 });',
+    '  if (!Object.hasOwn(responses, url)) throw new Error("unexpected target");',
+    '  return Response.json(responses[url]);',
+    '};',
+  ].join("\n"), { mode: 0o600 });
+  const run = (verb, extra = {}) => spawnSync(process.execPath, ["--import", preload, fileURLToPath(command), verb], {
+    encoding: "utf8", timeout: 10_000,
+    env: { RUNNER_TEMP: root, GITHUB_REPOSITORY: repository, GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "workflow_dispatch",
+      GITHUB_RUN_ID: String(current.id), GITHUB_RUN_ATTEMPT: "1", GITHUB_SHA: revision, EXPECTED_REVISION: revision,
+      ...(scoped ? { SCOPE_SHA256: scopeSha256, PREDECESSOR_EVIDENCE: source.dispatch.predecessorEvidence } : {}),
+      GITHUB_TOKEN: "synthetic-read", CLOUDFLARE_ACCOUNT_ID: "b".repeat(32),
+      CLOUDFLARE_DEPLOY_API_TOKEN: "synthetic-deploy", DEPLOY_URL: origin,
+      WEB3FORMS_TEST_TRANSPORT: JSON.stringify({ trace, responses, origin, route: worker + "/subdomain", attempted }), ...extra },
+  });
+  const path = file => join(directory, file + ".json");
+  await writeFile(path("worker-identity"), JSON.stringify(deployment));
+  const openingBinding = { runId: current.id, ...(scoped ? { scopeSha256 } : {}), revision };
+  const readRequests = async () => (await readFile(trace, "utf8")).trim().split("\n").map(JSON.parse);
+  if (attempted) {
+    await writeFile(path("opening"), JSON.stringify({ ...openingBinding, outcome: "attempted", deployment }));
+    const result = run("close", { WEB3FORMS_ROUTE_OPEN_OUTCOME: "failure" });
+    assert.equal(result.status, 1);
+    assert.equal(result.stderr, "WEB3FORMS_STAGING_OPEN_UNCONFIRMED\n");
+    const requests = await readRequests();
+    assert.deepEqual(requests.filter(({ method }) => method === "POST"), [{ method: "POST", url: worker + "/subdomain" }]);
+    assert.ok(requests.some(({ method, url }) => method === "GET" && url === worker + "/deployments"));
+    assert.ok(requests.some(({ method, url }) => method === "GET" && url === worker + "/secrets"));
+    assert.deepEqual(requests.filter(({ url }) => url.startsWith(origin)), [{ method: "GET", url: origin + "/en-CA" }]);
+    for (const file of ["closed-worker", "closure-receipt"]) await assert.rejects(readFile(path(file)), { code: "ENOENT" });
+    return;
+  }
+  const opened = run("open");
+  assert.equal(opened.status, 1, opened.stderr);
+  assert.equal(opened.stderr, "WEB3FORMS_STAGING_DISPATCH_INVALID\n");
+  const record = JSON.parse(await readFile(path("opening"), "utf8"));
+  const openingDisposition = { ...openingBinding, outcome: "refused-before-opening" };
+  assert.deepEqual(record, { ...openingDisposition, deployment });
+  await writeFile(path("opening"), JSON.stringify({ ...record, runId: current.id + 1 }));
+  assert.equal(run("close", { WEB3FORMS_ROUTE_OPEN_OUTCOME: "failure" }).status, 1);
+  await assert.rejects(readFile(path("closed-worker")), { code: "ENOENT" });
+  await writeFile(path("opening"), JSON.stringify(record));
+  const result = run("close", { WEB3FORMS_ROUTE_OPEN_OUTCOME: "failure" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(run("closed-access").status, 0);
+  const closure = JSON.parse(await readFile(path("closure-receipt"), "utf8"));
+  assert.deepEqual(closure, { ...deployment, openingDisposition, workersDevEnabled: false, previewUrlsEnabled: false,
+    workerSecretCount: 0, anonymousStatus: 403 });
+  const requests = await readRequests();
+  assert.ok(requests.every(request => request.method === "GET"));
+  assert.deepEqual(requests.at(-1), { method: "GET", url: origin + "/en-CA" });
+}
+
+test("a scoped or legacy refusal before opening yields independent closure with no writes", async t => {
+  await t.test("scoped input", child => exerciseOpeningClosure(child, { scoped: true }));
+  await t.test("legacy input", child => exerciseOpeningClosure(child, { scoped: false }));
+});
+
+test("an ambiguous scoped opening attempts independent denial but cannot earn closure", t =>
+  exerciseOpeningClosure(t, { scoped: true, attempted: true }));
 
 test("rejects run provenance, missing proofs and mutually inconsistent closure without effects", async () => {
   for (const override of [
@@ -213,12 +449,16 @@ test("same-run admission refuses a live replacement, enabled route, bound secret
   }
 });
 
+function deployOutput(version, extra = {}) {
+  return JSON.stringify({ type: "deploy", version: 1, worker_name: name, wrangler_environment: "staging", version_id: version, ...extra }) + "\n";
+}
+
 test("records the new version while parked and opens and closes only the exact deployment", async () => {
   const cf = cloudflare();
   await cf.worker.admit(evidence());
   cf.state.worker = deployedWorker;
-  await assert.rejects(cf.worker.record(predecessor, "Current Version ID: " + previousWorker.versionId + "\n"));
-  assert.deepEqual(await cf.worker.record(predecessor, "Current Version ID: " + deployedWorker.versionId + "\n"), deployment);
+  await assert.rejects(cf.worker.record(predecessor, deployOutput(previousWorker.versionId)));
+  assert.deepEqual(await cf.worker.record(predecessor, deployOutput(deployedWorker.versionId)), deployment);
   await cf.worker.open(deployment);
   await cf.worker.close(deployment, true);
   assert.deepEqual(cf.writes, [

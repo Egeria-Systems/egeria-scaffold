@@ -1,16 +1,20 @@
 import { requireD1ScheduleWindow } from "../application-persistence-staging.mjs";
 import { requireQueueContinuationArtifacts } from "../background-job-delivery-staging-predecessor.mjs";
 import {
-  clarityCertificationWorkflow, clarityPredecessorArtifacts, clarityPreflightWorkflow, clarityPreparationArtifact, clarityRunTitle,
-  clarityWorkflows, parseClarityPredecessorEvidence, parseClarityReconciliationEvidence,
-  verifyClarityPredecessorRun, verifyClarityReconciliationRun,
+  clarityPreparationArtifact, clarityWorkflows, parseClarityReconciliationEvidence, verifyClarityReconciliationRun,
 } from "../clarity-staging.mjs";
+import {
+  clarityCertificationWorkflow, clarityPreflightWorkflow, manualHistoryTitles, manualStagingSource,
+  parseManualPredecessorEvidence, selectedPredecessorWorkflow, verifyManualPredecessorRun,
+  web3formsCertificationWorkflow,
+} from "./manual-staging-evidence.mjs";
 import { parseStagingReconciliationScope, reconciliationArtifactNames, requireOriginalDeployArtifacts,
   requireReconciliationArtifacts, requireStagingReview } from "../deployment-cloudflare-staging.mjs";
 import { requireObservabilityStagingOrigin, selectObservabilityStagingArtifact } from "../observability-staging-worker.mjs";
 import { isAnalyticsWorkersDevHostname, requireAnalyticsStagingOrigin } from "./analytics-staging-origin.mjs";
 
 import { standingEnvironment, standingWorkflow } from "./clarity-standing-admission.mjs";
+import { manualClarityQualification, web3formsQualification } from "./certification-qualification.mjs";
 
 const shared = "test-deploy";
 const integration = "integration-test-deploy";
@@ -22,7 +26,7 @@ const deployment = "deployment-certification-staging";
 const analytics = "analytics-certification.yml";
 const observability = "observability-error-diagnostics-certification.yml";
 const calendly = "booking-calendly-certification.yml";
-const web3forms = "web3forms-certification.yml";
+const web3forms = web3formsCertificationWorkflow;
 const queueExercise = "background-job-delivery-certification.yml";
 const topology = "background-job-delivery-topology.yml";
 const d1Baseline = "application-persistence-baseline.yml";
@@ -31,24 +35,38 @@ const combined = "deployment-cloudflare-certification.yml";
 const deployJob = "verify-and-deploy";
 const clarityPreflight = clarityPreflightWorkflow;
 
-// Input definitions, defaults and slot references come from the exact hosted workflow YAML.
+const withinProtection = reason => ({ jobs: [], reason });
+
+// Keep required qualification independent of the hosted YAML that implements it.
 export const liveTestRoutes = new Map([
-  ["compatibility-proof.yml", shared, [deployJob], ["deploy", "recover"]],
-  [analytics, integration, ["certify"], ["exercise", "cleanup"], true],
-  [observability, integration, [deployJob], ["exercise", "cleanup", "reconcile", "baseline"], true],
-  [calendly, integration, [deployJob], ["exercise"]],
-  [web3forms, integration, [deployJob], ["exercise"]],
-  [clarityCertificationWorkflow, integration, [deployJob], ["exercise"]],
-  [standingWorkflow, standingEnvironment, ["exercise", "verify-closure"], ["exercise"]],
-  [clarityPreflight, integration, ["inspect-preflight"], ["inspect"]],
-  ["synthetic-client-journey.yml", synthetic, [deployJob], ["exercise"]],
-  [topology, queue, ["inspect-topology"], ["inspect"]],
-  [queueExercise, queue, ["verify-and-exercise"], ["exercise"]],
-  ["background-job-delivery-continuation.yml", queue, ["continue-and-close"], ["continue"]],
-  [d1Baseline, d1, ["bootstrap", "readback"], ["bootstrap", "readback"]],
-  [d1Exercise, d1, [deployJob], ["exercise", "continue"]],
-  [combined, deployment, ["staging"], ["baseline", "exercise", "recover", "reconcile"], true],
-].map(([workflow, environment, jobs, cases, workflowMode = false]) => [workflow, { environment, jobs, cases, workflowMode }]));
+  ["compatibility-proof.yml", shared, [deployJob], ["deploy", "recover"],
+    withinProtection("The protected job owns the prepared deployment and recovery paths.")],
+  [analytics, integration, ["certify"], ["exercise", "cleanup"],
+    withinProtection("The protected analytics job owns the exact provider journey and cleanup."), true],
+  [observability, integration, [deployJob], ["exercise", "cleanup", "reconcile", "baseline"],
+    withinProtection("The protected job binds the retained Worker, provider checks and recovery."), true],
+  [calendly, integration, [deployJob], ["exercise"], { split: false,
+    scopes: ["contracts", "analytics", "contact", "booking-and-multilingual", "app-transitions", "foundation-optionals"] }],
+  [web3forms, integration, [deployJob], ["exercise"], web3formsQualification],
+  [clarityCertificationWorkflow, integration, [deployJob], ["exercise"], manualClarityQualification],
+  [standingWorkflow, standingEnvironment, ["exercise", "verify-closure"], ["exercise"], { standing: true }],
+  [clarityPreflight, integration, ["inspect-preflight"], ["inspect"],
+    withinProtection("The diagnostic inspects the exact protected Worker and provider scope.")],
+  ["synthetic-client-journey.yml", synthetic, [deployJob], ["exercise"],
+    withinProtection("The protected job owns the synthetic candidate preparation and journey.")],
+  [topology, queue, ["inspect-topology"], ["inspect"], withinProtection("The job inspects protected Queue topology.")],
+  [queueExercise, queue, ["verify-and-exercise"], ["exercise"],
+    withinProtection("The protected job verifies the Queue candidate and effects.")],
+  ["background-job-delivery-continuation.yml", queue, ["continue-and-close"], ["continue"],
+    withinProtection("Continuation reconciles protected Queue effects and closes the exact deployment.")],
+  [d1Baseline, d1, ["bootstrap", "readback"], ["bootstrap", "readback"],
+    withinProtection("The baseline and readback require the exact protected database.")],
+  [d1Exercise, d1, [deployJob], ["exercise", "continue"],
+    { jobs: [{ name: "qualify", steps: ["Verify the native scheduled witness and closed HTTP paths"] }] }],
+  [combined, deployment, ["staging"], ["baseline", "exercise", "recover", "reconcile"],
+    withinProtection("The protected job owns the release artifact and recovery of the exact provider resources."), true],
+].map(([workflow, environment, jobs, cases, qualification, workflowMode = false]) =>
+  [workflow, { environment, jobs, cases, qualification, workflowMode }]));
 
 export const activeStatuses = ["queued", "requested", "waiting", "in_progress", "pending"];
 
@@ -227,16 +245,51 @@ function deploymentCase(mode, inputs, revision) {
   return requirements;
 }
 
-function requireClarityArchives(inventory, artifacts) {
+function requireExactArchives(inventory, artifacts) {
   for (const { id, name, digest } of artifacts) {
     const matching = inventory.filter(item => item?.id === id || item?.name === name);
     if (matching.length !== 1 || matching[0].id !== id || matching[0].name !== name || matching[0].digest !== digest) {
-      throw new Error("CLARITY_STAGING_PREDECESSOR_INVALID");
+      throw new Error("STAGING_ARCHIVE_BINDING_INVALID");
     }
   }
 }
 
-function clarityCase(mode, inputs, { scopeSha256, revision }) {
+function manualClosureRequirement(consumer, producer, inputs, descriptor) {
+  const source = manualStagingSource(producer);
+  const artifacts = [descriptor.parkedArtifact, descriptor.closureArtifact].map(({ id, sha256 }, index) =>
+    ({ id, name: source.artifacts[index], digest: "sha256:" + sha256 }));
+  const bind = ["scope_sha256", "predecessor_evidence"];
+  if (Object.hasOwn(inputs, "predecessor_workflow")) bind.push("predecessor_workflow");
+  if ((consumer === web3forms || producer === web3forms) && Object.hasOwn(inputs, "allow_same_revision")) {
+    bind.push("allow_same_revision");
+  }
+  return {
+    name: source.prerequisite, bind,
+    runs: [{
+      workflow: producer, id: descriptor.runId, revision: descriptor.headSha, manualPredecessor: true,
+      conclusions: ["success", "failure"], strictAncestor: inputs.allow_same_revision !== true, artifacts,
+      validateArtifactInventory(inventory) {
+        requireExactArchives(inventory, artifacts);
+      },
+      validateHistoricalRun(item, context) {
+        verifyManualPredecessorRun(item, { ...context, consumer, descriptor, allowSameRevision: inputs.allow_same_revision }, producer);
+      },
+    }],
+  };
+}
+
+function scopedWeb3FormsCase(inputs, { scopeSha256 }) {
+  if (inputs.scope_sha256 !== scopeSha256) return undefined;
+  try {
+    const producer = selectedPredecessorWorkflow(inputs.predecessor_workflow, web3forms);
+    const descriptor = parseManualPredecessorEvidence(inputs.predecessor_evidence, web3forms);
+    return [manualClosureRequirement(web3forms, producer, inputs, descriptor), { name: "web3forms-form" }];
+  } catch {
+    return undefined;
+  }
+}
+
+function clarityCase(workflow, mode, inputs, { scopeSha256, revision }) {
   if (inputs.scope_sha256 !== scopeSha256 || !/^[a-f0-9]{64}$/u.test(inputs.scope_sha256 ?? "") ||
       typeof inputs.allow_same_revision !== "boolean" ||
       (inputs.inspect_provider_tag === true && inputs.inspect_application_documents === true) ||
@@ -245,31 +298,17 @@ function clarityCase(mode, inputs, { scopeSha256, revision }) {
         (inputs.inspect_application_documents !== true || inputs.inspect_provider_tag !== false))) return undefined;
   let descriptor;
   let reconciliation;
+  let producer;
   try {
-    descriptor = parseClarityPredecessorEvidence(inputs.predecessor_evidence);
+    descriptor = parseManualPredecessorEvidence(inputs.predecessor_evidence, workflow);
+    producer = selectedPredecessorWorkflow(inputs.predecessor_workflow, workflow);
     reconciliation = parseClarityReconciliationEvidence(inputs.reconciliation_evidence,
       inputs.predecessor_evidence, revision, inputs.allow_same_revision);
   } catch {
     return undefined;
   }
-  if (reconciliation && mode !== "exercise") return undefined;
-  const artifacts = [descriptor.parkedArtifact, descriptor.closureArtifact].map(({ id, sha256 }, index) =>
-    ({ id, name: clarityPredecessorArtifacts[index], digest: "sha256:" + sha256 }));
-  const requirement = {
-    name: "clarity-closure",
-    bind: ["scope_sha256", "predecessor_evidence"],
-    runs: [{
-      workflow: clarityCertificationWorkflow, id: descriptor.runId, revision: descriptor.headSha,
-      conclusions: ["success", "failure"], strictAncestor: !inputs.allow_same_revision, artifacts,
-      validateArtifactInventory(inventory) {
-        requireClarityArchives(inventory, artifacts);
-      },
-      validateHistoricalRun(item, context) {
-        verifyClarityPredecessorRun(item, { ...context, descriptor, allowSameRevision: inputs.allow_same_revision });
-      },
-    }],
-  };
-  const requirements = [requirement];
+  if (reconciliation && (mode !== "exercise" || producer !== clarityCertificationWorkflow)) return undefined;
+  const requirements = [manualClosureRequirement(workflow, producer, inputs, descriptor)];
   if (reconciliation) {
     const { runId, headSha, preparationArtifact: { id, sha256 } } = reconciliation;
     const prepared = [{ id, name: clarityPreparationArtifact, digest: "sha256:" + sha256 }];
@@ -281,7 +320,7 @@ function clarityCase(mode, inputs, { scopeSha256, revision }) {
       runs: [{
         workflow: clarityCertificationWorkflow, id: runId, revision: headSha, strictAncestor: true,
         conclusions: ["failure"], artifacts: prepared,
-        validateArtifactInventory(inventory) { requireClarityArchives(inventory, prepared); },
+        validateArtifactInventory(inventory) { requireExactArchives(inventory, prepared); },
         validateHistoricalRun(item, context) { verifyClarityReconciliationRun(item, { ...context, reconciliation }); },
       }],
     });
@@ -307,12 +346,19 @@ export function liveTestCase(workflow, mode, inputs, times) {
     case calendly:
       requirements = calendlyCase(inputs);
       break;
-    case web3forms:
-      requirements = [{ name: "calendly-closure", runs: [fixedCalendly] }, { name: "web3forms-form" }];
+    case web3forms: {
+      const { allow_same_revision: allowSameRevision } = inputs;
+      if (allowSameRevision !== undefined && typeof allowSameRevision !== "boolean") return undefined;
+      const scoped = allowSameRevision === true ||
+        ["scope_sha256", "predecessor_evidence", "predecessor_workflow"].some(name => Object.hasOwn(inputs, name));
+      requirements = scoped
+        ? scopedWeb3FormsCase(inputs, times)
+        : [{ name: "calendly-closure", runs: [fixedCalendly] }, { name: "web3forms-form" }];
       break;
+    }
     case clarityCertificationWorkflow:
     case clarityPreflight:
-      requirements = clarityCase(mode, inputs, times);
+      requirements = clarityCase(workflow, mode, inputs, times);
       break;
     case "synthetic-client-journey.yml":
       if (!/^[a-f0-9]{32}$/u.test(inputs.cloudflare_web_analytics_site_token)) return undefined;
@@ -361,6 +407,10 @@ function deploymentTitle(mode, authority) {
 }
 
 // The owning runners refuse duplicate dispatches even if the other run has completed.
+export function scopedManualRoute(workflow, inputs) {
+  return clarityWorkflows.includes(workflow) || (workflow === web3forms && inputs?.scope_sha256 !== undefined);
+}
+
 export function runHistories({ context, request, inputs }) {
   const { workflow, case: mode, revision } = context;
   const current = request.dispatch ? [{ id: request.dispatch.runId, revision }] : [];
@@ -376,9 +426,8 @@ export function runHistories({ context, request, inputs }) {
       { workflow, query: { branch: "main" }, expected: current },
     ];
   }
-  if (clarityWorkflows.includes(workflow)) return clarityWorkflows.map(name => ({
-    workflow: name, query: { head_sha: revision }, title: clarityRunTitle(inputs.scope_sha256),
-    expected: name === workflow ? current : [],
+  if (scopedManualRoute(workflow, inputs)) return manualHistoryTitles(workflow, inputs.scope_sha256).map(rule => ({
+    ...rule, query: { head_sha: revision }, expected: rule.workflow === workflow ? current : [],
   }));
   if (workflow === combined) return [{
     workflow, query: { head_sha: revision, created: request.scope.startsAt + ".." + request.scope.endsAt },
