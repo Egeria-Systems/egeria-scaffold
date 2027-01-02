@@ -26,7 +26,7 @@ import {
   pathIdentityMatches,
   readPathIdentity,
 } from "./lib/isolated-process.mjs";
-import { isPassingDependencyAudit, runDependencyAudit } from "./lib/dependency-audit.mjs";
+import { isPassingDependencyAudit, reportDependencyAudit, runDependencyAudit } from "./lib/dependency-audit.mjs";
 import { inspectAppEffectBuild, inspectEffectSourceBoundary } from "./verify-app-transition-visuals.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -1242,9 +1242,8 @@ export function parseVerificationArguments(arguments_) {
 
 function requireVerificationOptions(options) {
   if (
-    options === null ||
-    typeof options !== "object" ||
-    Object.keys(options).length !== 1 ||
+    !(hasExactFields(options, ["includeVisual"]) ||
+      (hasExactFields(options, ["includeVisual", "reportAudit"]) && options.reportAudit === true)) ||
     typeof options.includeVisual !== "boolean"
   ) {
     fail("VERIFICATION_OPTION_INVALID");
@@ -2471,12 +2470,13 @@ async function verifySourcesWithAdapters(
       for (const command of commands) {
         try {
           const operation = verificationOperation(command.failureCode, command.arguments);
-          const disposition = operation === "worker-integration" && !hasWorkerIntegration ? "inapplicable" : "passed";
+          const disposition = operation === "dependency-audit" && options.reportAudit ? "reported" :
+            operation === "worker-integration" && !hasWorkerIntegration ? "inapplicable" : "passed";
           await observeFixedOperation(timings, fixture, operation, async () => {
             if (command.failureCode === "DEPENDENCY_AUDIT_FAILED" && admittedAudit) {
               const audit = await runExpectedCommand(admittedAudit,
                 commandInput(command.arguments), command.failureCode);
-              if (!isPassingDependencyAudit(audit)) fail(command.failureCode);
+              if (!options.reportAudit && !isPassingDependencyAudit(audit)) fail(command.failureCode);
               auditDispositions.push({ fixture, ...audit });
             } else {
               const output = await runExpectedCommand(adapters.runCommand, commandInput(command.arguments), command.failureCode);
@@ -2562,9 +2562,8 @@ async function verifySourcesWithAdapters(
     profiles: [
       ...new Set(selectedSources.map(({ contract }) => contract.profile)),
     ],
-    checks: visualVerificationExecuted
-      ? [...verificationChecks, visualVerificationCheck]
-      : verificationChecks,
+    checks: (visualVerificationExecuted ? [...verificationChecks, visualVerificationCheck] : verificationChecks)
+      .filter(check => !options.reportAudit || check !== "dependency-audit"),
   };
 }
 
@@ -2574,7 +2573,7 @@ export function verifyGeneratedSkeletons(options = defaultVerificationOptions) {
       captureVisualArtifacts: captureVisualFailureArtifacts,
       createOwner: createGeneratedFixtureOwner,
       runCommand: defaultRunCommand,
-      runAudit: runDependencyAudit,
+      runAudit: options?.reportAudit ? reportDependencyAudit : runDependencyAudit,
     },
     options,
   );
@@ -2747,6 +2746,7 @@ export function verifyGeneratedProject(
       captureVisualArtifacts: captureVisualFailureArtifacts,
       createOwner: createGeneratedFixtureOwner,
       runCommand: defaultRunCommand,
+      runAudit: reportDependencyAudit,
     },
     expectedProjectName,
     options,
@@ -2764,7 +2764,8 @@ export async function verifyGeneratedProjectForTesting(
   requireVerificationOptions(options);
   const contract = contractForGeneratedProject(identifier, expectedProjectName);
   const source = await sourceForRoot(root, contract);
-  return verifySourcesWithAdapters(adapters, [source], options);
+  if (options.reportAudit && typeof adapters.runAudit !== "function") fail("VERIFICATION_ADAPTER_INVALID");
+  return verifySourcesWithAdapters(adapters, [source], options, options.reportAudit ? adapters.runAudit : undefined);
 }
 
 export function formatGeneratedFixtureFailure(error) {
@@ -2952,7 +2953,8 @@ export async function verifyApplicationEnvironmentProjectForTesting(root, adapte
 async function runMain() {
   try {
     const options = parseVerificationArguments(process.argv.slice(2));
-    const result = await verifyGeneratedSkeletons(options);
+    const result = await verifyGeneratedSkeletons(process.env.EGERIA_REPORT_DEPENDENCY_AUDIT === "true"
+      ? { ...options, reportAudit: true } : options);
     process.stdout.write(`${JSON.stringify(result)}\n`);
   } catch (error) {
     process.stderr.write(

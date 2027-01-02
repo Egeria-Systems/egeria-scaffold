@@ -497,6 +497,26 @@ test("each authored code context names its test runner, command, and evidence bo
 
 const withVerificationGit = command => `sh packages/builder-core/templates/common/application-environments/apps/web/scripts/prepare-ci-git.sh ${command}`;
 
+function assertAuditUpload(job, name, condition = "always()") {
+  const uploads = job.steps.filter(step => step.id === "audit_upload");
+  assert.equal(uploads.length, 1);
+  const [upload] = uploads;
+  assert.equal(upload.uses, "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a");
+  assert.equal(upload.if, condition);
+  assert.equal(upload["continue-on-error"], true);
+  assert.deepEqual(upload.with, {
+    name: name + "-attempt-${{ github.run_attempt }}",
+    path: "generated-visual-artifacts/dependency-audit/",
+    "if-no-files-found": "warn",
+    "include-hidden-files": false,
+    "retention-days": 7,
+  });
+  const warning = job.steps[job.steps.indexOf(upload) + 1];
+  assert.equal(warning.if, "always() && steps.audit_upload.outcome == 'failure'");
+  assert.equal(warning["continue-on-error"], undefined);
+  assert.equal(warning.run, 'echo "::warning::Dependency audit evidence upload failed."');
+}
+
 function workflowCommands(job) {
   return job.steps
     .flatMap(({ run }) => (typeof run === "string" ? [run] : []))
@@ -815,7 +835,7 @@ function assertConsolidatedRepositoryQualityWorkflow(source, workflow) {
   });
   const retainedFixtureCommand = withVerificationGit('node scripts/verify-generated-skeletons.mjs --visual --shard="$EGERIA_GENERATED_FIXTURE_SHARD"');
   const completeFixtureCommand = withVerificationGit("pnpm run test:generated-fixtures");
-  const determinismCommand = withVerificationGit('node --test --test-name-pattern="^(compiled project generation matches every committed fixture identifier|generated app enforces the installed released provider boundaries)$" tests/generated-fixtures/determinism.test.mjs');
+  const determinismCommand = withVerificationGit('node --test --test-reporter=spec --test-name-pattern="^(compiled project generation matches every committed fixture identifier|generated app enforces the installed released provider boundaries)$" tests/generated-fixtures/determinism.test.mjs');
   const generatedCommands = {
     "generated-project-fixtures": ["pnpm run build:builder", retainedFixtureCommand],
     "generated-determinism-fixtures": ["pnpm run build:builder", completeFixtureCommand, determinismCommand],
@@ -838,7 +858,8 @@ function assertConsolidatedRepositoryQualityWorkflow(source, workflow) {
     }
     const checkout = job.steps.find(({ uses }) => uses?.startsWith("actions/checkout@"));
     assert.deepEqual(checkout.with, { "persist-credentials": false }, identifier);
-    const runSteps = job.steps.filter(({ run }) => run);
+    const auditUpload = job.steps.findIndex(step => step.id === "audit_upload");
+    const runSteps = job.steps.filter((step, index) => step.run && (auditUpload < 0 || index !== auditUpload + 1));
     if (identifier === "generated-determinism-fixtures") {
       const diagnosticStep = runSteps[0];
       assert.ok(diagnosticStep);
@@ -868,7 +889,7 @@ function assertConsolidatedRepositoryQualityWorkflow(source, workflow) {
       assert.equal(step.if, condition, step.name);
       assert.equal(Object.hasOwn(step, "continue-on-error"), false, identifier);
     }
-    const artifactUploads = job.steps.filter(({ uses }) => uses?.startsWith("actions/upload-artifact@"));
+    const artifactUploads = job.steps.filter(step => step.uses?.startsWith("actions/upload-artifact@") && step.id !== "audit_upload");
     if (identifier === "generated-determinism-fixtures") {
       assert.equal(artifactUploads.length, 1);
       assert.deepEqual(artifactUploads[0], {
@@ -924,22 +945,29 @@ function assertConsolidatedRepositoryQualityWorkflow(source, workflow) {
       "retention-days": 7,
     },
   });
-  const auditIndex = generatedProjectSteps.findIndex(
-    ({ name }) => name === "Retain raw dependency audits and security exception dispositions",
-  );
-  assert.ok(auditIndex > visualVerificationIndex);
-  assert.deepEqual(generatedProjectSteps[auditIndex], {
-    name: "Retain raw dependency audits and security exception dispositions",
-    if: "always()",
-    uses: "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
-    with: {
-      name: "generated-dependency-audits-${{ matrix.shard }}-attempt-${{ github.run_attempt }}",
-      path: "generated-visual-artifacts/dependency-audit/",
-      "if-no-files-found": "ignore",
-      "include-hidden-files": false,
-      "retention-days": 7,
-    },
-  });
+  for (const [identifier, commands, name, condition] of [
+    ["generated-project-fixtures", [retainedFixtureCommand], "generated-dependency-audits-${{ matrix.shard }}"],
+    ["generated-determinism-fixtures", [completeFixtureCommand, determinismCommand],
+      "installed-dependency-audits-${{ matrix.shard }}", "always() && matrix.shard == 3"],
+    ["app-transition-visuals", [withVerificationGit("pnpm run verify:app-transition-visuals"),
+      withVerificationGit("pnpm run verify:app-transition-visuals -- --candidates")], "app-transition-dependency-audits"],
+  ]) {
+    const job = workflow.jobs[identifier];
+    assertAuditUpload(job, name, condition);
+    const uploadIndex = job.steps.findIndex(step => step.id === "audit_upload");
+    for (const command of commands) {
+      const verification = job.steps.find(step => step.run === command);
+      assert.equal(verification.env?.EGERIA_REPORT_DEPENDENCY_AUDIT, "true");
+      assert.equal(verification["continue-on-error"], undefined);
+      assert.ok(job.steps.indexOf(verification) < uploadIndex);
+    }
+  }
+  for (const job of Object.values(workflow.jobs)) {
+    assert.equal(job["continue-on-error"], undefined);
+    for (const step of job.steps) {
+      assert.doesNotMatch(step.run ?? "", /\b(?:pnpm|npm|yarn)\b[^\n]*\baudit\b(?! signatures)/u);
+    }
+  }
   for (const command of [
     "pnpm --filter @egeria-systems/nextjs-cloudflare-proof run lint",
     "pnpm --filter @egeria-systems/nextjs-cloudflare-proof run typecheck",
@@ -1032,21 +1060,20 @@ function assertConsolidatedRepositoryQualityWorkflow(source, workflow) {
   }
 
   const dependencySteps = workflow.jobs["dependency-review"].steps;
-  assert.equal(dependencySteps.length, 1);
-  const [dependencyReview] = dependencySteps;
-  assert.equal(
-    isPinnedGitHubActionReference(
-      dependencyReview.uses,
-      "actions/dependency-review-action",
-    ),
-    true,
-  );
+  assert.equal(dependencySteps.length, 2);
+  const [dependencyReview, warning] = dependencySteps;
+  assert.equal(dependencyReview.uses, "actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294");
+  assert.equal(dependencyReview.id, "review");
   assert.equal(dependencyReview.if, undefined);
-  assert.equal(dependencyReview["continue-on-error"], undefined);
+  assert.equal(dependencyReview["continue-on-error"], true);
+  assert.ok(dependencyReview["timeout-minutes"] < workflow.jobs["dependency-review"]["timeout-minutes"]);
   assert.deepEqual(dependencyReview.with, {
-    "fail-on-severity": "moderate",
+    "warn-only": true,
     "fail-on-scopes": "runtime, development",
   });
+  assert.equal(warning.if, "always() && steps.review.outcome == 'failure'");
+  assert.match(warning.run, /::warning::.*incomplete/iu);
+  assert.match(warning.run, /GITHUB_STEP_SUMMARY/u);
 }
 
 test("Dependabot groups weekly GitHub Actions version updates", async () => {
@@ -1083,6 +1110,14 @@ test("ordinary repository CI exposes stable fail-safe quality jobs", async () =>
   assertConsolidatedRepositoryQualityWorkflow(source, workflow);
 
   const negativeCases = [
+    {
+      name: "dependency review hides a fatal error behind the tolerated conclusion",
+      mutateWorkflow(candidate) { candidate.jobs["dependency-review"].steps[1].if = "steps.review.conclusion == 'failure'"; },
+    },
+    {
+      name: "new blocking vulnerability audit in verification",
+      mutateWorkflow(candidate) { candidate.jobs["compatibility-proof"].steps.push({ run: "pnpm audit" }); },
+    },
     {
       name: "unsafe event interpolation",
       mutateWorkflow(candidate) {
@@ -1224,7 +1259,7 @@ test("ordinary repository CI exposes stable fail-safe quality jobs", async () =>
       });
       const forbiddenProperties = [
         ["if", "false"],
-        ["continue-on-error", identifier === "generated-determinism-fixtures" && step.id === "git_prerequisite" ? false : true],
+        ["continue-on-error", !step["continue-on-error"]],
       ];
       for (const [property, value] of forbiddenProperties) {
         negativeCases.push({
@@ -1274,7 +1309,7 @@ test("ordinary repository CI exposes stable fail-safe quality jobs", async () =>
       name: `${identifier} duplicate verification`,
       mutateWorkflow(candidate) {
         const steps = candidate.jobs[identifier].steps;
-        steps.push(structuredClone(steps.filter(({ run }) => run).at(-1)));
+        steps.push(structuredClone(steps.findLast(step => step.run?.startsWith(withVerificationGit("")))));
       },
     });
   }
@@ -1289,7 +1324,7 @@ test("ordinary repository CI exposes stable fail-safe quality jobs", async () =>
       name: `${identifier} wrong command owner`,
       mutateWorkflow(candidate) {
         const steps = candidate.jobs[identifier].steps;
-        const command = steps.filter(({ run }) => run).at(-1);
+        const command = steps.findLast(step => step.run?.startsWith(withVerificationGit("")));
         steps.splice(steps.indexOf(command), 1);
         candidate.jobs["generated-project-fixtures"].steps.push(command);
       },
@@ -3050,6 +3085,9 @@ test("the Clarity workflow cannot deploy without its compiled checks, exact pred
     assert.equal(step["continue-on-error"], undefined, step.name);
     if (secrets.has(step.name) && step.name !== "Close protected Worker route") assert.equal(step.if, undefined, step.name);
   }
+  assert.equal(steps["Audit generated dependencies"].id, "generated-audit");
+  assert.equal(steps["Audit generated dependencies"].run, 'pnpm --dir "$CERTIFICATION_ROOT" audit --audit-level moderate');
+  assert.equal(steps["Prepare staging artifact"].env.CLARITY_GENERATED_AUDIT, "${{ steps.generated-audit.outcome }}");
   assert.equal(steps["Test controlled preview"].if, undefined);
   assert.equal(steps["Test controlled preview"].env.CLARITY_STAGING_MODE, "controlled");
   assert.equal(steps["Test controlled preview"].env.DEPLOY_URL, undefined);
@@ -6255,6 +6293,48 @@ test("the native Queue certification has one headless protected job and a narrow
   assert.ok(/^## Protected headless Queue staging$/mu.test(policy), "missing Queue staging policy");
 });
 
+
+test("D1 qualification continues after a failed advisory scan but deployment still requires its own audit", async t => {
+  const { jobs } = parse(await readRepositoryFile(".github/workflows/application-persistence-certification.yml"));
+  const graphStep = job => job.steps.find(step => step.name === "Verify the generated dependency graph");
+  const qualify = graphStep(jobs.qualify);
+  const deploy = graphStep(jobs["verify-and-deploy"]);
+  for (const step of [qualify, deploy]) {
+    assert.equal(step["continue-on-error"], undefined);
+    assert.equal(step.if, undefined);
+  }
+  assertAuditUpload(jobs.qualify, "persistence-dependency-audits");
+  const root = await mkdtemp(join(tmpdir(), "persistence-audit-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const project = join(root, "application-persistence-certification/project");
+  await mkdir(project, { recursive: true });
+  await mkdir(join(root, "scripts/lib"), { recursive: true });
+  for (const file of ["dependency-audit.mjs", "isolated-process.mjs"]) {
+    await copyFile(join(repositoryRoot, "scripts/lib", file), join(root, "scripts/lib", file));
+  }
+  for (const file of ["pnpm-lock.yaml", "pnpm-workspace.yaml"]) await writeFile(join(project, file), "synthetic");
+  await writeFile(join(root, "pnpm"), `#!/bin/sh
+if [ "$1" = --dir ]; then cd "$2" || exit 9; shift 2; fi
+printf '%s\\n' "$*" >> calls
+case "$*" in
+  "audit signatures") exit 17 ;;
+  audit*) exit 23 ;;
+esac
+`, { mode: 0o700 });
+  const run = async (step, expected) => {
+    await writeFile(join(project, "calls"), "");
+    await assert.rejects(execFileAsync("/bin/bash", ["-eo", "pipefail", "-c", step.run], {
+      cwd: root, env: { PATH: root + ":" + process.env.PATH, RUNNER_TEMP: root, GITHUB_STEP_SUMMARY: join(root, "summary"),
+        GITHUB_SHA: "a".repeat(40), GITHUB_RUN_ID: "123", GITHUB_RUN_ATTEMPT: "2" },
+    }), { code: expected });
+    return (await readFile(join(project, "calls"), "utf8")).trim().split("\n");
+  };
+  const prerequisites = ["install --frozen-lockfile", "peers check"];
+  assert.deepEqual(await run(qualify, 17), [...prerequisites, "audit --audit-level info --json", "audit signatures"]);
+  assert.match(await readFile(join(root, "summary"), "utf8"), /audit incomplete.*23.*123\/2.*a{40}/iu);
+  assert.deepEqual(await run(deploy, 23), [...prerequisites, "audit --audit-level moderate"]);
+  assert.ok(jobs.qualify.steps.some(step => step.run?.includes("run test:integration:bindings")));
+});
 
 test("D1 certification gives only its isolated protected job access to separate narrow credentials", async () => {
   const workflow = parse(await readRepositoryFile(".github/workflows/application-persistence-certification.yml"));

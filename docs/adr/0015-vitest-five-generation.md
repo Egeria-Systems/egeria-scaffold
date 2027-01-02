@@ -40,7 +40,7 @@ The successor originally retained installed schema-2 projects on Next.js `16.4.1
 
 ### Temporary picomatch CI exception
 
-During PR #177, the user authorized a temporary CI exception for the [picomatch advisory](https://github.com/advisories/GHSA-fc5q-39xc-vjpf) on five exact generated dependency graphs. It expired on November 21, 2026. The earlier braces allowance expired on October 10, 2026. The [original policy](https://github.com/Egeria-Systems/egeria-scaffold/blob/117ab777030c4d0fd1b92f2ec774b53b51ca12fe/scripts/dependency-audit-exception.json) records the exact scope and limits. Current fixed-fixture and transition-visual checks retain native audit evidence and reject findings at moderate severity or higher. GitHub dependency review keeps the same threshold and dependency scopes.
+During PR #177, the user authorized a temporary CI exception for the [picomatch advisory](https://github.com/advisories/GHSA-fc5q-39xc-vjpf) on five exact generated dependency graphs. It expired on November 21, 2026. The earlier braces allowance expired on October 10, 2026. The [original policy](https://github.com/Egeria-Systems/egeria-scaffold/blob/117ab777030c4d0fd1b92f2ec774b53b51ca12fe/scripts/dependency-audit-exception.json) records the exact scope and limits. The former moderate threshold for CI was superseded by [dependency audit reporting](#dependency-audit-reporting).
 
 ### Proof ESLint alignment
 
@@ -121,9 +121,27 @@ This policy supersedes the fresh selection in [Schema-2 minimatch security renew
 | Miniflare `5.20261006.0-alpha` | `ws@8.23.4` | [GHSA-8862-65x6-997w](https://github.com/advisories/GHSA-8862-65x6-997w) and [GHSA-25qv-j4h4-x525](https://github.com/advisories/GHSA-25qv-j4h4-x525) |
 | js-yaml 4.x below `4.3.3` | `js-yaml@4.3.3` | [GHSA-2xrw-5p2q-h55j](https://github.com/advisories/GHSA-2xrw-5p2q-h55j) |
 
-Register the unchanged [unbundled entry patch](#generated-glob-and-cross-spawn-security-successor) for Glob `15.0.5` so both module formats use the separately resolved minimatch `11.0.25`. The root graph selects path-scurry `4.1.8`. Generated graphs retain time-based resolution and select `4.1.2`. Keep the 1,440-minute release age, peer checks, script permissions, registry signatures and moderate audit threshold. The [low-severity Glob advisory](https://github.com/advisories/GHSA-w4g8-mp59-hhc3) still applies to this pin. Do not rely on `childrenIgnored` to enforce access restrictions.
+Register the unchanged [unbundled entry patch](#generated-glob-and-cross-spawn-security-successor) for Glob `15.0.5` so both module formats use the separately resolved minimatch `11.0.25`. The root graph selects path-scurry `4.1.8`. Generated graphs retain time-based resolution and select `4.1.2`. Keep the 1,440-minute release age, peer checks, script permissions and registry signatures. The moderate audit threshold applies to local qualification for this renewal. [Dependency audit reporting](#dependency-audit-reporting) governs CI and protected actions. The [low-severity Glob advisory](https://github.com/advisories/GHSA-w4g8-mp59-hhc3) still affects this pin and remains open for [preproduction remediation](#preproduction-dependency-remediation). Do not rely on `childrenIgnored` to enforce access restrictions.
 
 Each of the six recipe families gains one seed per Standards cohort. Site with foundation and App share identical locks within a cohort. Retain all 84 previous seeds for installed projects. Preserve the installed workspace, lock and patch registration during reconstruction and eligible lifecycle changes. Reject crossed managed pairs before writing. A compatible custom lock remains readable, while a recipe change still requires exact source seed bytes. Installed projects need a separate migration to receive these fixes.
+
+## Dependency audit reporting
+
+From 2026-12-31, every dependency vulnerability audit in Scaffold verification CI reports warnings. This permanent decision supersedes the blocking Dependency Review threshold in [the source plan](../roadmaps/2026-08-04-nextjs-boilerplate-builder-best-reconciled-plan.md#19-cicd-and-deployment). It applies to selected draft and ready pull requests, main pushes, credential-free qualification and future audits, including generated CI. Keep the existing check selection. Use the [shared reporter](../../scripts/lib/dependency-audit.mjs) or equivalent isolated reporting for a different scanner.
+
+Distinguish no findings, findings of any severity and an incomplete audit. Warn on findings, outages, timeouts, malformed or missing results, changed or unverifiable inputs and reporting failures. Continue independent checks. Preserve native outcomes, input fingerprints and sanitized evidence with the producing run. Keep GitHub Dependency Review for runtime and development changes. Its warning setting also affects license findings. Enforce any future blocking license or package policy separately.
+
+Frozen installs, dependency sources, lock integrity, peers, registry signatures, builds, tests and visual comparisons retain their own failure outcomes. Successful CI cannot supply strict audit evidence for deployment, publication, release or production acceptance. Protected actions still need their own evidence for the exact candidate and their existing authorization. [Enforcement and producers](../architecture/enforcement-map.md#repository-quality-selection)
+
+### Preproduction dependency remediation
+
+Complete these repairs at the end of Scaffold implementation, before production. Verify supported fixes on the root and proof workspace and all affected fresh and installed graphs, including the [separate bundled dependency obligation](#schema-2-nextjs-and-undici-security-renewal). Retain release age, frozen lock, peer, signature, native audit and runtime verification. Track later findings through the same dependency maintenance and release review.
+
+| Installed dependency | Advisory evidence | Repair to verify |
+| --- | --- | --- |
+| `ws@8.23.0` | High [GHSA-rx28-c24h-x234](https://github.com/advisories/GHSA-rx28-c24h-x234), [GHSA-w7p6-25gg-jppr](https://github.com/advisories/GHSA-w7p6-25gg-jppr), [GHSA-25qv-j4h4-x525](https://github.com/advisories/GHSA-25qv-j4h4-x525), [GHSA-8862-65x6-997w](https://github.com/advisories/GHSA-8862-65x6-997w) | `8.23.4` or a compatible secured successor |
+| `glob@14.0.6` | Moderate [GHSA-c2rc-mfgr-7g6v](https://github.com/advisories/GHSA-c2rc-mfgr-7g6v), [GHSA-hp5p-9wvv-f553](https://github.com/advisories/GHSA-hp5p-9wvv-f553), [GHSA-ph72-6qx5-m2gq](https://github.com/advisories/GHSA-ph72-6qx5-m2gq). Low [GHSA-w4g8-mp59-hhc3](https://github.com/advisories/GHSA-w4g8-mp59-hhc3) | Check `15.0.14` or a compatible secured successor with OpenNext, node-minify and the version-pinned patch |
+| `js-yaml@4.3.2` | High [GHSA-2xrw-5p2q-h55j](https://github.com/advisories/GHSA-2xrw-5p2q-h55j) | `4.3.3` or a compatible secured successor |
 
 ## Context
 

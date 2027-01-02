@@ -528,13 +528,20 @@ test("generated app enforces the installed released provider boundaries", async 
     }
     assert.deepEqual(snapshots[1], snapshots[0]);
 
-    const verification = await verifyGeneratedProject(roots[0], identifier);
+    const reportAudit = process.env.EGERIA_REPORT_DEPENDENCY_AUDIT === "true";
+    const verification = await verifyGeneratedProject(roots[0], identifier, undefined,
+      reportAudit ? { includeVisual: false, reportAudit: true } : undefined);
+    if (reportAudit) {
+      assert.equal(verification.checks.includes("dependency-audit"), false);
+      assert.deepEqual(verification.auditDispositions.map(audit => audit.fixture), [identifier]);
+      assert.ok(["no-findings", "findings", "incomplete"].includes(verification.auditDispositions[0].status));
+    } else assert.ok(verification.checks.includes("dependency-audit"));
     assert.equal(verification.ok, true);
     assert.deepEqual(verification.fixtures, [identifier]);
     assert.deepEqual(verification.workerIntegration, { executed: [identifier], skipped: [] });
     assert.deepEqual(verification.bindingIntegration, { executed: [identifier], skipped: [] });
     assert.deepEqual(verification.appBuildEvidence.map(evidence => [evidence.fixture, evidence.effect.version]), [[identifier, "4.0.0-rc.112"]]);
-    for (const check of ["frozen-install", "peer-dependencies", "dependency-audit", "registry-signatures", "lint",
+    for (const check of ["frozen-install", "peer-dependencies", "registry-signatures", "lint",
       "cloudflare-types", "typecheck", "unit-tests", "component-tests", "next-build", "opennext-build"]) {
       assert.ok(verification.checks.includes(check), check);
     }

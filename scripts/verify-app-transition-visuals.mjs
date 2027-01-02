@@ -8,7 +8,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
-import { isPassingDependencyAudit, runDependencyAudit } from "./lib/dependency-audit.mjs";
+import { isPassingDependencyAudit, reportDependencyAudit, runDependencyAudit } from "./lib/dependency-audit.mjs";
 import { cleanupOwnedDirectory, createIsolatedProcessEnvironment, isolatedProcessOptions, pathIdentityMatches, readPathIdentity } from "./lib/isolated-process.mjs";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -310,7 +310,7 @@ export async function verifyAppTransitionVisuals(options, injected = {}) {
       if (options.mode === "compare") {
         for (const asset of assets.filter(({ group }) => (group === "multilingual") === subset.includes("multilingual"))) baselines[asset.viewport] = baselineContent.get(asset.identifier);
       }
-      const value = await adapters.executeCase({ subset, mode: options.mode, baselines, artifactDirectory, repositoryRoot: root, recipeVersion: options.recipeVersion, preparedProject: preparedProjects[index] });
+      const value = await adapters.executeCase({ subset, mode: options.mode, reportAudit: options.reportAudit, baselines, artifactDirectory, repositoryRoot: root, recipeVersion: options.recipeVersion, preparedProject: preparedProjects[index] });
       if (options.mode === "compare") await requireComparisonInputs(adapters, comparisonInputs);
       if (!(await pathIdentityMatches(identity))) fail("VISUAL_ROOT_CHANGED");
       if (!value.project?.files?.length || !value.influencingFingerprints?.length) fail("VISUAL_INPUT_IDENTITY_MISSING");
@@ -542,7 +542,7 @@ export async function executeAppTransitionVisualCase(input, injected = {}) {
   const fs = injected.filesystem ?? filesystem;
   const command = injected.runCommand ?? runCommand;
   if (injected.runCommand && typeof injected.runAudit !== "function") fail("VISUAL_AUDIT_ADAPTER_INVALID");
-  const audit = injected.runAudit ?? runDependencyAudit;
+  const audit = injected.runAudit ?? (input.reportAudit ? reportDependencyAudit : runDependencyAudit);
   const prepared = input.preparedProject ?? await (injected.prepareProject ?? prepareProject)(input.repositoryRoot, input.subset, input.recipeVersion);
   const { serializeProjectYaml } = await import(new URL("../packages/builder-core/dist/index.js", import.meta.url));
   const files = new Map(prepared.files.map(({ path, content }) => [path, content]));
@@ -582,7 +582,7 @@ export async function executeAppTransitionVisualCase(input, injected = {}) {
         const disposition = await audit({ executable: "pnpm", cwd: project, environment, timeout: 15 * 60 * 1000 });
         if (!(await pathIdentityMatches(identity))) fail("VISUAL_ROOT_CHANGED");
         checks.push({ name, exitCode: disposition.rawExitCode, disposition });
-        if (!isPassingDependencyAudit(disposition)) fail("VISUAL_PROJECT_CHECK_FAILED");
+        if (!input.reportAudit && !isPassingDependencyAudit(disposition)) fail("VISUAL_PROJECT_CHECK_FAILED");
       } catch (error) {
         if (error.auditDisposition) checks.push({ name, exitCode: error.auditDisposition.rawExitCode, disposition: error.auditDisposition });
         fail("VISUAL_PROJECT_CHECK_FAILED");
@@ -690,7 +690,10 @@ const executeCase = executeAppTransitionVisualCase;
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    process.stdout.write(json(await verifyAppTransitionVisuals(parseAppTransitionVisualArguments(process.argv.slice(2)))));
+    const options = parseAppTransitionVisualArguments(process.argv.slice(2));
+    process.stdout.write(json(await verifyAppTransitionVisuals({
+      ...options, reportAudit: process.env.EGERIA_REPORT_DEPENDENCY_AUDIT === "true",
+    })));
   } catch (error) {
     process.stderr.write(json({ ok: false, code: /^VISUAL_[A-Z_]+$/.test(error.message) ? error.message : "VISUAL_VERIFICATION_FAILED", ...(error.writtenPaths ? { writtenPaths: error.writtenPaths } : {}), ...(error.failureRecordUnavailable ? { failureRecordUnavailable: true } : {}) }));
     process.exitCode = 1;
