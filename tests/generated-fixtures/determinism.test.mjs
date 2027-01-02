@@ -187,7 +187,7 @@ test("current security fixtures declare corrected Next with matching installed f
   }
 });
 
-test("retained fixtures still render every original application byte using installed controls", async context => {
+test("archived fixture reconstruction preserves the original file inventories", async context => {
   const owner = await realpath(await mkdtemp(join(tmpdir(), "egeria-archived-fixtures-")));
   context.after(() => rm(owner, { recursive: true, force: true }));
   for (const { identifier } of generatedFixtureContracts) {

@@ -423,6 +423,14 @@ Use this planning order for the [17 selected foundations](2026-09-16-remaining-p
 
 The pre-P6 checkpoint governs program delivery. Help works as a standalone static site. Inbox selection uses trusted identity, persistence and an event producer independently of mail or scheduling. Private documents are a separate opt-in after the initial authenticated recipe and use independently certified private storage. CMS retains its own content, staff and data boundaries.
 
+### Early project-owned UI implementation
+
+The repository owner approved this isolated early start on 29 December 2026. The direct predecessor is the accepted `section-composition@0.3.0` fresh-scaffold outcome at `3f31583a4bcf60441976e0dc44c2edbf4885de0b`. Use exact base `main@893349275d1f761279965bac06eb754ca390d124` on `feature/project-owned-ui` in `.worktrees/project-owned-ui`.
+
+The isolated increment gives fresh portfolio, site and app projects an editable local stylesheet and consistent public sections. It may implement and verify the stylesheet, section registry, generated guide and focused checks before staging-only deployment. The owner confirmed that no project uses the current UI, so this increment omits a legacy UI mode and upgrade migration. Preserve existing lifecycle ownership and exact historical verification inputs. Application controls, the development gallery and validated branding retain their approved sequence.
+
+The current certification runs retain their reviewed revisions, including `893349275d1f761279965bac06eb754ca390d124`, and their existing owner. Coordinate with named-database work only where proposed changes reach the same paths or verification inputs. Keep this candidate isolated. Reconcile the shared fixtures and any Section Composition certification handoff on the accepted integration base with the owning streams and applicable phase gates. Obtain exact implementation-plan and verified-final-diff approval under the [review protocol](../governance/review-and-contribution.md#direct-predecessor-gate).
+
 ## P7 — Authenticated app
 
 The [owning delivery cards and certification rows](2026-09-16-remaining-program-delivery-plan.md#application-environment-acceptance) include environment configuration, composed guide/examples, negative cases and recovery at first executable delivery; existing prerequisites and phase closure remain.

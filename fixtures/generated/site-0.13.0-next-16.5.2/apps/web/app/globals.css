@@ -10,6 +10,19 @@
   --design-color-accent-contrast: #ffffff;
   --design-color-focus: #b45309;
   --design-color-line: #c5cfca;
+
+  --design-color-link: var(--design-color-accent);
+  --design-color-link-hover: var(--design-color-accent-hover);
+  --design-color-card: var(--design-color-surface);
+  --design-color-panel: var(--design-color-accent);
+  --design-color-panel-ink: var(--design-color-accent-contrast);
+  --design-color-action: var(--design-color-accent-contrast);
+  --design-color-action-ink: var(--design-color-accent);
+  --design-color-action-hover: var(--design-color-surface);
+  --design-color-action-ink-hover: var(--design-color-accent-hover);
+
+  --design-font-body: Arial, Helvetica, sans-serif;
+  --design-font-heading: var(--design-font-body);
 }
 
 @theme inline {
@@ -22,7 +35,17 @@
   --color-accent-contrast: var(--design-color-accent-contrast);
   --color-focus: var(--design-color-focus);
   --color-line: var(--design-color-line);
-  --font-sans: Arial, Helvetica, sans-serif;
+  --color-link: var(--design-color-link);
+  --color-link-hover: var(--design-color-link-hover);
+  --color-card: var(--design-color-card);
+  --color-panel: var(--design-color-panel);
+  --color-panel-ink: var(--design-color-panel-ink);
+  --color-action: var(--design-color-action);
+  --color-action-ink: var(--design-color-action-ink);
+  --color-action-hover: var(--design-color-action-hover);
+  --color-action-ink-hover: var(--design-color-action-ink-hover);
+  --font-sans: var(--design-font-body);
+  --font-heading: var(--design-font-heading);
 }
 
 * {
@@ -32,7 +55,7 @@
 html {
   background: var(--design-color-canvas);
   color: var(--design-color-ink);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--design-font-body);
   line-height: 1.5;
 }
 

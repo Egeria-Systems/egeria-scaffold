@@ -4945,6 +4945,24 @@ test("generated global styles expose the approved responsive accessibility token
       line: "#c5cfca",
     },
   );
+  const sectionRoleDefaults = {
+    link: "accent",
+    "link-hover": "accent-hover",
+    card: "surface",
+    panel: "accent",
+    "panel-ink": "accent-contrast",
+    action: "accent-contrast",
+    "action-ink": "accent",
+    "action-hover": "surface",
+    "action-ink-hover": "accent-hover",
+  };
+  assert.deepEqual(
+    Object.fromEntries(
+      [...styles.matchAll(/--design-color-([a-z-]+):\s*var\(--design-color-([a-z-]+)\);/gu)]
+        .map(([, role, baseColor]) => [role, baseColor]),
+    ),
+    sectionRoleDefaults,
+  );
   assert.deepEqual(
     Object.fromEntries(
       [
@@ -4963,8 +4981,14 @@ test("generated global styles expose the approved responsive accessibility token
       "accent-contrast": "accent-contrast",
       focus: "focus",
       line: "line",
+      ...Object.fromEntries(Object.keys(sectionRoleDefaults).map(role => [role, role])),
     },
   );
+  assert.match(styles, /--design-font-body:\s*Arial, Helvetica, sans-serif;/u);
+  assert.match(styles, /--design-font-heading:\s*var\(--design-font-body\);/u);
+  assert.match(styles, /--font-sans:\s*var\(--design-font-body\);/u);
+  assert.match(styles, /--font-heading:\s*var\(--design-font-heading\);/u);
+  assert.match(styles, /font-family:\s*var\(--design-font-body\);/u);
   assert.match(postcss, /const postcssConfiguration = \{/u);
   assert.match(postcss, /"@tailwindcss\/postcss": \{\}/u);
   assert.match(postcss, /export default postcssConfiguration;/u);

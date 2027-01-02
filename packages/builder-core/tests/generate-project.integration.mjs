@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { parse } from "yaml";
+import { parse, stringify } from "yaml";
 
 import {
   createFileSystemRepositoryReader,
@@ -22,6 +22,8 @@ import { serializeStateJson } from "../dist/state/codecs.js";
 import { runDependencyAudit } from "../../../scripts/lib/dependency-audit.mjs";
 
 const execFileAsync = promisify(execFile);
+const projectOwnedUiSpec = "project-owned-ui.spec.ts";
+const projectOwnedUiOverlay = new URL("../../../tests/client-journey/" + projectOwnedUiSpec, import.meta.url);
 async function prepareObservabilityBrowserProof(app) {
   const reporterPath = join(app, "src/infrastructure/observability/browser-reporter.ts");
   const prefix = await readFile(reporterPath);
@@ -1905,6 +1907,137 @@ for (const [profile, selection] of [
 }
 
 
+test("compiled portfolios keep project-owned presentation independent", { timeout: 45 * 60 * 1000 }, async context => {
+  const owner = await realpath(await mkdtemp(join(tmpdir(), "egeria-project-presentation-")));
+  context.diagnostic("Retained matched Portfolio evidence: " + owner);
+  const supportRoot = join(owner, "support");
+  const support = await prepareLiveSupport(supportRoot);
+  const environment = {
+    ...support.environment, ...await derivePnpmToolEnvironment("pnpm"),
+    APPLICATION_ENVIRONMENT: "development", NEXT_PUBLIC_SITE_URL: "http://localhost:3101",
+    BUILD_SOURCE_REVISION: "a".repeat(40), WRANGLER_SEND_METRICS: "false",
+    PLAYWRIGHT_BROWSERS_PATH: join(supportRoot, "chromium"),
+  };
+  const cli = fileURLToPath(new URL("../../../apps/cli/dist/index.js", import.meta.url));
+  const stock = join(owner, "stock");
+  const branded = join(owner, "branded");
+  const style = "apps/web/app/globals.css";
+  const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+  const record = (name, value) => writeFile(join(owner, name), JSON.stringify(value, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+  const sampleCards = {
+    "en-CA": {
+      title: "Designing a neighbourhood service that makes everyday requests easier to understand and complete",
+      summary: "A case study in clear steps and predictable support.",
+    },
+    "fr-CA": {
+      title: "Conception d’un service de quartier qui rend les démarches courantes plus simples à comprendre et à réaliser",
+      summary: "Une étude de cas sur des étapes claires et un accompagnement prévisible.",
+    },
+  };
+  const overlay = await readFile(projectOwnedUiOverlay);
+  for (const project of [stock, branded]) {
+    const creation = await execFileAsync(process.execPath, [
+      cli, "create", "--profile", "portfolio", "--multilingual", "--name", "project-presentation",
+      "--display-name", "Project Presentation", "--directory", project,
+    ], { cwd: owner, env: environment, encoding: "utf8", timeout: 15 * 60 * 1000 });
+    assert.equal(creation.stderr, "");
+    const result = JSON.parse(creation.stdout);
+    assert.equal(result.ok, true);
+    assert.equal(result.destination, project);
+    for (const [locale, card] of Object.entries(sampleCards)) {
+      const path = join(project, "apps/web/content", locale, "localized-content.yaml");
+      const copy = parse(await readFile(path, "utf8"));
+      const list = copy.pages.home.sections.find(({ id }) => id === "selected-work");
+      assert.equal(list.content.projects.length, 1);
+      list.content.projects.push({ ...card, href: "https://example.com/work/community-service" });
+      await writeFile(path, stringify(copy));
+    }
+    const layout = join(project, "apps/web/app/layout.tsx");
+    const original = await readFile(layout, "utf8");
+    const children = "        {children}";
+    assert.equal(original.split(children).length, 2);
+    await writeFile(layout, original.replace(children, children + '\n        <div hidden style={{ fontFamily: "monospace" }}>\n          <span className="font-sans" data-project-font-probe />\n        </div>'));
+    await writeFile(join(project, "apps/web/tests/e2e", projectOwnedUiSpec), overlay, { flag: "wx" });
+  }
+  const sourceFiles = (await readdir(stock, { recursive: true, withFileTypes: true }))
+    .filter(entry => entry.isFile()).map(entry => join(entry.parentPath.slice(stock.length + 1), entry.name)).sort();
+  const sourceHashes = project => Promise.all(sourceFiles.map(async path => hash(await readFile(join(project, path)))));
+  const before = await sourceHashes(stock);
+  assert.deepEqual(await sourceHashes(branded), before);
+
+  async function build(project, label) {
+    await runPnpm(["install", "--frozen-lockfile", "--store-dir", support.store],
+      { cwd: project, env: { ...environment, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" } });
+    const web = ["--dir", "apps/web"];
+    const pnpm = arguments_ => runPnpm([...web, ...arguments_], { cwd: project, env: environment });
+    if (project === stock) await pnpm(["run", "browser:install"]);
+    for (const [stage, arguments_] of [
+      ["next", ["run", "build"]],
+      ["opennext", ["exec", "opennextjs-cloudflare", "build", "--skipNextBuild"]],
+      ["prepared", ["run", "check:prepared-artifact", "record", "development", environment.BUILD_SOURCE_REVISION, "--local"]],
+    ]) {
+      const result = await pnpm(arguments_);
+      await writeFile(join(owner, label + "-" + stage + ".log"), result.stdout + result.stderr, { flag: "wx", mode: 0o600 });
+    }
+    return readFile(join(project, "apps/web/.open-next/prepared-artifact.json"));
+  }
+
+  async function preview(project, label, titles, prepared) {
+    const reportPath = join(owner, label + "-browser.json");
+    const web = ["--dir", "apps/web"];
+    const pnpm = (arguments_, additional = {}) => runPnpm([...web, ...arguments_], { cwd: project, env: { ...environment, ...additional } });
+    await pnpm(["run", "test:e2e:preview", projectOwnedUiSpec, "--grep", titles.join("|"),
+      "--retries=0", "--workers=1", "--trace=off", "--output", join(owner, label + "-browser"), "--reporter=json"],
+    { PLAYWRIGHT_JSON_OUTPUT_FILE: reportPath });
+    const { stats, errors, suites } = JSON.parse(await readFile(reportPath, "utf8"));
+    const cases = suites.flatMap(suite => suite.specs);
+    assert.deepEqual(cases.map(({ title }) => title).sort(), titles.toSorted());
+    assert.deepEqual([stats.expected, stats.unexpected, stats.flaky, stats.skipped], [titles.length, 0, 0, 0]);
+    assert.deepEqual(errors, []);
+    for (const entry of cases) {
+      assert.equal(entry.tests.length, 1);
+      const [test] = entry.tests;
+      assert.equal(test.projectName, "chromium");
+      assert.equal(test.results.length, 1);
+      assert.equal(test.results[0].status, "passed");
+    }
+    const verified = await pnpm(["run", "check:prepared-artifact", "verify", "development", environment.BUILD_SOURCE_REVISION, "--local"]);
+    await writeFile(join(owner, label + "-prepared-verify.log"), verified.stdout, { flag: "wx", mode: 0o600 });
+    assert.deepEqual(await readFile(join(project, "apps/web/.open-next/prepared-artifact.json")), prepared);
+  }
+
+  const stockPrepared = await build(stock, "stock");
+  const stockColors = "the stock portfolio renders the project-owned palette and headings";
+  await preview(stock, "stock-before", [stockColors, "the stock portfolio reflows and retains keyboard cues"], stockPrepared);
+
+  const brandedStyle = join(branded, style);
+  await writeFile(brandedStyle, await readFile(brandedStyle, "utf8") + [
+    "", ":root {", "  --design-font-heading: Georgia, serif;",
+    "  --design-color-link: #3d328e;", "  --design-color-link-hover: #24195c;",
+    "  --design-color-panel: #23334c;", "  --design-color-action: #ffdf85;",
+    "  --design-color-action-ink: #352309;", "  --design-color-action-hover: #fff3ce;",
+    "  --design-color-action-ink-hover: #352309;", "}", "",
+  ].join("\n"));
+  const brandedInputs = await sourceHashes(branded);
+  assert.deepEqual(sourceFiles.filter((_, index) => brandedInputs[index] !== before[index]), [style]);
+  const brandedPrepared = await build(branded, "branded");
+  await preview(branded, "branded", [
+    "the branded portfolio renders the project-owned palette and headings",
+    "the branded portfolio reflows and retains keyboard cues",
+    "the portfolio colour roles can be edited independently",
+    "the home action uses the project stylesheet override",
+  ], brandedPrepared);
+
+  await preview(stock, "stock-after", [stockColors], stockPrepared);
+  const after = await sourceHashes(stock);
+  assert.deepEqual(after, before);
+  assert.deepEqual(await sourceHashes(branded), brandedInputs);
+  await record("source-comparison.json", {
+    sources: sourceFiles.map((path, index) => ({ path, stockBefore: before[index], stockAfter: after[index], branded: brandedInputs[index] })),
+    prepared: { stock: hash(stockPrepared), branded: hash(brandedPrepared) },
+  });
+});
+
 test("compiled site verifies authored public integrations and routing together", { timeout: 90 * 60 * 1000 }, async (context) => {
   const owner = await realpath(await mkdtemp(join(tmpdir(), "egeria-authored-public-site-")));
   context.diagnostic("Retained authored public Site evidence: " + owner);
@@ -2079,6 +2212,8 @@ test("compiled site verifies authored public integrations and routing together",
   ];
   const compositionPath = join(app, "tests/e2e/environment-composition.spec.ts");
   const compositionSource = new URL("../../../tests/client-journey/environment-composition.spec.ts", import.meta.url);
+  const presentationCase = "the authored site action edit leaves adjacent controls unchanged";
+  const presentationPath = join(app, "tests/e2e", projectOwnedUiSpec);
   const synthetic = {
     ga4: "G-TEST123456",
     contact: "00000000-0000-4000-8000-000000000001",
@@ -2114,12 +2249,12 @@ test("compiled site verifies authored public integrations and routing together",
     return { origin, flag, build, expected };
   }
 
-  function collectCases(report, results = [], group = []) {
+  function collectCases(report, files = specs, results = [], group = []) {
     for (const spec of report.specs ?? []) {
       const file = spec.file.split(/[\\/]/u).at(-1);
       for (const test of spec.tests) {
         const result = test.results[0];
-        assert.ok(specs.includes(file));
+        assert.ok(files.includes(file));
         assert.equal(test.results.length, 1, spec.title);
         assert.equal(result.retry, 0, spec.title);
         assert.equal(test.projectName, "chromium");
@@ -2168,7 +2303,7 @@ test("compiled site verifies authored public integrations and routing together",
       }
     }
     for (const suite of report.suites ?? []) {
-      collectCases(suite, results, group.length > 0 || report.file !== undefined ? [...group, suite.title] : []);
+      collectCases(suite, files, results, group.length > 0 || report.file !== undefined ? [...group, suite.title] : []);
     }
     return results;
   }
@@ -2199,13 +2334,14 @@ test("compiled site verifies authored public integrations and routing together",
       throw new Error("COMBINED_BROWSER_REPORT_JSON");
     }
   }
-  async function browser(mode, configured) {
-    const reportName = mode + (configured ? "-configured" : "-disabled");
+  async function browser(mode, configured, presentationOnly = false) {
+    const reportName = mode + (configured ? "-configured" : "-disabled") + (presentationOnly ? "-presentation" : "");
+    const selection = presentationOnly ? [projectOwnedUiSpec, "--grep", presentationCase] : specs;
     const { origin, flag, build, expected } = inputs(mode, configured);
     const rawReport = join(transient, reportName + ".json");
     const result = await observe(reportName, () => runPnpm([
       "--dir", "apps/web", "run", "test:e2e:" + mode, "--retries=0", "--workers=1", "--reporter=json",
-      "--trace", "off", "--output", join(transient, reportName), ...specs,
+      "--trace", "off", "--output", join(transient, reportName), ...selection,
     ], { cwd: project, env: { ...environment, ...build, ...expected, PLAYWRIGHT_JSON_OUTPUT_FILE: rawReport } }));
     const report = await readBrowserReport(reportName, result, rawReport);
     return { report, origin, flag, result };
@@ -2215,6 +2351,9 @@ test("compiled site verifies authored public integrations and routing together",
     await writeFile(compositionPath, await readFile(compositionSource), { flag: "wx", mode: 0o644 });
     const compositionHash = hash(await readFile(compositionPath));
     await record("composition-source.json", { sha256: compositionHash });
+    await writeFile(presentationPath, await readFile(projectOwnedUiOverlay), { flag: "wx", mode: 0o644 });
+    const presentationHash = hash(await readFile(presentationPath));
+    await record("presentation-source.json", { sha256: presentationHash, case: presentationCase });
     for (const mode of ["dev", "preview"]) {
       for (const configured of [false, true]) {
         const label = mode + (configured ? "-configured" : "-disabled");
@@ -2268,6 +2407,22 @@ test("compiled site verifies authored public integrations and routing together",
           assert.equal(item.composition.earlyPostCount, 0, item.title);
           assert.equal(item.composition.unexpectedCount, 0, item.title);
           if (configured) assert.deepEqual(item.composition.submissions, [{ recipientMatches: true, tokenMatches: true, sixFieldShapeMatches: true }], item.title);
+        }
+        if (mode === "preview" && configured) {
+          activeStage = "preview-configured-presentation";
+          const presentation = await browser(mode, configured, true);
+          const cases = collectCases(presentation.report, [projectOwnedUiSpec]);
+          const { expected, unexpected, flaky, skipped } = presentation.report.stats;
+          await record(activeStage + "-safe-report.json", {
+            exitCode: presentation.result.exitCode, expected, unexpected, flaky, skipped, cases,
+          });
+          assert.equal(presentation.result.exitCode, 0);
+          assert.deepEqual({ expected, unexpected, flaky, skipped }, { expected: 1, unexpected: 0, flaky: 0, skipped: 0 });
+          assert.deepEqual(presentation.report.errors, []);
+          assert.equal(cases.length, 1);
+          assert.equal(cases[0].title, presentationCase);
+          assert.equal(cases[0].status, "passed");
+          assert.equal(hash(await readFile(presentationPath)), presentationHash);
         }
         assert.deepEqual(await sourceHashes(), finalSources);
         assert.equal(hash(await readFile(compositionPath)), compositionHash);

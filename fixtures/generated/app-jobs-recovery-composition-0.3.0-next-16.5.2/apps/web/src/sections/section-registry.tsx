@@ -28,7 +28,7 @@ function HeroSection({ section }: SectionProperties<HeroSection>) {
     >
       <h1
         id={headingId}
-        className="max-w-4xl text-balance text-[clamp(2.75rem,10vw,6.5rem)] font-semibold leading-[0.95] tracking-[-0.04em] text-ink"
+        className="max-w-4xl text-balance text-[clamp(2.75rem,10vw,6.5rem)] font-heading font-semibold leading-[0.95] tracking-[-0.04em] text-ink"
       >
         {section.content.heading}
       </h1>
@@ -50,7 +50,7 @@ function TextSection({ section }: SectionProperties<TextSection>) {
     >
       <h2
         id={headingId}
-        className="max-w-3xl text-3xl font-semibold tracking-tight text-ink sm:text-4xl"
+        className="max-w-3xl text-3xl font-heading font-semibold tracking-tight text-ink sm:text-4xl"
       >
         {section.content.heading}
       </h2>
@@ -74,18 +74,18 @@ function ProjectListSection({
     >
       <h2
         id={headingId}
-        className="max-w-3xl text-3xl font-semibold tracking-tight text-ink sm:text-4xl"
+        className="max-w-3xl text-3xl font-heading font-semibold tracking-tight text-ink sm:text-4xl"
       >
         {section.content.heading}
       </h2>
       <ul className="grid gap-4 md:grid-cols-2">
         {section.content.projects.map((project) => (
           <li key={project.href}>
-            <article className="flex h-full flex-col gap-3 rounded-2xl border border-line bg-surface p-6 shadow-sm">
-              <h3>
+            <article className="flex h-full flex-col gap-3 rounded-2xl border border-line bg-card p-6 shadow-sm">
+              <h3 className="font-heading">
                 <a
                   href={project.href}
-                  className="inline-flex min-h-11 min-w-11 items-center justify-center text-xl font-semibold text-accent underline decoration-2 underline-offset-4 hover:text-accent-hover"
+                  className="inline-flex min-h-11 min-w-11 items-center justify-center text-xl font-semibold text-link underline decoration-2 underline-offset-4 hover:text-link-hover"
                 >
                   {project.title}
                 </a>
@@ -108,18 +108,18 @@ function CallToActionSection({
     <section
       id={section.id}
       aria-labelledby={headingId}
-      className="grid scroll-mt-24 gap-5 rounded-3xl bg-accent p-6 text-accent-contrast sm:p-10"
+      className="grid scroll-mt-24 gap-5 rounded-3xl bg-panel p-6 text-panel-ink sm:p-10"
     >
       <h2
         id={headingId}
-        className="max-w-3xl text-3xl font-semibold tracking-tight sm:text-4xl"
+        className="max-w-3xl text-3xl font-heading font-semibold tracking-tight sm:text-4xl"
       >
         {section.content.heading}
       </h2>
       <p className="max-w-2xl text-lg leading-8">{section.content.summary}</p>
       <a
         href={section.content.href}
-        className="inline-flex min-h-12 min-w-11 w-fit items-center justify-center rounded-md bg-accent-contrast py-3 pe-5 ps-5 font-semibold text-accent underline decoration-2 underline-offset-4 hover:bg-surface hover:text-accent-hover"
+        className="inline-flex min-h-12 min-w-11 w-fit items-center justify-center rounded-md bg-action py-3 pe-5 ps-5 font-semibold text-action-ink underline decoration-2 underline-offset-4 hover:bg-action-hover hover:text-action-ink-hover"
       >
         {section.content.label}
       </a>

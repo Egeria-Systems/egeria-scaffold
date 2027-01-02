@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { readFile, readdir } from "node:fs/promises";
+import { cp, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { bookingBrowserSpecificationPath, contactBrowserSpecificationPath, localizedNavigationPaths, withPriorBookingBrowserSpecification, withPriorContactBrowserSpecification, withPriorLocalizedNavigation } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
+import { bookingBrowserSpecificationPath, contactBrowserSpecificationPath, localizedNavigationPaths, priorPresentationPaths, withPriorBookingBrowserSpecification, withPriorContactBrowserSpecification, withPriorFixturePresentation, withPriorLocalizedNavigation } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
 import { assertInstalledConsent, assertPriorContactApproval, readConsentView, withRetainedConsentView } from "./helpers/analytics-consent-view.mjs";
 import { createGenerationRenderingContext } from "../dist/catalog/verified-package-versions.js";
+import { createFileSystemCapabilityRemovalWriter } from "../dist/lifecycle/capability-removal-writer.js";
 const currentRenderingContext = createGenerationRenderingContext();
 const currentCohorts = [
   { label: "Current environment", generation: "environments", profiles: currentRenderingContext.profiles, versions: { portfolio: "0.12.0", site: "0.13.0", app: "0.3.0" } },
@@ -3032,42 +3034,85 @@ test("environment analytics lifecycle preserves all provider installation orders
   }
 });
 
-test("an unchanged contact removal accepts the prior session approval", t => assertPriorContactApproval(t, "remove", git));
+test("the prior session contact removal requires approval for the current renderer", t => assertPriorContactApproval(t, "remove", git));
 
-test("removing a neighbor preserves installed consent and re-add chooses the successor", async () => {
+test("removing a neighbor preserves installed consent and re-add chooses the successor", async testContext => {
   const fixture = resolve(repositoryRoot, "fixtures/generated/site-public-integrations-0.13.0-next-16.5.2-multilingual-0.1.1-consent-session");
-  const installedAuthoredNotices = await withRetainedConsentView(await loadTextEntries(fixture), "authoredNotices");
-  const physicalReader = core.createFileSystemRepositoryReader(fixture);
-  const restoredSource = await readConsentView("authoredNotices");
-  const restoredState = installedAuthoredNotices.get(".egeria/state.json");
-  assert.equal(typeof restoredState, "string");
-  restoredSource.set(".egeria/state.json", encoder.encode(restoredState));
-  const reader = {
-    async readText(path) {
-      const content = restoredSource.get(path);
-      return content === undefined
-        ? physicalReader.readText(path)
-        : { kind: "file", content: decoder.decode(content) };
-    },
-    async readBytes(path) {
-      const content = restoredSource.get(path);
-      return content === undefined ? physicalReader.readBytes(path) : { kind: "file", content };
-    },
-  };
+  const replayRoot = await mkdtemp(join(tmpdir(), "egeria-authored-notices-removal-"));
+  testContext.after(() => rm(replayRoot, { recursive: true, force: true }));
+  await cp(fixture, replayRoot, { recursive: true });
+
+  const priorPresentation = await withPriorFixturePresentation(await loadTextEntries(fixture), "site-public-integrations");
+  const installedAuthoredNotices = await withRetainedConsentView(priorPresentation, "authoredNotices");
+  const preserved = await readConsentView("authoredNotices");
+  for (const path of priorPresentationPaths) {
+    const content = installedAuthoredNotices.get(path);
+    assert.equal(typeof content, "string", path);
+    preserved.set(path, Buffer.from(content));
+  }
+  const statePath = ".egeria/state.json";
+  const migrationPath = ".egeria/migrations.jsonl";
+  const initialState = Buffer.from(installedAuthoredNotices.get(statePath));
+  const initialMigrations = await readFile(join(replayRoot, migrationPath));
+  for (const [path, bytes] of [...preserved, [statePath, initialState]]) {
+    await writeFile(join(replayRoot, path), bytes);
+  }
+
+  const reader = core.createFileSystemRepositoryReader(replayRoot);
   for (const name of ["home-desktop-chromium-linux.png", "home-mobile-chromium-linux.png"]) {
     const path = join("apps/web/tests/visual/home-visual.spec.ts-snapshots", name);
+    const original = await readFile(join(fixture, path));
     const image = await reader.readBytes(path);
     assert.equal(image.kind, "file", path);
-    assert.deepEqual(Buffer.from(image.content), await readFile(join(fixture, path)), path);
+    assert.deepEqual(Buffer.from(image.content), original, path);
+    preserved.set(path, original);
   }
-  const retainedPlan = await core.planCapabilityRemoval({
-    reader,
-    git, capability: "booking-calendly",
+  const common = {
+    reader, git, capability: "booking-calendly",
     inspectRepositoryInventory: inventoryInspectorForFiles(installedAuthoredNotices),
-  });
+  };
+  const retainedPlan = await core.planCapabilityRemoval(common);
   assert.equal(retainedPlan.ok, true, JSON.stringify(retainedPlan.issues));
-  assert.equal(retainedPlan.value.planFingerprint,
-    "sha256:36de1e997cb83dba4e7df170e906cc4f4e1619bab2ea36a485670302c55027f8");
+  const { planFingerprint, ...planBody } = retainedPlan.value;
+  assert.equal(core.fingerprintFileContent(encoder.encode(JSON.stringify(planBody))),
+    "sha256:9333403e4dd530ae78a8a36b3bea3f69edb8bf1d3514bb0c9feb9855db30b4d1");
+  const approvedPlanFingerprint = "sha256:0a53c8311e7c60e590708e13c5c9146fb7b0071fef07471afdf4657bde48a0a6";
+  const historicalApproval = "sha256:0d88363368dfe58644fc3abf24ad8812a3907a2650d95da83f5e3513d92e51e2";
+  assert.equal(planFingerprint, approvedPlanFingerprint);
+  assert.notEqual(planFingerprint, historicalApproval);
+
+  const writer = createFileSystemCapabilityRemovalWriter(replayRoot);
+  const batches = [];
+  let verifications = 0;
+  const execution = {
+    ...common, root: replayRoot,
+    inspectWorktree: async () => git,
+    inspectCreateTargets: async () => ({ ok: true }),
+    inspectExpectedChanges: async () => ({ ok: true }),
+    writer: { async write(changes) {
+      batches.push(changes.map(({ path }) => path));
+      return writer.write(changes);
+    } },
+    verifier: { async verifyInIsolatedCopy() {
+      verifications++;
+      assert.deepEqual(await readFile(join(replayRoot, statePath)), initialState);
+      assert.deepEqual(await readFile(join(replayRoot, migrationPath)), initialMigrations);
+      return { ok: true, value: { checks: core.ordinaryGenerationVerificationChecks } };
+    } },
+  };
+  assert.deepEqual(await core.applyCapabilityRemoval({ ...execution, approvedPlanFingerprint: historicalApproval }), {
+    ok: false, code: "CAPABILITY_PLAN_APPROVAL_INVALID", phase: "precondition", recovery: "not-required",
+  });
+  assert.deepEqual(batches, []);
+  assert.equal(verifications, 0);
+  const applied = await core.applyCapabilityRemoval({ ...execution, approvedPlanFingerprint });
+  assert.equal(applied.ok, true, JSON.stringify(applied));
+  assert.equal(applied.value.status, "verified-final-diff-approval-required");
+  assert.equal(verifications, 1);
+  assert.deepEqual(batches.slice(-2), [[migrationPath], [statePath]]);
+  for (const [path, bytes] of preserved) {
+    assert.deepEqual(await readFile(join(replayRoot, path)), bytes, path);
+  }
   const currentConsent = await readConsentView("cookieJarAssertions");
   for (const profile of ["site", "app"]) {
     const checks = profile === "app" ? core.appGenerationVerificationChecks : core.ordinaryGenerationVerificationChecks;

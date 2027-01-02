@@ -811,11 +811,15 @@ test("current preparation fingerprints and canonical admission protect exact bas
     "apps/web/src/configuration/document-metadata.ts",
     "apps/web/src/configuration/public-build.ts",
   ];
+  const stylesheetPath = "apps/web/app/globals.css";
   const sectionFiles = [
+    stylesheetPath,
     "apps/web/src/content/content-schema.ts",
     "apps/web/src/sections/section-registry.tsx",
   ];
-  const archivedHealth = await readArchivedGeneratedFixture("app");
+  const archivedApp = await readArchivedGeneratedFixture("app");
+  const archivedStylesheet = archivedApp.get(stylesheetPath);
+  assert.ok(archivedStylesheet);
   const healthInfluences = [
     "apps/web/app/api/health/route.ts",
     "apps/web/src/application/health.ts",
@@ -834,12 +838,13 @@ test("current preparation fingerprints and canonical admission protect exact bas
     const target = await core.renderSkeleton({ ...request, profile: "app", packageVersions }, renderingContext);
     assert.equal(source.ok, true); assert.equal(target.ok, true);
     const currentFiles = new Map(source.value.files.map(({ path, content }) => [path, content]));
+    if (renderingContext.retainSections) currentFiles.set(stylesheetPath, archivedStylesheet);
     const before = [...currentFiles].map(([path, content]) => [path, Buffer.from(content)]);
     const preparedTarget = historicalHealth ? {
       ...target.value,
       files: target.value.files.map(file => {
         if (!healthPaths.has(file.path)) return file;
-        const content = archivedHealth.get(file.path);
+        const content = archivedApp.get(file.path);
         assert.ok(content, file.path);
         return { ...file, content };
       }),
@@ -847,7 +852,7 @@ test("current preparation fingerprints and canonical admission protect exact bas
     const prepared = policy.prepareAppProfileTransition({ source: source.value, target: preparedTarget, currentFiles, validators });
     if (historicalHealth && prepared.ok) {
       for (const path of healthPaths) {
-        assert.deepEqual(prepared.value.files.find(file => file.path === path)?.content, archivedHealth.get(path), path);
+        assert.deepEqual(prepared.value.files.find(file => file.path === path)?.content, archivedApp.get(path), path);
       }
     }
     assert.equal(prepared.ok, true, JSON.stringify(prepared));
@@ -918,7 +923,7 @@ test("current preparation fingerprints and canonical admission protect exact bas
       .map(entry => entry.path), healthInfluences);
     for (const path of healthInfluences) {
       assert.equal(historicalHealthFingerprints.find(entry => entry.path === path)?.fingerprint,
-        core.fingerprintFileContent(archivedHealth.get(path)), path);
+        core.fingerprintFileContent(archivedApp.get(path)), path);
       assert.equal(currentFingerprints.find(entry => entry.path === path)?.fingerprint,
         core.fingerprintFileContent(current.prepared.files.find(file => file.path === path).content), path);
     }

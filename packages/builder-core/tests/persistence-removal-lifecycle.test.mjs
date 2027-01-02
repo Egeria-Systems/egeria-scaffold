@@ -574,7 +574,7 @@ test(`${applicationEnvironments ? "environment " : ""}changed user migration byt
 
 
 test("eligible archived app operations retain their health source and invalidate stale approvals on a coherent source change", async (context) => {
-  const { readArchivedGeneratedFixture } = await import("../../../tests/helpers/installed-fixture-ancestor.mjs");
+  const { priorPresentationPaths, readArchivedGeneratedFixture } = await import("../../../tests/helpers/installed-fixture-ancestor.mjs");
   const archive = await readArchivedGeneratedFixture("app-all-optional-integrations");
   const fixture = new URL("../../../fixtures/generated/app-all-optional-integrations-0.3.0-next-16.5.2-multilingual-0.1.1-consent-session/", import.meta.url);
   const healthPaths = [
@@ -610,6 +610,10 @@ test("eligible archived app operations retain their health source and invalidate
       "sha256:960031778a1651ba383ece13ed41679ba899b9322de806fd1930e3cbf39fb18a",
       "sha256:1f54677280d3584d009a793bb4f9317422af915342b7144902e0f24054894438"],
   ];
+  const currentBookingApprovals = {
+    explicitFoundation: "sha256:9a38cbb85dabac05f6a119874d50b0345dadbbf54f5315a6b9edbc42a76e293b",
+    implicitFoundation: "sha256:62cef9ac1497137ef02ee715f04cd42ef4518347ad6e2d84bc8ca31108167bfd",
+  };
   const stateOf = repo => JSON.parse(decoder.decode(repo.files.get(statePath)));
   const saveState = (repo, state) => repo.files.set(statePath, encoder.encode(JSON.stringify(state, null, 2) + "\n"));
   const repoOf = () => inMemoryRepository(new Map(archive));
@@ -671,6 +675,13 @@ test("eligible archived app operations retain their health source and invalidate
       assert.equal(state.managedSurfaces.find(surface => surface.path === contactPath)?.fingerprint,
         core.fingerprintFileContent(authoredContact));
     }
+    for (const path of priorPresentationPaths) {
+      const content = before.get(path);
+      assert.ok(content, path);
+      assert.deepEqual(repo.files.get(path), content, path);
+      assert.equal(state.managedSurfaces.find(surface => surface.path === path)?.fingerprint,
+        core.fingerprintFileContent(content), path);
+    }
     for (const path of healthPaths) {
       assert.deepEqual(repo.files.get(path), expectedBytes.get(path), path);
       assert.equal(state.managedSurfaces.find(surface => surface.path === path)?.fingerprint,
@@ -684,12 +695,11 @@ test("eligible archived app operations retain their health source and invalidate
       const original = await plan(common(retained, capability));
       assert.equal(original.ok, true, JSON.stringify(original));
       const approved = original.value.planFingerprint;
-      if (capability === "contact-form-web3forms") {
-        assert.notEqual(approved, originalApproval);
-        await execute(retained, capability, apply, originalApproval, "CAPABILITY_PLAN_APPROVAL_INVALID");
-      } else {
-        assert.equal(approved, originalApproval);
+      assert.notEqual(approved, originalApproval);
+      if (capability === "booking-calendly") {
+        assert.equal(approved, currentBookingApprovals.explicitFoundation);
       }
+      await execute(retained, capability, apply, originalApproval, "CAPABILITY_PLAN_APPROVAL_INVALID");
       await execute(retained, capability, apply, approved, undefined, archive);
 
       const edited = repoOf();
@@ -746,16 +756,15 @@ test("eligible archived app operations retain their health source and invalidate
   });
 
   for (const [label, capability, plan, apply, , omittedApproval] of cases) {
-    await context.test(`${label} verifies the historical approval when the app recipe supplies foundation`, async () => {
+    await context.test(`${label} requires current approval when the app recipe supplies foundation`, async () => {
       const omitted = omitDesiredFoundation(repoOf());
       const planned = await plan(common(omitted, capability));
       assert.equal(planned.ok, true, JSON.stringify(planned));
-      if (capability === "contact-form-web3forms") {
-        assert.notEqual(planned.value.planFingerprint, omittedApproval);
-        await execute(omitted, capability, apply, omittedApproval, "CAPABILITY_PLAN_APPROVAL_INVALID");
-      } else {
-        assert.equal(planned.value.planFingerprint, omittedApproval);
+      assert.notEqual(planned.value.planFingerprint, omittedApproval);
+      if (capability === "booking-calendly") {
+        assert.equal(planned.value.planFingerprint, currentBookingApprovals.implicitFoundation);
       }
+      await execute(omitted, capability, apply, omittedApproval, "CAPABILITY_PLAN_APPROVAL_INVALID");
       await execute(omitted, capability, apply, planned.value.planFingerprint, undefined, archive);
     });
 

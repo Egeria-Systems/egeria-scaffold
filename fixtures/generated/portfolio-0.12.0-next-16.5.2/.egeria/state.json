@@ -325,7 +325,7 @@
       "path": "apps/web/package.json"
     },
     {
-      "fingerprint": "sha256:40368e86a600dc0c99c3b0de23cd52cda746a8bb189c5c88e95b91a9cd8c114f",
+      "fingerprint": "sha256:fa5729d1f6702f3c04ea11e770d3aece88720f684245a347417ae63b2932c778",
       "fingerprintTarget": {
         "kind": "file"
       },
@@ -1142,7 +1142,7 @@
       "path": "apps/web/src/infrastructure/observability/web-vitals-reporter.tsx"
     },
     {
-      "fingerprint": "sha256:f01825fbb5aa782f14f9c24ee6934fc8dcc9b6c1aab96864d651cc001ba28be2",
+      "fingerprint": "sha256:93926d510c6778bd5973bd732f3a2c49222c4e6191b5b8e4fa210f1534f0ea54",
       "fingerprintTarget": {
         "kind": "file"
       },
@@ -1199,7 +1199,7 @@
       "path": "apps/web/src/presentation/content-page.tsx"
     },
     {
-      "fingerprint": "sha256:e3b21c9220eae991c4d61d51bf6b074cec1c4fbdbb08bf52b29c0ddbef706ddc",
+      "fingerprint": "sha256:2f697e9dbbe7495cecd04a807bb4d23954d38087cb36f014607c7dcaf925d940",
       "fingerprintTarget": {
         "kind": "file"
       },

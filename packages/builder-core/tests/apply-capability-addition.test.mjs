@@ -15,7 +15,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { parse } from "yaml";
-import { localizedFixtureGit, localizedNavigationPaths, readArchivedGeneratedFixture, withPriorLocalizedNavigation } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
+import { localizedFixtureGit, localizedNavigationPaths, priorPresentationPaths, readArchivedGeneratedFixture, withPriorLocalizedNavigation } from "../../../tests/helpers/installed-fixture-ancestor.mjs";
 import { createFileSystemCapabilityAdditionWriter } from "../dist/lifecycle/capability-addition-writer.js";
 import { assertInstalledConsent, assertPriorContactApproval, readConsentView, withRetainedConsentView } from "./helpers/analytics-consent-view.mjs";
 
@@ -1600,14 +1600,19 @@ async function localizedAdditionInventory(directory) {
   })));
 }
 
-test("first multilingual addition keeps retained routing approvals and requires approval for the corrected current pair", async t => {
+test("first multilingual addition retains routing and rejects stale approvals on both inputs", async t => {
   const repositoryRoot = resolve(packageRoot, "../..");
   const templateRoot = join(packageRoot, "templates/multilingual/application-environments");
   const archived = await readArchivedGeneratedFixture("site");
   const current = resolve(repositoryRoot, "fixtures/generated/site-0.13.0-next-16.5.2");
-  for (const [source, template, approval] of [
-    [archived, templateRoot, "sha256:81692d68025a489f9ee99b60deebde42e90b3b65f3a015823bce4e0929e8e5a0"],
-    [current, join(templateRoot, "localized-navigation"), "sha256:a2caabfdf775f5ef8e62e50838fc22d3c9c354fdce33c77eaeee7c10a597d823"],
+  for (const [source, template, staleApprovals, currentApproval] of [
+    [archived, templateRoot,
+      ["sha256:81692d68025a489f9ee99b60deebde42e90b3b65f3a015823bce4e0929e8e5a0"],
+      "sha256:777237c53325c488dff7a33ffe73b1f1745a4e0e482b1c3269f5da8aa5deaade"],
+    [current, join(templateRoot, "localized-navigation"),
+      ["sha256:a2caabfdf775f5ef8e62e50838fc22d3c9c354fdce33c77eaeee7c10a597d823",
+        "sha256:2c37a4fb169cfac51fdc8c6a4b5a04eec7a5dbed8d9f645f9ed030f94498cfae"],
+      "sha256:44973ca7612776e6ad421662c52703ed6b0ae0bfb99d73843d435c7d0814a826"],
   ]) {
     const retainedRouting = source === archived;
     const root = await localizedAdditionRoot(t, source);
@@ -1615,9 +1620,10 @@ test("first multilingual addition keeps retained routing approvals and requires 
     const common = { reader, git: localizedFixtureGit, capability: "multilingual" };
     const planned = await core.planCapabilityAddition(common);
     assert.equal(planned.ok, true, JSON.stringify(planned.issues));
-    const planFingerprint = planned.value.planFingerprint;
-    assert.equal(planFingerprint === approval, retainedRouting);
+    assert.equal(planned.value.planFingerprint, currentApproval);
     const before = await localizedAdditionInventory(root);
+    const presentation = await Promise.all(priorPresentationPaths.map(async path =>
+      [path, await readFile(join(root, path))]));
     const statePath = join(root, ".egeria/state.json");
     const beforeState = await readFile(statePath, "utf8");
     const routingPath = join(root, "apps/web/src/routing/routing-content-schema.ts");
@@ -1639,23 +1645,26 @@ test("first multilingual addition keeps retained routing approvals and requires 
       inspectCreateTargets: async () => ({ ok: true }),
       inspectExpectedChanges: async () => ({ ok: true }),
     };
-    if (!retainedRouting) {
-      assert.deepEqual(await core.applyCapabilityAddition({ ...execution, approvedPlanFingerprint: approval }), {
+    for (const staleApproval of staleApprovals) {
+      assert.deepEqual(await core.applyCapabilityAddition({ ...execution, approvedPlanFingerprint: staleApproval }), {
         ok: false, code: "CAPABILITY_PLAN_APPROVAL_INVALID", phase: "precondition", recovery: "not-required",
       });
       assert.deepEqual(batches, []);
       assert.deepEqual(verifierCalls, []);
       assert.deepEqual(await localizedAdditionInventory(root), before);
     }
-    const applied = await core.applyCapabilityAddition({
-      ...execution, approvedPlanFingerprint: retainedRouting ? approval : planFingerprint,
-    });
+    const applied = await core.applyCapabilityAddition({ ...execution, approvedPlanFingerprint: currentApproval });
     assert.equal(applied.ok, true, JSON.stringify(applied));
     assert.deepEqual(await readFile(routingPath), beforeRouting);
     assert.deepEqual(verifierCalls, [root]);
     assert.deepEqual(batches.slice(-2), [[".egeria/migrations.jsonl"], [".egeria/state.json"]]);
     const state = core.parseStateJson(await readFile(statePath, "utf8"));
     assert.equal(state.ok, true);
+    for (const [path, content] of presentation) {
+      assert.deepEqual(await readFile(join(root, path)), content, path);
+      assert.equal(state.value.managedSurfaces.find(surface => surface.path === path)?.fingerprint,
+        core.fingerprintFileContent(content), path);
+    }
     for (const path of localizedNavigationPaths) {
       const expected = await readFile(join(template, path));
       assert.deepEqual(await readFile(join(root, path)), expected, path);
